@@ -1,6 +1,6 @@
 use super::formatting::summarize_search;
 use super::*;
-use crate::agent::{AutoContinueState, CacheUsageReport, SubagentInvocation, TodoItem, TodoStatus};
+use crate::agent::{CacheUsageReport, SubagentInvocation, TodoItem, TodoStatus};
 use crate::permission::PermissionRequest;
 use crate::session::TranscriptRecorder;
 use crate::session::{PermissionDecision, SessionEvent};

@@ -42,10 +42,9 @@ use events::{
 use subagent_delegate::RunnerSubagentDelegate;
 
 use crate::session::{
-    AssistantDeltaEvent, AutoContinueChangedEvent, ErrorEvent, NoticeEvent, NoticeId,
-    ProcessIssueEvent, ReasoningDeltaEvent, ReasoningDoneEvent, RuntimeContextDisposition,
-    SessionEvent, TodoSnapshotEvent, TokenUsageEvent, ToolCancelledEvent, ToolOutputDeltaEvent,
-    ToolPendingEvent, UserMessageEvent,
+    AssistantDeltaEvent, ErrorEvent, NoticeEvent, NoticeId, ProcessIssueEvent, ReasoningDeltaEvent,
+    ReasoningDoneEvent, RuntimeContextDisposition, SessionEvent, TodoSnapshotEvent,
+    TokenUsageEvent, ToolCancelledEvent, ToolOutputDeltaEvent, ToolPendingEvent, UserMessageEvent,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -975,23 +974,9 @@ impl AgentRunner {
                                         SessionTransportEvent::TodoSnapshot(TodoSnapshotEvent::new(items)),
                                     )?;
                                 }
-                                AgentEvent::AutoContinueChanged { state } => {
-                                    send_scoped_event(
-                                        &sender,
-                                        child_session_id.as_deref(),
-                                        agent_name.as_deref(),
-                                        parent_tool_call_id.as_deref(),
-                                        SessionTransportEvent::AutoContinueChanged(
-                                            AutoContinueChangedEvent::new(state),
-                                        ),
-                                    )?;
-                                }
                                 AgentEvent::TurnContinuationBoundary => {
                                     tokio::task::yield_now().await;
                                 }
-                                AgentEvent::AutoContinuationScheduled {
-                                    ..
-                                } => {}
                                 AgentEvent::ValidationAdvisory(_) => {}
                                 AgentEvent::ToolCallCancelled { call_id, name } => {
                                     send_scoped_event(

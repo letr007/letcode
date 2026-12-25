@@ -133,19 +133,7 @@ pub fn persist_agent_event(
             recorder.record_todo_snapshot(items.clone())?;
             JournalEffect::persisted(ContextProjection::None)
         }
-        AgentEvent::AutoContinueChanged { state } => {
-            recorder.record_auto_continue_changed(state.clone())?;
-            JournalEffect::persisted(ContextProjection::None)
-        }
         AgentEvent::TurnContinuationBoundary => JournalEffect::IGNORED,
-        AgentEvent::AutoContinuationScheduled {
-            continuation_count,
-            remaining_unfinished,
-        } => {
-            recorder
-                .record_auto_continuation_scheduled(*continuation_count, *remaining_unfinished)?;
-            JournalEffect::persisted(ContextProjection::None)
-        }
         AgentEvent::ValidationAdvisory(advisory) => {
             recorder.record_validation_advisory(advisory.clone())?;
             JournalEffect::persisted(ContextProjection::None)

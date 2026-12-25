@@ -51,6 +51,7 @@ mod queue;
 mod recorder;
 pub mod restore;
 pub mod runner;
+pub(crate) mod scheduler;
 pub mod settings;
 mod startup;
 mod subscription;
@@ -70,12 +71,12 @@ pub use engine::{
     SessionEngine, SessionEngineConfig, SessionEngineIngress, SessionEngineProjection,
 };
 pub use event::{
-    AssistantDeltaEvent, AutoContinueChangedEvent, ErrorEvent, ErrorId, NoticeEvent, NoticeId,
-    NoticeKind, PermissionDecision, PermissionRequestEvent, PermissionResolutionEvent,
-    ProcessIssueEvent, ReasoningDeltaEvent, ReasoningDoneEvent, RetryLifecycleEvent,
-    RuntimeContextDisposition, RuntimeContextUpdatedEvent, SessionEvent, TodoSnapshotEvent,
-    TokenUsageEvent, ToolCancelledEvent, ToolFinishedEvent, ToolOutcome, ToolOutputDeltaEvent,
-    ToolPendingEvent, ToolStartedEvent, TurnOutcome, UserMessageEvent,
+    AssistantDeltaEvent, ErrorEvent, ErrorId, NoticeEvent, NoticeId, NoticeKind,
+    PermissionDecision, PermissionRequestEvent, PermissionResolutionEvent, ProcessIssueEvent,
+    ReasoningDeltaEvent, ReasoningDoneEvent, RetryLifecycleEvent, RuntimeContextDisposition,
+    RuntimeContextUpdatedEvent, SessionEvent, TodoSnapshotEvent, TokenUsageEvent,
+    ToolCancelledEvent, ToolFinishedEvent, ToolOutcome, ToolOutputDeltaEvent, ToolPendingEvent,
+    ToolStartedEvent, TurnOutcome, UserMessageEvent,
 };
 #[cfg(test)]
 pub(crate) use recorder::ActiveContextExperiment;

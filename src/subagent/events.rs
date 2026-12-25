@@ -193,9 +193,7 @@ pub async fn run_child_prompt(
                             | AgentEvent::ToolOutputDelta { .. }
                             | AgentEvent::ToolCallBatchFinished
                             | AgentEvent::TodoSnapshotUpdated { .. }
-                            | AgentEvent::AutoContinueChanged { .. }
                             | AgentEvent::TurnContinuationBoundary
-                            | AgentEvent::AutoContinuationScheduled { .. }
                             | AgentEvent::ValidationAdvisory(_)
                             | AgentEvent::ToolExecutionSummary(_)
                             | AgentEvent::HistoryPublished { .. }

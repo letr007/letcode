@@ -1,8 +1,8 @@
 use super::components::layout::SIDEBAR_MIN_TERMINAL_WIDTH;
 use super::components::transcript::TranscriptRenderCache;
 use super::events::{
-    AutoContinueChangedEvent, PermissionDecision, PermissionRequestEvent,
-    PermissionResolutionEvent, SessionEvent, TokenUsageEvent, ToolOutcome, UserMessageEvent,
+    PermissionDecision, PermissionRequestEvent, PermissionResolutionEvent, SessionEvent,
+    TokenUsageEvent, ToolOutcome, UserMessageEvent,
 };
 use super::help::HelpState;
 use super::measure;
@@ -11,9 +11,9 @@ use super::terminal_bg::Rgb;
 use super::theme::{Theme, ThemeName};
 use super::timeline::{ContextOpenDetailView, PermissionView, Timeline, TimelineItem, TodoView};
 use super::transcript_render::Interaction;
+use crate::agent::CacheUsageReport;
 #[cfg(test)]
 use crate::agent::ConversationMessage;
-use crate::agent::{AutoContinueState, CacheUsageReport};
 use crate::command::{DisplayMode, ThoughtsDisplayMode, ToolsDisplayMode};
 use crate::context_tree::{ContextNodeStatus, ContextTreeState};
 use crate::context_view::{
@@ -24,7 +24,7 @@ use crate::runtime_context::RuntimeActiveContext;
 use crate::tool::{QuestionOption, QuestionRequest, QuestionResponse, QuestionSpec};
 
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
-use crate::projection::{restore_latest_auto_continue_state, restore_latest_todo_snapshot};
+use crate::projection::restore_latest_todo_snapshot;
 use crate::user_content::{
     UserAttachment, UserMessageContent, UserMessagePart, UserMessageSubmission, UserSkillMaterial,
 };
@@ -635,7 +635,6 @@ struct ChildTranscriptState {
     record_count: usize,
     context: ContextPaneState,
     active_session: bool,
-    latest_auto_continue: AutoContinueState,
     latest_todo: Option<TodoView>,
     retry: Option<RetryNoticeState>,
     phase: AppPhase,
@@ -657,7 +656,6 @@ impl ChildTranscriptState {
             record_count: 0,
             context: ContextPaneState::default(),
             active_session: true,
-            latest_auto_continue: AutoContinueState::default(),
             latest_todo: None,
             retry: None,
             phase: AppPhase::Completed,
@@ -1544,7 +1542,6 @@ pub struct TuiState {
     pub git_branch: Option<String>,
     pub current_context_branch: String,
     pub active_tool_call_id: Option<String>,
-    pub latest_auto_continue: AutoContinueState,
     pub latest_todo: Option<TodoView>,
     pub retry: Option<RetryNoticeState>,
     retry_toast_scope: Option<RetryToastScope>,
@@ -1662,7 +1659,6 @@ impl Default for TuiState {
             git_branch: None,
             current_context_branch: crate::event_store::ROOT_CONTEXT_BRANCH_ID.into(),
             active_tool_call_id: None,
-            latest_auto_continue: AutoContinueState::default(),
             latest_todo: None,
             retry: None,
             retry_toast_scope: None,
@@ -2396,10 +2392,6 @@ impl TuiState {
     }
 
     fn begin_user_turn_state(&mut self) {
-        self.latest_auto_continue = AutoContinueState::default();
-        if let Some(todo) = self.latest_todo.as_mut() {
-            todo.auto_continue = AutoContinueState::default();
-        }
         self.phase = AppPhase::Running;
         self.active_tool_call_id = None;
         self.ignore_late_tool_events = false;
@@ -2957,7 +2949,6 @@ impl TuiState {
         self.timeline = Timeline::from_conversation(messages);
         self.context = ContextPaneState::default();
         self.child_timeline = None;
-        self.latest_auto_continue = AutoContinueState::default();
         self.latest_todo = None;
         self.retry = None;
         self.transcript_view = TranscriptViewState::Parent;
@@ -2980,13 +2971,7 @@ impl TuiState {
         self.timeline = Timeline::from_transcript_records(records);
         self.context = context;
         self.child_timeline = None;
-        self.latest_auto_continue = restore_latest_auto_continue_state(records).unwrap_or_default();
-        self.latest_todo = restore_latest_todo_snapshot(records)
-            .filter(|items| !items.is_empty())
-            .map(|items| TodoView {
-                items,
-                auto_continue: self.latest_auto_continue.clone(),
-            });
+        self.latest_todo = restore_latest_todo_snapshot(records).map(|items| TodoView { items });
         self.retry = None;
         self.transcript_view = TranscriptViewState::Parent;
         self.reset_after_session_timeline_replace(false);
@@ -3011,19 +2996,12 @@ impl TuiState {
             runtime_context,
             crate::tui::events::RuntimeContextDisposition::ReplaceScope,
         );
-        let latest_auto_continue = restore_latest_auto_continue_state(records).unwrap_or_default();
-        let latest_todo = restore_latest_todo_snapshot(records)
-            .filter(|items| !items.is_empty())
-            .map(|items| TodoView {
-                items,
-                auto_continue: latest_auto_continue.clone(),
-            });
+        let latest_todo = restore_latest_todo_snapshot(records).map(|items| TodoView { items });
 
         self.cache_active_child_timeline();
         self.active_session = true;
         let previous = std::mem::replace(&mut self.timeline, timeline);
         self.context = context;
-        self.latest_auto_continue = latest_auto_continue;
         self.latest_todo = latest_todo;
         self.retry = None;
         self.transcript_view = TranscriptViewState::Parent;
@@ -3234,7 +3212,6 @@ impl TuiState {
             record_count: records.len(),
             context,
             active_session: true,
-            latest_auto_continue: AutoContinueState::default(),
             latest_todo: None,
             retry: None,
             phase: AppPhase::Completed,
@@ -3731,7 +3708,6 @@ impl TuiState {
         apply_projected_session_event(
             EventProjection {
                 active_session: &mut self.active_session,
-                latest_auto_continue: &mut self.latest_auto_continue,
                 latest_todo: &mut self.latest_todo,
                 retry: &mut self.retry,
                 phase: &mut self.phase,
@@ -4381,7 +4357,6 @@ fn apply_event_to_child_transcript(
             apply_projected_session_event(
                 EventProjection {
                     active_session: &mut child.active_session,
-                    latest_auto_continue: &mut child.latest_auto_continue,
                     latest_todo: &mut child.latest_todo,
                     retry: &mut child.retry,
                     phase: &mut child.phase,

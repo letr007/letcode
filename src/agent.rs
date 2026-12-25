@@ -58,9 +58,12 @@ mod fake_context;
 mod history_compact;
 pub(crate) mod history_runtime;
 mod instructions;
+pub(crate) mod iteration;
 mod memory;
 pub(crate) mod model_request;
+mod turn_context;
 pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWork};
+pub(crate) use turn_context::AgentTurnContext;
 #[path = "agent/protocol_stream.rs"]
 mod protocol_stream;
 #[path = "agent/tool_execution.rs"]
@@ -70,7 +73,7 @@ pub(crate) use auto_review::{AutoReviewService, REVIEW_INSTRUCTIONS, REVIEW_OUTC
 
 #[cfg(test)]
 pub(crate) use crate::event_store::{CompactionCheckpoint, CompactionFileOperations};
-pub use crate::workflow_state::{AutoContinueState, TodoItem, TodoStatus};
+pub use crate::workflow_state::{TodoItem, TodoStatus};
 pub use catalog::{AgentFactory, AgentTemplate};
 pub(crate) use catalog::{
     SUBAGENT_CATALOG, agent_name_for_subagent_tool, is_subagent_tool_name,
@@ -682,7 +685,6 @@ pub struct Agent {
         Option<Arc<dyn Fn(&UserMessageContent, TurnStartedEvent) -> Result<()> + Send + Sync>>,
     member_message_start: bool,
     logical_request_observations: LogicalRequestObservationTracker,
-    active_epoch: Option<ActiveEpoch>,
     provider_usage_anchor: Option<ProviderUsageAnchor>,
     request_projection_generation: u64,
     // Summary agents must never recursively compact their own request. This
@@ -957,7 +959,6 @@ impl AgentFactory {
             member_message_recorder: None,
             member_message_start: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
-            active_epoch: None,
             provider_usage_anchor: None,
             request_projection_generation: 0,
             pressure_compaction_suppressed: false,
@@ -1010,28 +1011,8 @@ impl Agent {
         self.logical_request_observations.commit(observation);
     }
 
-    fn clear_active_epoch(&mut self) {
-        self.active_epoch = None;
-    }
-
-    #[cfg(test)]
-    fn resolved_epoch_preview_for_test(
-        &self,
-        protocol: ApiProtocol,
-        turn_prelude: &[PromptMessage],
-        tools: &[crate::request_builder::ToolSpec],
-    ) -> Result<ActiveEpochPreview> {
-        match self.prepare_active_epoch(protocol, turn_prelude, tools)? {
-            ActiveEpochPreparation::Warm(preview) => Ok(preview),
-            ActiveEpochPreparation::ColdRequired(_) => {
-                self.preview_active_epoch(protocol, turn_prelude, tools)
-            }
-        }
-    }
-
     fn invalidate_request_projection(&mut self) {
         self.request_projection_generation = self.request_projection_generation.saturating_add(1);
-        self.clear_active_epoch();
     }
 
     fn clear_provider_usage_anchor(&mut self) {
@@ -1041,7 +1022,7 @@ impl Agent {
     /// Proc-local state (process identities, baselines, cache-prefix adjacency)
     /// must not bleed into a resumed read-model. Resume clears it wholesale.
     fn clear_resume_proc_local(&mut self) {
-        self.clear_active_epoch();
+        self.invalidate_request_projection();
         self.clear_provider_usage_anchor();
         self.logical_request_observations = LogicalRequestObservationTracker::default();
     }
@@ -1247,10 +1228,10 @@ impl Agent {
     pub(super) fn prepare_active_epoch(
         &self,
         protocol: ApiProtocol,
-        _turn_prelude: &[PromptMessage],
+        turn: &AgentTurnContext,
         tools: &[crate::request_builder::ToolSpec],
     ) -> Result<ActiveEpochPreparation> {
-        let Some(previous) = self.active_epoch.as_ref() else {
+        let Some(previous) = turn.active_epoch.as_ref() else {
             return Ok(ActiveEpochPreparation::ColdRequired(
                 ColdRequiredReason::NoActiveEpoch,
             ));
@@ -1457,35 +1438,6 @@ impl Agent {
         })
     }
 
-    fn commit_active_epoch(&mut self, preview: ActiveEpochPreview) {
-        self.active_epoch = Some(preview.epoch);
-    }
-
-    fn commit_resolved_active_epoch(
-        &mut self,
-        mut preview: ActiveEpochPreview,
-        observation: crate::request_builder::LogicalRequestObservation,
-    ) -> Result<()> {
-        if matches!(preview.transition, ActiveEpochTransition::Append { .. })
-            && let Some(previous) = self.active_epoch.as_ref()
-        {
-            ensure!(
-                observation.units.len() >= previous.observation.units.len()
-                    && observation.units[..previous.observation.units.len()]
-                        == previous.observation.units[..],
-                "active epoch committed resolved wire units are not an exact prefix"
-            );
-            ensure!(
-                observation.cohort.request_shape_digest == previous.request_shape_digest,
-                "active epoch resolved request shape changed while rebuilding"
-            );
-        }
-        preview.epoch.request_shape_digest = observation.cohort.request_shape_digest.clone();
-        preview.epoch.observation = observation;
-        self.commit_active_epoch(preview);
-        Ok(())
-    }
-
     #[cfg(test)]
     pub fn new(
         model: impl Into<String>,
@@ -1581,7 +1533,6 @@ impl Agent {
             member_message_recorder: None,
             member_message_start: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
-            active_epoch: None,
             provider_usage_anchor: None,
             request_projection_generation: 0,
             pressure_compaction_suppressed: false,
@@ -1911,11 +1862,6 @@ impl Agent {
     #[cfg(test)]
     fn todos(&self) -> &[TodoItem] {
         &self.runtime_snapshot.workflow.todos
-    }
-
-    #[cfg(test)]
-    fn auto_continue(&self) -> &AutoContinueState {
-        &self.runtime_snapshot.workflow.auto_continue
     }
 
     #[cfg(test)]
@@ -2353,7 +2299,6 @@ impl Agent {
             &self.runtime_snapshot.active_protocol_frames(),
             None,
         )?;
-        self.invalidate_request_projection();
         self.next_turn_id = max_turn_id;
         self.turn = TurnRuntimeState::default();
         self.clear_resume_proc_local();
@@ -3117,7 +3062,6 @@ impl Agent {
             member_message_recorder: None,
             member_message_start: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
-            active_epoch: None,
             provider_usage_anchor: None,
             request_projection_generation: 0,
             pressure_compaction_suppressed: false,
@@ -3787,7 +3731,6 @@ impl Agent {
         self.invalidate_request_projection();
         self.next_turn_id = turn_id;
         self.turn = TurnRuntimeState::new(self.next_turn_id);
-        self.runtime_snapshot.workflow.auto_continue = AutoContinueState::default();
         if self.pressure_compaction_suppressed {
             self.turn.pressure_compaction.suppress();
         }
@@ -3876,112 +3819,41 @@ impl Agent {
         E: FnMut(AgentEvent) -> Efut,
         Efut: Future<Output = Result<()>>,
     {
-        match tool_name {
-            "workflow__todos" => {
-                let payload: WorkflowTodosPayload = serde_json::from_value(args.clone())?;
-                on_event(AgentEvent::TodoSnapshotUpdated {
-                    items: payload.items.clone(),
-                })
-                .await?;
-                self.runtime_snapshot.workflow.todos = payload.items;
-                self.invalidate_request_projection();
-            }
-            "workflow__auto_continue" => {
-                let payload: WorkflowAutoContinuePayload = serde_json::from_value(args.clone())?;
-                let next_state = AutoContinueState {
-                    enabled: payload.enabled,
-                };
-                on_event(AgentEvent::AutoContinueChanged {
-                    state: next_state.clone(),
-                })
-                .await?;
-                self.runtime_snapshot.workflow.auto_continue = next_state;
-                self.invalidate_request_projection();
-                if payload.enabled {
-                    self.turn.auto_continue_active = true;
-                }
-            }
-            _ => {}
+        if tool_name == tool_names::TOOL_WORKFLOW_TODOS {
+            let payload: WorkflowTodosPayload = serde_json::from_value(args.clone())?;
+            on_event(AgentEvent::TodoSnapshotUpdated {
+                items: payload.items.clone(),
+            })
+            .await?;
+            self.runtime_snapshot.workflow.todos = payload.items;
+            self.invalidate_request_projection();
         }
-
         Ok(())
     }
 
-    fn finalize_turn_decision(&self) -> FinalizeDecision {
-        if self.runtime_snapshot.workflow.auto_continue.enabled {
-            FinalizeDecision::Continue
-        } else {
-            FinalizeDecision::Finish
-        }
-    }
-
-    async fn continue_after_no_tool_reply<E, Efut>(
-        &mut self,
-        on_event: &mut E,
-        continuation_count: &mut usize,
-    ) -> Result<bool>
-    where
-        E: FnMut(AgentEvent) -> Efut,
-        Efut: Future<Output = Result<()>>,
-    {
-        match self.finalize_turn_decision() {
-            FinalizeDecision::Finish => Ok(false),
-            FinalizeDecision::Continue => {
-                *continuation_count += 1;
-                self.turn.counters.continuations = *continuation_count;
-                let text = "Continue the current task internally. Do not repeat finished work. Use the todo list as working context when present; decide yourself when to disable auto-continue.".to_string();
-                let text = self.append_internal_continuation(text)?;
-                on_event(AgentEvent::InternalContinuation {
-                    text,
-                    source: crate::event_store::InternalContinuationSource::AutoContinue,
-                })
-                .await?;
-                on_event(AgentEvent::AutoContinuationScheduled {
-                    continuation_count: *continuation_count,
-                    remaining_unfinished: self.remaining_unfinished_todos().unwrap_or(0),
-                })
-                .await?;
-                Ok(true)
-            }
-        }
-    }
-
-    async fn continue_or_finalize_no_tool_reply<E, Efut>(
+    async fn finish_reply_turn<E, Efut>(
         &mut self,
         on_event: &mut E,
         tool_call_count: usize,
-        continuation_count: &mut usize,
-    ) -> Result<bool>
+    ) -> Result<()>
     where
         E: FnMut(AgentEvent) -> Efut,
         Efut: Future<Output = Result<()>>,
     {
-        if self
-            .continue_after_no_tool_reply(on_event, continuation_count)
-            .await?
-        {
-            return Ok(true);
-        }
-
         let validation_advisory_emitted = self.emit_validation_advisory_if_needed(on_event).await?;
-
-        let finalized = AgentEvent::TurnFinalized(self.turn_finalized_event(
+        on_event(AgentEvent::TurnFinalized(self.turn_finalized_event(
             "completed",
             tool_call_count,
-            *continuation_count,
             validation_advisory_emitted,
-        ));
-        on_event(finalized).await?;
-        self.finish_current_turn()?;
-
-        Ok(false)
+        )))
+        .await?;
+        self.finish_current_turn()
     }
 
     async fn finish_member_turn<E, Efut>(
         &mut self,
         on_event: &mut E,
         tool_calls: usize,
-        continuations: usize,
     ) -> Result<()>
     where
         E: FnMut(AgentEvent) -> Efut,
@@ -3990,7 +3862,6 @@ impl Agent {
         on_event(AgentEvent::TurnFinalized(self.turn_finalized_event(
             "completed",
             tool_calls,
-            continuations,
             false,
         )))
         .await?;
@@ -4031,14 +3902,13 @@ impl Agent {
         &self,
         outcome: &str,
         tool_call_count: usize,
-        continuation_count: usize,
         validation_advisory_emitted: bool,
     ) -> TurnFinalizedEvent {
         TurnFinalizedEvent {
             turn_id: self.turn.turn_id,
             outcome: outcome.to_string(),
             tool_call_count,
-            continuation_count,
+            continuation_count: 0,
             write_effects: self.turn.counters.write_effects,
             validation_effects: self.turn.counters.validation_effects,
             failed_validation_effects: self.turn.counters.failed_validation_effects,
@@ -4047,7 +3917,6 @@ impl Agent {
     }
 
     fn finish_current_turn(&mut self) -> Result<()> {
-        self.turn.auto_continue_active = false;
         self.turn.pressure_compaction.reset_for_turn_end();
         self.turn.current_turn_start_index = None;
         self.runtime_snapshot.current_turn_id = None;
@@ -4064,7 +3933,7 @@ impl Agent {
             None,
         )?;
         self.runtime_snapshot.current_turn_id = None;
-        self.clear_active_epoch();
+        self.invalidate_request_projection();
         Ok(())
     }
 
@@ -4108,27 +3977,6 @@ impl Agent {
                 message: message.into(),
             }
         })
-    }
-
-    fn remaining_unfinished_todos(&self) -> Option<usize> {
-        if self
-            .runtime_snapshot
-            .workflow
-            .todos
-            .iter()
-            .any(|todo| todo.status == TodoStatus::Blocked)
-        {
-            return None;
-        }
-
-        let unfinished = self
-            .runtime_snapshot
-            .workflow
-            .todos
-            .iter()
-            .filter(|todo| todo.status.is_unfinished())
-            .count();
-        (unfinished > 0).then_some(unfinished)
     }
 
     fn record_tool_effects(&mut self, record: &ToolExecutionRecord) {
@@ -4945,10 +4793,6 @@ struct TurnRuntimeState {
     turn_id: u64,
     current_turn_start_index: Option<usize>,
     counters: TurnCounters,
-    // Once enabled, auto-continue owns the rest of this turn so the LLM can
-    // explicitly disable it and still receive one final response. This is
-    // separate from the persisted setting, which records the LLM's last choice.
-    auto_continue_active: bool,
     counted_subagent_runs: std::collections::BTreeSet<String>,
     pressure_compaction: PressureCompactionState,
 }
@@ -4959,7 +4803,6 @@ impl TurnRuntimeState {
             turn_id,
             current_turn_start_index: None,
             counters: TurnCounters::default(),
-            auto_continue_active: false,
             counted_subagent_runs: std::collections::BTreeSet::new(),
             pressure_compaction: PressureCompactionState::default(),
         }
@@ -5013,7 +4856,6 @@ impl Default for TurnRuntimeState {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct TurnCounters {
-    continuations: usize,
     write_effects: usize,
     validation_effects: usize,
     failed_validation_effects: usize,
@@ -5022,20 +4864,9 @@ struct TurnCounters {
     child_failed_validation_effects: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum FinalizeDecision {
-    Finish,
-    Continue,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 struct WorkflowTodosPayload {
     items: Vec<TodoItem>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct WorkflowAutoContinuePayload {
-    enabled: bool,
 }
 
 fn estimate_trailing_history_item_tokens(item: &HistoryItem) -> u64 {

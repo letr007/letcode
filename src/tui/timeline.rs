@@ -1,15 +1,14 @@
 use super::events::{
-    AssistantDeltaEvent, AutoContinueChangedEvent, ErrorEvent, PermissionDecision,
-    PermissionRequestEvent, PermissionResolutionEvent, ReasoningDeltaEvent, TodoSnapshotEvent,
-    ToolFinishedEvent, ToolOutcome, ToolOutputDeltaEvent, ToolPendingEvent, ToolStartedEvent,
-    UserMessageEvent,
-};
-use crate::agent::{
-    AutoContinueState, TodoItem, agent_name_for_subagent_tool, is_subagent_tool_name,
-    subagent_tool_name_for_agent_name,
+    AssistantDeltaEvent, ErrorEvent, PermissionDecision, PermissionRequestEvent,
+    PermissionResolutionEvent, ReasoningDeltaEvent, TodoSnapshotEvent, ToolFinishedEvent,
+    ToolOutcome, ToolOutputDeltaEvent, ToolPendingEvent, ToolStartedEvent, UserMessageEvent,
 };
 #[cfg(test)]
 use crate::agent::{ConversationMessage, ConversationRole};
+use crate::agent::{
+    TodoItem, agent_name_for_subagent_tool, is_subagent_tool_name,
+    subagent_tool_name_for_agent_name,
+};
 use crate::event_store::TranscriptRecord;
 use crate::user_content::UserAttachment;
 use unicode_segmentation::UnicodeSegmentation;
@@ -119,15 +118,6 @@ impl TimelineItem {
                     label: "todo".into(),
                     text: summary,
                 }];
-
-                blocks.push(DisplayBlock::KeyValue {
-                    label: "auto".into(),
-                    value: if todo.auto_continue.enabled {
-                        "on".into()
-                    } else {
-                        "off".into()
-                    },
-                });
 
                 for item in &todo.items {
                     blocks.push(DisplayBlock::KeyValue {
@@ -364,7 +354,6 @@ struct SettledSubagentWait {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TodoView {
     pub items: Vec<TodoItem>,
-    pub auto_continue: AutoContinueState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1690,19 +1679,7 @@ impl Timeline {
     }
 
     pub fn push_todo_snapshot(&mut self, event: TodoSnapshotEvent) {
-        self.push_item(TimelineItem::Todo(TodoView {
-            items: event.items,
-            auto_continue: AutoContinueState::default(),
-        }));
-    }
-
-    pub fn apply_auto_continue_changed(&mut self, event: AutoContinueChangedEvent) {
-        if let Some(index) = self.todo_view_index() {
-            if let TimelineItem::Todo(todo) = &mut self.items[index] {
-                todo.auto_continue = event.state;
-            }
-            self.bump_revision(index);
-        }
+        self.push_item(TimelineItem::Todo(TodoView { items: event.items }));
     }
 
     pub fn resolve_permission(&mut self, event: PermissionResolutionEvent) {
@@ -2324,23 +2301,6 @@ impl Timeline {
             }
             _ => false,
         })
-    }
-
-    fn todo_view_index(&self) -> Option<usize> {
-        let current_turn_start = self
-            .items
-            .iter()
-            .rposition(|item| matches!(item, TimelineItem::User(message) if !message.queued))
-            .unwrap_or(0);
-
-        self.items[current_turn_start..]
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(offset, item)| match item {
-                TimelineItem::Todo(_) => Some(current_turn_start + offset),
-                _ => None,
-            })
     }
 }
 

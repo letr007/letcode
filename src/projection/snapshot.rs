@@ -5,12 +5,12 @@ use super::runtime::{
     self, runtime_projection_records, runtime_snapshot_from_resolved_context_unbound,
 };
 use super::validation::validate_projection_events;
-use super::{
-    project_workflow_state, restore_latest_model_projection, restore_max_turn_id_projection,
-};
 #[cfg(test)]
 use super::{
     replay_context_tree, restore_session_history_projection, validate_context_projection_events,
+};
+use super::{
+    restore_latest_model_projection, restore_latest_todo_snapshot, restore_max_turn_id_projection,
 };
 #[cfg(test)]
 use crate::context_view::{self, ContextViewProjection};
@@ -217,7 +217,7 @@ fn restore_snapshot_from_resolved(
         latest_model.as_deref(),
         child_sessions,
     )?;
-    snapshot.workflow = project_workflow_state(&resolved.records).state;
+    snapshot.workflow.todos = restore_latest_todo_snapshot(&resolved.records).unwrap_or_default();
     // The runtime projection is the authority for restored protocol identity.
     // Do not rebuild these from compatibility history, which deliberately has
     // no runtime IDs or transcript provenance.

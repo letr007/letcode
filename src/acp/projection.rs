@@ -180,9 +180,7 @@ fn tool_kind(name: &str) -> ToolKind {
         tool_names::TOOL_SEARCH_RG | tool_names::TOOL_CODE_AST_SEARCH => ToolKind::Search,
         tool_names::TOOL_SHELL_EXEC => ToolKind::Execute,
         tool_names::TOOL_WEB_FETCH => ToolKind::Fetch,
-        tool_names::TOOL_WORKFLOW_TODOS
-        | tool_names::TOOL_WORKFLOW_AUTO_CONTINUE
-        | tool_names::TOOL_SKILL => ToolKind::Think,
+        tool_names::TOOL_WORKFLOW_TODOS | tool_names::TOOL_SKILL => ToolKind::Think,
         _ => ToolKind::Other,
     }
 }

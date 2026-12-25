@@ -1,12 +1,13 @@
+use super::iteration::{AgentContinuation, AgentIterationDriver, failure_with_cleanup};
 use super::model_request::{model_request_from_prompt_plan, observe_prepared_model_request};
 use super::*;
 use crate::model::runtime::{
-    AttemptOutcome, ModelAttemptResult, ModelAttemptSnapshot, ModelPreparedRequest,
-    ModelPromptSource, ModelPromptSourceKind, ModelRuntime, ModelToolArguments, ModelToolCall,
-    ModelTurnContext, TurnContinuationDecision, TurnDriver, TurnLimits, TurnOrchestrator,
-    failure_with_cleanup,
+    AttemptOutcome, ModelAttemptObserver, ModelAttemptResult, ModelAttemptSnapshot,
+    ModelPreparedRequest, ModelPromptSource, ModelPromptSourceKind, ModelRuntime,
+    ModelToolArguments, ModelToolCall, ModelTurnContext,
 };
 use crate::model::{ModelEvent, ModelFailure, ModelMessage, TerminalStatus};
+use crate::session::scheduler::Scheduler;
 use crate::user_content::UserMessageContent;
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::time::Instant;
@@ -227,33 +228,21 @@ where
         .cloned()
         .ok_or_else(|| anyhow!("normal Agent turn requires an installed resolved model route"))?;
     let protocol = resolved_protocol(&route)?;
-    let turn_prelude = agent.turn_prelude();
-    let protected_start_index = agent.active_history_items().len();
-    let previous_turn_start_index = agent.turn.current_turn_start_index;
-    agent.turn.current_turn_start_index = Some(protected_start_index);
-    if !user_content.has_no_parts()
-        && let Err(error) =
-            agent.append_prepared_history_item(HistoryItem::user_content(user_content))
-    {
-        agent.turn.current_turn_start_index = previous_turn_start_index;
-        return Err(error);
-    }
-    let limits = TurnLimits {
-        max_iterations: agent.max_iterations.unwrap_or(usize::MAX),
-        max_tool_calls: agent.max_tool_calls,
-    };
-    let mut context = ModelTurnContext::new(&route, agent.fake_context_for(&route.protocol_id));
+    let turn = AgentTurnContext::begin(agent, user_content)?;
+    let scheduler = Scheduler::new(
+        &route,
+        agent.max_iterations.unwrap_or(usize::MAX),
+        agent.max_tool_calls,
+    );
+    let context = ModelTurnContext::new(&route, agent.fake_context_for(&route.protocol_id));
     let mut driver = ResolvedTurnDriver {
         agent,
         route: route.clone(),
         protocol,
-        turn_prelude: &turn_prelude,
-        protected_start_index,
         on_delta: &mut on_delta,
         on_event: &mut on_event,
         approve: &mut approve,
         tool_call_count: 0,
-        continuation_count: 0,
         final_text: String::new(),
         prepared: None,
         usage: None,
@@ -278,9 +267,7 @@ where
         attempt_assistant_persisted: false,
         user_handoff: false,
     };
-    TurnOrchestrator::new(limits)
-        .run(&mut context, &mut driver)
-        .await?;
+    scheduler.run(context, turn, &mut driver).await?;
     Ok(if driver.final_text.is_empty() {
         "No response content".to_string()
     } else {
@@ -299,14 +286,11 @@ struct ResolvedTurnDriver<'a, F, E, A> {
     agent: &'a mut Agent,
     route: std::sync::Arc<crate::model::ResolvedModelRoute>,
     protocol: ApiProtocol,
-    turn_prelude: &'a [PromptMessage],
-    protected_start_index: usize,
     on_delta: &'a mut F,
     on_event: &'a mut E,
     approve: &'a mut A,
     tool_call_count: usize,
     user_handoff: bool,
-    continuation_count: usize,
     final_text: String,
     prepared: Option<PreparedResolvedIteration>,
     usage: Option<TokenUsageEstimate>,
@@ -657,7 +641,7 @@ where
 }
 
 #[async_trait::async_trait]
-impl<'a, F, E, A, Dfut, Efut, Afut> TurnDriver for ResolvedTurnDriver<'a, F, E, A>
+impl<'a, F, E, A, Dfut, Efut, Afut> ModelAttemptObserver for ResolvedTurnDriver<'a, F, E, A>
 where
     F: FnMut(&str) -> Dfut + Send,
     E: FnMut(AgentEvent) -> Efut + Send,
@@ -666,82 +650,6 @@ where
     Efut: Future<Output = Result<()>> + Send,
     Afut: Future<Output = Result<PermissionApproval>> + Send,
 {
-    async fn prepare_iteration<'route>(
-        &mut self,
-        context: &ModelTurnContext<'route>,
-        iteration: usize,
-    ) -> std::result::Result<ModelPreparedRequest<'route>, ModelFailure> {
-        let route = &self.route;
-        let tools = self.agent.tool_definitions();
-        let prepared = prepare_protocol_stream_request(
-            self.agent,
-            self.protocol,
-            self.turn_prelude,
-            &mut self.protected_start_index,
-            &tools,
-            self.on_event,
-        )
-        .await
-        .map_err(preparation_failure)?;
-        self.protected_start_index = prepared.protected_start_index;
-        let model = self.agent.active_model_metadata();
-        let project = |plan: &crate::request_builder::prompt_plan::PromptPlan| {
-            model_request_from_prompt_plan(route, &model, plan, &tools)
-                .map_err(|error| runtime_failure(crate::model::FailurePhase::Prepare, error))
-        };
-        let plan = &prepared.build.prompt_plan;
-        let input = project(plan)?;
-        let stable_input = plan
-            .stable_prefix_end
-            .map(|stable_end| {
-                let mut stable = plan.clone();
-                stable.segments.truncate(stable_end + 1);
-                stable.recompute_cache_metadata();
-                project(&stable)
-            })
-            .transpose()?;
-        let restore = crate::redact::installed().and_then(|redactor| {
-            crate::redact::session_restore_map(&redactor, self.agent.session_id())
-        });
-        let request = context.prepare(&input, stable_input.as_ref(), restore)?;
-        let inspection = request.inspection();
-        let observation =
-            observe_prepared_model_request(inspection, plan).map_err(preparation_failure)?;
-        let mut telemetry = llm_request_telemetry(
-            &format!("turn-{}-iteration-{iteration}", self.agent.turn.turn_id),
-            self.agent.turn.turn_id,
-            iteration,
-            1,
-            &route.model_override,
-            self.protocol,
-            &prepared.build,
-            self.tool_call_count,
-            tools.len(),
-            self.agent.preview_logical_observation(&observation),
-        );
-        telemetry.cache_configured = route.cache.enabled;
-        telemetry.cache_hint_serialized = inspection.cache.hint_serialized;
-        telemetry.cache_retention_sent = inspection.cache.retention_sent.map(|value| match value {
-            crate::model::CacheRetention::InMemory => {
-                crate::configuration::PromptCacheRetention::InMemory
-            }
-            crate::model::CacheRetention::TwentyFourHours => {
-                crate::configuration::PromptCacheRetention::TwentyFourHours
-            }
-        });
-        telemetry.cache_stable_prefix_segments =
-            plan.stable_prefix_end.map_or(0, |index| index + 1);
-        telemetry.local_prefix_fingerprint = inspection.cache.local_prefix_fingerprint.clone();
-        telemetry.routing_key = inspection.cache.routing_key.clone();
-        self.prepared = Some(PreparedResolvedIteration {
-            build: prepared.build,
-            epoch_preview: prepared.epoch_preview,
-            telemetry,
-            observation,
-        });
-        Ok(request)
-    }
-
     fn prompt_source(&self, segment_id: &str) -> Option<ModelPromptSource> {
         use crate::request_builder::prompt_plan::{PromptSegmentContent, PromptSegmentRole};
 
@@ -791,14 +699,6 @@ where
             })
     }
 
-    fn bypass_iteration_limit(&self) -> bool {
-        self.agent.turn.auto_continue_active
-    }
-
-    fn bypass_tool_limit(&self) -> bool {
-        self.agent.turn.auto_continue_active
-    }
-
     async fn attempt_started(&mut self, _iteration: usize, attempt: usize) -> Result<()> {
         self.attempt_started_at = Some(Instant::now());
         self.response_finished_at = None;
@@ -827,19 +727,6 @@ where
             telemetry.first_breaker = None;
         }
         (self.on_event)(AgentEvent::LlmRequestTelemetry(telemetry)).await
-    }
-
-    async fn commit_before_first_send(&mut self, _iteration: usize) -> Result<()> {
-        let Some(prepared) = &self.prepared else {
-            return Ok(());
-        };
-        self.agent.commit_resolved_active_epoch(
-            prepared.epoch_preview.clone(),
-            prepared.observation.clone(),
-        )?;
-        self.agent
-            .commit_logical_observation(prepared.observation.clone());
-        Ok(())
     }
 
     async fn attempt_finished(
@@ -1028,6 +915,105 @@ where
             }
             _ => {}
         }
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl<'a, F, E, A, Dfut, Efut, Afut> AgentIterationDriver for ResolvedTurnDriver<'a, F, E, A>
+where
+    F: FnMut(&str) -> Dfut + Send,
+    E: FnMut(AgentEvent) -> Efut + Send,
+    A: FnMut(PermissionRequest) -> Afut + Send,
+    Dfut: Future<Output = Result<()>> + Send,
+    Efut: Future<Output = Result<()>> + Send,
+    Afut: Future<Output = Result<PermissionApproval>> + Send,
+{
+    async fn prepare_iteration<'route>(
+        &mut self,
+        context: &ModelTurnContext<'route>,
+        turn: &mut AgentTurnContext,
+        iteration: usize,
+    ) -> std::result::Result<ModelPreparedRequest<'route>, ModelFailure> {
+        let route = &self.route;
+        let tools = self.agent.tool_definitions();
+        let prepared =
+            prepare_protocol_stream_request(self.agent, self.protocol, turn, &tools, self.on_event)
+                .await
+                .map_err(preparation_failure)?;
+        turn.protected_start_index = prepared.protected_start_index;
+        let model = self.agent.active_model_metadata();
+        let project = |plan: &crate::request_builder::prompt_plan::PromptPlan| {
+            model_request_from_prompt_plan(route, &model, plan, &tools)
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Prepare, error))
+        };
+        let plan = &prepared.build.prompt_plan;
+        let input = project(plan)?;
+        let stable_input = plan
+            .stable_prefix_end
+            .map(|stable_end| {
+                let mut stable = plan.clone();
+                stable.segments.truncate(stable_end + 1);
+                stable.recompute_cache_metadata();
+                project(&stable)
+            })
+            .transpose()?;
+        let restore = crate::redact::installed().and_then(|redactor| {
+            crate::redact::session_restore_map(&redactor, self.agent.session_id())
+        });
+        let request = context.prepare(&input, stable_input.as_ref(), restore)?;
+        let inspection = request.inspection();
+        let observation =
+            observe_prepared_model_request(inspection, plan).map_err(preparation_failure)?;
+        let mut telemetry = llm_request_telemetry(
+            &format!("turn-{}-iteration-{iteration}", self.agent.turn.turn_id),
+            self.agent.turn.turn_id,
+            iteration,
+            1,
+            &route.model_override,
+            self.protocol,
+            &prepared.build,
+            self.tool_call_count,
+            tools.len(),
+            self.agent.preview_logical_observation(&observation),
+        );
+        telemetry.cache_configured = route.cache.enabled;
+        telemetry.cache_hint_serialized = inspection.cache.hint_serialized;
+        telemetry.cache_retention_sent = inspection.cache.retention_sent.map(|value| match value {
+            crate::model::CacheRetention::InMemory => {
+                crate::configuration::PromptCacheRetention::InMemory
+            }
+            crate::model::CacheRetention::TwentyFourHours => {
+                crate::configuration::PromptCacheRetention::TwentyFourHours
+            }
+        });
+        telemetry.cache_stable_prefix_segments =
+            plan.stable_prefix_end.map_or(0, |index| index + 1);
+        telemetry.local_prefix_fingerprint = inspection.cache.local_prefix_fingerprint.clone();
+        telemetry.routing_key = inspection.cache.routing_key.clone();
+        self.prepared = Some(PreparedResolvedIteration {
+            build: prepared.build,
+            epoch_preview: prepared.epoch_preview,
+            telemetry,
+            observation,
+        });
+        Ok(request)
+    }
+
+    async fn commit_before_first_send(
+        &mut self,
+        turn: &mut AgentTurnContext,
+        _iteration: usize,
+    ) -> Result<()> {
+        let Some(prepared) = &self.prepared else {
+            return Ok(());
+        };
+        turn.commit_resolved_active_epoch(
+            prepared.epoch_preview.clone(),
+            prepared.observation.clone(),
+        )?;
+        self.agent
+            .commit_logical_observation(prepared.observation.clone());
         Ok(())
     }
 
@@ -1219,7 +1205,7 @@ where
         {
             self.user_handoff = true;
             self.agent
-                .finish_member_turn(self.on_event, self.tool_call_count, self.continuation_count)
+                .finish_member_turn(self.on_event, self.tool_call_count)
                 .await
                 .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
             return Ok(());
@@ -1300,7 +1286,7 @@ where
     async fn after_assistant_persisted(
         &mut self,
         result: &ModelAttemptResult,
-    ) -> std::result::Result<TurnContinuationDecision, ModelFailure> {
+    ) -> std::result::Result<AgentContinuation, ModelFailure> {
         if result.terminal == TerminalStatus::Length {
             (self.on_event)(AgentEvent::ModelStreamIssue {
                 kind: ModelStreamIssueKind::LengthLimit,
@@ -1321,10 +1307,10 @@ where
         {
             self.user_handoff = true;
             self.agent
-                .finish_member_turn(self.on_event, self.tool_call_count, self.continuation_count)
+                .finish_member_turn(self.on_event, self.tool_call_count)
                 .await
                 .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
-            return Ok(TurnContinuationDecision::Finalize);
+            return Ok(AgentContinuation::Finalize);
         }
         if self
             .agent
@@ -1332,20 +1318,13 @@ where
             .await
             .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
         {
-            return Ok(TurnContinuationDecision::Continue);
+            return Ok(AgentContinuation::Continue);
         }
-        let mut count = self.continuation_count;
-        if self
-            .agent
-            .continue_or_finalize_no_tool_reply(self.on_event, self.tool_call_count, &mut count)
+        self.agent
+            .finish_reply_turn(self.on_event, self.tool_call_count)
             .await
-            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
-        {
-            self.continuation_count = count;
-            Ok(TurnContinuationDecision::Continue)
-        } else {
-            Ok(TurnContinuationDecision::Finalize)
-        }
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
+        Ok(AgentContinuation::Finalize)
     }
 
     async fn finalize(
@@ -1364,8 +1343,7 @@ mod preparation_failure_tests;
 async fn prepare_protocol_stream_request<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
-    turn_prelude: &[PromptMessage],
-    protected_start_index: &mut usize,
+    turn: &mut AgentTurnContext,
     tool_definitions: &[crate::request_builder::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
@@ -1373,22 +1351,14 @@ where
     E: FnMut(AgentEvent) -> Efut + Send,
     Efut: Future<Output = Result<()>> + Send,
 {
-    prepare_canonical_protocol_stream_request(
-        agent,
-        protocol,
-        turn_prelude,
-        protected_start_index,
-        tool_definitions,
-        on_event,
-    )
-    .await
+    prepare_canonical_protocol_stream_request(agent, protocol, turn, tool_definitions, on_event)
+        .await
 }
 
 async fn prepare_canonical_protocol_stream_request<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
-    turn_prelude: &[PromptMessage],
-    protected_start_index: &mut usize,
+    turn: &mut AgentTurnContext,
     tool_definitions: &[crate::request_builder::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
@@ -1398,35 +1368,28 @@ where
 {
     if agent.historian_runtime.is_some() {
         super::history_runtime::advance(agent, false, false, on_event).await?;
-        *protected_start_index = agent
+        turn.protected_start_index = agent
             .turn
             .current_turn_start_index
             .unwrap_or_else(|| agent.active_history_items().len());
     }
-    let prepared = match compaction::prepare_request_build(
-        agent,
-        protocol,
-        turn_prelude,
-        *protected_start_index,
-        tool_definitions,
-        on_event,
-    )
-    .await
-    {
-        Ok(prepared) => prepared,
-        Err(error) if compaction::is_recognized_request_budget_overflow(&error) => {
-            return compact_for_request_pressure(
-                agent,
-                protocol,
-                turn_prelude,
-                protected_start_index,
-                tool_definitions,
-                on_event,
-            )
-            .await;
-        }
-        Err(error) => return Err(error),
-    };
+    let prepared =
+        match compaction::prepare_request_build(agent, protocol, turn, tool_definitions, on_event)
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(error) if compaction::is_recognized_request_budget_overflow(&error) => {
+                return compact_for_request_pressure(
+                    agent,
+                    protocol,
+                    turn,
+                    tool_definitions,
+                    on_event,
+                )
+                .await;
+            }
+            Err(error) => return Err(error),
+        };
     agent.history_budget_limit = Some(
         prepared
             .build
@@ -1436,15 +1399,8 @@ where
             .saturating_sub(prepared.build.budget.estimated_protected_tokens),
     );
     if agent.runtime_snapshot_provider.is_some() && prepared.build.budget.truncated {
-        return compact_for_request_pressure(
-            agent,
-            protocol,
-            turn_prelude,
-            protected_start_index,
-            tool_definitions,
-            on_event,
-        )
-        .await;
+        return compact_for_request_pressure(agent, protocol, turn, tool_definitions, on_event)
+            .await;
     }
     let classification = prepared.build.budget.request_classification();
     let Some(projected_usage) = agent.projected_token_usage() else {
@@ -1463,15 +1419,7 @@ where
     if agent.turn.pressure_compaction.compacted_this_turn && classification.safe {
         return Ok(prepared);
     }
-    compact_for_request_pressure(
-        agent,
-        protocol,
-        turn_prelude,
-        protected_start_index,
-        tool_definitions,
-        on_event,
-    )
-    .await
+    compact_for_request_pressure(agent, protocol, turn, tool_definitions, on_event).await
 }
 
 #[cfg(test)]
@@ -1482,8 +1430,7 @@ mod reasoning_presentation_tests;
 pub(super) async fn prepare_canonical_protocol_stream_request_for_test<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
-    turn_prelude: &[PromptMessage],
-    protected_start_index: &mut usize,
+    turn: &mut AgentTurnContext,
     tool_definitions: &[crate::request_builder::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
@@ -1491,22 +1438,14 @@ where
     E: FnMut(AgentEvent) -> Efut + Send,
     Efut: Future<Output = Result<()>> + Send,
 {
-    prepare_canonical_protocol_stream_request(
-        agent,
-        protocol,
-        turn_prelude,
-        protected_start_index,
-        tool_definitions,
-        on_event,
-    )
-    .await
+    prepare_canonical_protocol_stream_request(agent, protocol, turn, tool_definitions, on_event)
+        .await
 }
 
 async fn compact_for_request_pressure<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
-    turn_prelude: &[PromptMessage],
-    protected_start_index: &mut usize,
+    turn: &mut AgentTurnContext,
     tool_definitions: &[crate::request_builder::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
@@ -1520,16 +1459,11 @@ where
         protocol_prefix_digest: protocol_prefix_digest(&frames),
     };
     agent.turn.pressure_compaction.mark_attempted(frontier)?;
-    let successor = compaction::compact_for_request_pressure(
-        agent,
-        protocol,
-        turn_prelude,
-        tool_definitions,
-        on_event,
-    )
-    .await?;
+    let successor =
+        compaction::compact_for_request_pressure(agent, protocol, turn, tool_definitions, on_event)
+            .await?;
     agent.turn.pressure_compaction.compacted_this_turn = true;
-    *protected_start_index = successor.protected_start_index;
+    turn.protected_start_index = successor.protected_start_index;
     Ok(successor)
 }
 

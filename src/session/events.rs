@@ -14,7 +14,7 @@ use crate::tool_format::format_tool_call;
 use crate::user_content::UserMessageSubmission;
 
 use crate::session::{
-    AssistantDeltaEvent, AutoContinueChangedEvent, ErrorEvent, NoticeEvent, PermissionRequestEvent,
+    AssistantDeltaEvent, ErrorEvent, NoticeEvent, PermissionRequestEvent,
     PermissionResolutionEvent, ProcessIssueEvent, ReasoningDeltaEvent, ReasoningDoneEvent,
     RetryLifecycleEvent, RuntimeContextDisposition, RuntimeContextUpdatedEvent, SessionEvent,
     TodoSnapshotEvent, TokenUsageEvent, ToolCancelledEvent, ToolFinishedEvent, ToolOutcome,
@@ -110,7 +110,6 @@ pub(crate) enum SessionTransportEvent {
     },
     ManualCompactionStarted,
     TodoSnapshot(TodoSnapshotEvent),
-    AutoContinueChanged(AutoContinueChangedEvent),
     FastModeChanged {
         enabled: bool,
     },
@@ -362,9 +361,6 @@ impl SessionTransportEvent {
             | Self::PromptCancelled { .. }
             | Self::ManualCompactionStarted => None,
             Self::TodoSnapshot(event) => Some(SessionEvent::TodoSnapshot(event.clone())),
-            Self::AutoContinueChanged(event) => {
-                Some(SessionEvent::AutoContinueChanged(event.clone()))
-            }
             Self::PermissionRequested { event, .. } => {
                 Some(SessionEvent::PermissionRequested(event.clone()))
             }
@@ -529,14 +525,6 @@ pub(super) fn wrap_child_session_transport_event(
             parent_tool_call_id: parent_tool_call_id.clone(),
             event: SessionEvent::TodoSnapshot(event),
         },
-        SessionTransportEvent::AutoContinueChanged(event) => {
-            SessionTransportEvent::ChildSessionEvent {
-                child_session_id,
-                agent_name: agent_name.clone(),
-                parent_tool_call_id: parent_tool_call_id.clone(),
-                event: SessionEvent::AutoContinueChanged(event),
-            }
-        }
         SessionTransportEvent::HistorianStatus { .. }
         | SessionTransportEvent::FastModeChanged { .. }
         | SessionTransportEvent::FastModeTierChanged { .. }

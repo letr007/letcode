@@ -1454,7 +1454,7 @@ fn runtime_snapshot_projects_workflow_state_from_resolved_turn() {
         record_at(
             3,
             TranscriptEvent::AutoContinueChanged {
-                state: crate::agent::AutoContinueState { enabled: true },
+                state: crate::event_store::AutoContinueState { enabled: true },
             },
         ),
         record_at(
@@ -1479,7 +1479,6 @@ fn runtime_snapshot_projects_workflow_state_from_resolved_turn() {
 
     assert_eq!(projected.snapshot.workflow.todos.len(), 1);
     assert_eq!(projected.snapshot.workflow.todos[0].id, "phase-1");
-    assert!(projected.snapshot.workflow.auto_continue.enabled);
 }
 
 #[test]
@@ -1558,7 +1557,7 @@ fn runtime_snapshot_workflow_persists_at_next_turn() {
         record_at(
             2,
             TranscriptEvent::AutoContinueChanged {
-                state: crate::agent::AutoContinueState { enabled: true },
+                state: crate::event_store::AutoContinueState { enabled: true },
             },
         ),
         record_at(
@@ -1580,7 +1579,6 @@ fn runtime_snapshot_workflow_persists_at_next_turn() {
 
     assert_eq!(projected.snapshot.workflow.todos.len(), 1);
     assert_eq!(projected.snapshot.workflow.todos[0].id, "stale");
-    assert!(!projected.snapshot.workflow.auto_continue.enabled);
 }
 
 #[test]

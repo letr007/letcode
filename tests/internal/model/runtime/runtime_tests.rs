@@ -1,5 +1,10 @@
 use super::*;
+use crate::agent::AgentTurnContext;
+use crate::agent::iteration::{
+    AgentContinuation, AgentIterationDriver, AgentIterationOutcome, run_iteration,
+};
 use crate::model::{ProtocolRegistry, RuntimeConfig, TransportResponse};
+use crate::session::scheduler::Scheduler;
 use futures_util::{SinkExt, StreamExt};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
@@ -478,24 +483,12 @@ struct TestDriver {
     attempts_finished: Vec<(usize, usize, AttemptOutcome)>,
     retries: Vec<(usize, usize, usize, Duration)>,
     commits: Vec<usize>,
-    continuation_decisions: VecDeque<TurnContinuationDecision>,
+    continuation_decisions: VecDeque<AgentContinuation>,
     finalized: usize,
 }
 
 #[async_trait]
-impl TurnDriver for TestDriver {
-    async fn prepare_iteration<'route>(
-        &mut self,
-        context: &ModelTurnContext<'route>,
-        _iteration: usize,
-    ) -> Result<ModelPreparedRequest<'route>, ModelFailure> {
-        let input = self
-            .requests
-            .pop_front()
-            .ok_or_else(|| runtime_invalid("missing test request"))?;
-        context.prepare(&input, None, None)
-    }
-
+impl ModelAttemptObserver for TestDriver {
     fn prompt_source(&self, id: &str) -> Option<ModelPromptSource> {
         self.sources.get(id).copied()
     }
@@ -506,11 +499,6 @@ impl TurnDriver for TestDriver {
 
     async fn attempt_started(&mut self, iteration: usize, attempt: usize) -> anyhow::Result<()> {
         self.attempts_started.push((iteration, attempt));
-        Ok(())
-    }
-
-    async fn commit_before_first_send(&mut self, iteration: usize) -> anyhow::Result<()> {
-        self.commits.push(iteration);
         Ok(())
     }
 
@@ -544,6 +532,31 @@ impl TurnDriver for TestDriver {
         self.observed.push(event.clone());
         Ok(())
     }
+}
+
+#[async_trait]
+impl AgentIterationDriver for TestDriver {
+    async fn prepare_iteration<'route>(
+        &mut self,
+        context: &ModelTurnContext<'route>,
+        _turn: &mut AgentTurnContext,
+        _iteration: usize,
+    ) -> Result<ModelPreparedRequest<'route>, ModelFailure> {
+        let input = self
+            .requests
+            .pop_front()
+            .ok_or_else(|| runtime_invalid("missing test request"))?;
+        context.prepare(&input, None, None)
+    }
+
+    async fn commit_before_first_send(
+        &mut self,
+        _turn: &mut AgentTurnContext,
+        iteration: usize,
+    ) -> anyhow::Result<()> {
+        self.commits.push(iteration);
+        Ok(())
+    }
 
     async fn abort_iteration(
         &mut self,
@@ -575,11 +588,11 @@ impl TurnDriver for TestDriver {
     async fn after_assistant_persisted(
         &mut self,
         _result: &ModelAttemptResult,
-    ) -> Result<TurnContinuationDecision, ModelFailure> {
+    ) -> Result<AgentContinuation, ModelFailure> {
         Ok(self
             .continuation_decisions
             .pop_front()
-            .unwrap_or(TurnContinuationDecision::Finalize))
+            .unwrap_or(AgentContinuation::Finalize))
     }
 
     async fn finalize(&mut self, _result: &ModelAttemptResult) -> Result<(), ModelFailure> {
@@ -1407,7 +1420,7 @@ tools = true
     }
 
     #[tokio::test]
-    async fn orchestrator_retries_before_side_effects() {
+    async fn transport_retries_before_side_effects() {
         let route = route("responses");
         let success = concat!(
             "event: response.output_text.delta\n",
@@ -1428,16 +1441,14 @@ tools = true
             requests: VecDeque::from([ModelRequestInput::new("model", Vec::new())]),
             ..TestDriver::default()
         };
-        let result = TurnOrchestrator::new(TurnLimits {
-            max_iterations: 2,
-            max_tool_calls: Some(0),
-        })
-        .run(
-            &mut ModelTurnContext::with_runtime(&route, runtime),
-            &mut driver,
-        )
-        .await
-        .unwrap();
+        let result = Scheduler::new(&route, 2, Some(0))
+            .run(
+                ModelTurnContext::with_runtime(&route, runtime),
+                AgentTurnContext::default(),
+                &mut driver,
+            )
+            .await
+            .unwrap();
         assert_eq!(result.iterations, 1);
         assert_eq!(driver.persisted.len(), 1);
         assert_eq!(driver.recoveries.len(), 0);
@@ -1449,7 +1460,7 @@ tools = true
     }
 
     #[tokio::test]
-    async fn orchestrator_records_exhausted_physical_retry_attempts() {
+    async fn transport_records_exhausted_physical_retry_attempts() {
         let mut route = route("responses");
         let retry = route.retry.as_mut().unwrap();
         retry.max_attempts = 2;
@@ -1470,16 +1481,14 @@ tools = true
             requests: VecDeque::from([ModelRequestInput::new("model", Vec::new())]),
             ..TestDriver::default()
         };
-        let error = TurnOrchestrator::new(TurnLimits {
-            max_iterations: 2,
-            max_tool_calls: Some(0),
-        })
-        .run(
-            &mut ModelTurnContext::with_runtime(&route, runtime),
-            &mut driver,
-        )
-        .await
-        .unwrap_err();
+        let error = Scheduler::new(&route, 2, Some(0))
+            .run(
+                ModelTurnContext::with_runtime(&route, runtime),
+                AgentTurnContext::default(),
+                &mut driver,
+            )
+            .await
+            .unwrap_err();
         assert_eq!(
             error
                 .downcast_ref::<ModelFailure>()
@@ -1504,16 +1513,14 @@ tools = true
                 fail_after: Some(delivered),
                 ..TestDriver::default()
             };
-            let error = TurnOrchestrator::new(TurnLimits {
-                max_iterations: 2,
-                max_tool_calls: None,
-            })
-            .run(
-                &mut ModelTurnContext::with_runtime(&route, ModelRuntime::new(transport)),
-                &mut driver,
-            )
-            .await
-            .unwrap_err();
+            let error = Scheduler::new(&route, 2, None)
+                .run(
+                    ModelTurnContext::with_runtime(&route, ModelRuntime::new(transport)),
+                    AgentTurnContext::default(),
+                    &mut driver,
+                )
+                .await
+                .unwrap_err();
             assert_eq!(
                 error.downcast::<ModelFailure>().unwrap(),
                 oneshot_stream_failure().with_code("callback_failed")
@@ -1533,7 +1540,7 @@ tools = true
     }
 
     #[tokio::test]
-    async fn orchestrator_recovers_after_observed_side_effects() {
+    async fn scheduler_recovers_after_observed_side_effects() {
         let route = route("responses");
         let partial = concat!(
             "event: response.output_text.delta\n",
@@ -1568,16 +1575,14 @@ tools = true
             ]),
             ..TestDriver::default()
         };
-        let result = TurnOrchestrator::new(TurnLimits {
-            max_iterations: 3,
-            max_tool_calls: Some(0),
-        })
-        .run(
-            &mut ModelTurnContext::with_runtime(&route, runtime),
-            &mut driver,
-        )
-        .await
-        .unwrap();
+        let result = Scheduler::new(&route, 3, Some(0))
+            .run(
+                ModelTurnContext::with_runtime(&route, runtime),
+                AgentTurnContext::default(),
+                &mut driver,
+            )
+            .await
+            .unwrap();
         assert_eq!(result.iterations, 2);
         assert_eq!(result.recovery_attempts, 1);
         assert_eq!(driver.recoveries.len(), 1);
@@ -1609,21 +1614,19 @@ tools = true
                 ModelRequestInput::new("model", Vec::new()),
             ]),
             continuation_decisions: VecDeque::from([
-                TurnContinuationDecision::Continue,
-                TurnContinuationDecision::Finalize,
+                AgentContinuation::Continue,
+                AgentContinuation::Finalize,
             ]),
             ..TestDriver::default()
         };
-        let result = TurnOrchestrator::new(TurnLimits {
-            max_iterations: 3,
-            max_tool_calls: Some(0),
-        })
-        .run(
-            &mut ModelTurnContext::with_runtime(&route, runtime),
-            &mut driver,
-        )
-        .await
-        .unwrap();
+        let result = Scheduler::new(&route, 3, Some(0))
+            .run(
+                ModelTurnContext::with_runtime(&route, runtime),
+                AgentTurnContext::default(),
+                &mut driver,
+            )
+            .await
+            .unwrap();
         assert_eq!(result.iterations, 2);
         assert_eq!(driver.persisted.len(), 2);
         assert_eq!(driver.finalized, 1);
@@ -1642,23 +1645,21 @@ tools = true
             "event: response.completed\n",
             "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
         );
-        let runtime = ModelRuntime::new(Arc::new(QueueTransport {
-            responses: Mutex::new(VecDeque::from([Ok(response(200, vec![body.as_bytes()]))])),
-        }));
-        let mut driver = TestDriver {
-            requests: VecDeque::from([ModelRequestInput::new("model", Vec::new())]),
-            ..TestDriver::default()
+        let fixture = || {
+            let runtime = ModelRuntime::new(Arc::new(QueueTransport {
+                responses: Mutex::new(VecDeque::from([Ok(response(200, vec![body.as_bytes()]))])),
+            }));
+            let driver = TestDriver {
+                requests: VecDeque::from([ModelRequestInput::new("model", Vec::new())]),
+                ..TestDriver::default()
+            };
+            (ModelTurnContext::with_runtime(&route, runtime), driver)
         };
-        let error = TurnOrchestrator::new(TurnLimits {
-            max_iterations: 2,
-            max_tool_calls: Some(0),
-        })
-        .run(
-            &mut ModelTurnContext::with_runtime(&route, runtime),
-            &mut driver,
-        )
-        .await
-        .unwrap_err();
+        let (context, mut driver) = fixture();
+        let error = Scheduler::new(&route, 2, Some(0))
+            .run(context, AgentTurnContext::default(), &mut driver)
+            .await
+            .unwrap_err();
         assert_eq!(
             error
                 .downcast_ref::<ModelFailure>()
@@ -1669,6 +1670,28 @@ tools = true
         );
         assert!(driver.persisted.is_empty());
         assert!(driver.tool_batches.is_empty());
+
+        let (mut context, mut driver) = fixture();
+        let outcome = run_iteration(
+            &mut context,
+            &mut AgentTurnContext::default(),
+            &mut driver,
+            0,
+            Some(1),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            AgentIterationOutcome::ToolBatchCompleted {
+                tool_calls: 1,
+                handoff: false,
+            }
+        ));
+        assert_eq!(driver.commits, [0]);
+        assert_eq!(driver.tool_batches[0][0].id, "call-1");
+        assert_eq!(driver.finalized, 0);
     }
 }
 
@@ -1896,7 +1919,7 @@ async fn interrupted_streams_preserve_the_text_already_received() {
                 ))])),
             }));
             let mut driver = TestDriver::default();
-            let AttemptError::Model(failure) = runtime
+            let ModelAttemptError::Model(failure) = runtime
                 .execute_attempt_with_restore(
                     &route,
                     &ModelRequestInput::new("model", Vec::new()),

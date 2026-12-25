@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::{AutoContinueState, TodoItem, TodoStatus};
+use crate::agent::{TodoItem, TodoStatus};
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::tool::{ToolOutputStream, ToolResult};
 use serde_json::json;

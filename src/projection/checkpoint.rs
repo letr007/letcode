@@ -16,12 +16,6 @@ use serde::Serialize;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct CheckpointWorkflowProjection {
-    todos: Vec<crate::workflow_state::TodoItem>,
-    auto_continue: crate::workflow_state::AutoContinueState,
-}
 use crate::event_store::{LogicalCheckpointRetainedKindV1, TranscriptEvent, TranscriptRecord};
 use anyhow::{anyhow, ensure};
 #[cfg(test)]
@@ -479,24 +473,12 @@ fn checkpoint_retained_items(
             audit_source,
         });
     }
-    let inherited_workflow = match previous {
-        Some((sequence, event)) if covered(sequence, sequence) => event
-            .retained_items
-            .iter()
-            .find(|item| {
-                item.kind == crate::event_store::LogicalCheckpointRetainedKindV1::WorkflowState
-            })
-            .map(|item| serde_json::from_str(&item.detail))
-            .transpose()?,
-        _ => None,
-    };
     if let Some(workflow) = current_workflow_item(
         &projection_records,
         &groups,
         &source_segments,
         turn_id,
         segment_id,
-        inherited_workflow,
     )? {
         // This is the sole workflow item for a candidate. A current update
         // replaces all inherited workflow state, including a reset to empty.
@@ -720,63 +702,36 @@ fn current_workflow_item(
     source_segments: &BTreeMap<u64, (u64, u64)>,
     turn_id: u64,
     segment_id: u64,
-    inherited: Option<CheckpointWorkflowProjection>,
 ) -> anyhow::Result<Option<crate::event_store::LogicalCheckpointRetainedItemV1>> {
-    let mut workflow = inherited.unwrap_or_default();
-    let mut source = None;
+    let mut current = None;
     for record in records
         .iter()
         .filter(|record| source_segments.get(&record.sequence) == Some(&(turn_id, segment_id)))
     {
-        match &record.event {
-            TranscriptEvent::TodoSnapshot { items } => {
-                let matches = groups
-                    .iter()
-                    .filter(|group| {
-                        group.name == crate::tool_names::TOOL_WORKFLOW_TODOS
-                            && group.assistant_sequence <= record.sequence
-                            && record.sequence <= group.finished_sequence
-                    })
-                    .collect::<Vec<_>>();
-                ensure!(
-                    matches.len() == 1,
-                    "logical checkpoint todo metadata cannot bind to exactly one covered workflow control group"
-                );
-                if items.is_empty() {
-                    // A todo reset owns only the todo component.  Preserve an
-                    // auto-continue setting supplied by a prior workflow event.
-                    workflow.todos.clear();
-                } else {
-                    workflow.todos = items.clone();
-                }
-                source = Some(matches[0].finished_sequence);
-            }
-            TranscriptEvent::AutoContinueChanged { state } => {
-                let matches = groups
-                    .iter()
-                    .filter(|group| {
-                        group.name == crate::tool_names::TOOL_WORKFLOW_AUTO_CONTINUE
-                            && group.assistant_sequence <= record.sequence
-                            && record.sequence <= group.finished_sequence
-                    })
-                    .collect::<Vec<_>>();
-                ensure!(
-                    matches.len() == 1,
-                    "logical checkpoint auto-continue metadata cannot bind to exactly one covered workflow control group"
-                );
-                workflow.auto_continue = state.clone();
-                source = Some(matches[0].finished_sequence);
-            }
-            _ => {}
-        }
+        let TranscriptEvent::TodoSnapshot { items } = &record.event else {
+            continue;
+        };
+        let matches = groups
+            .iter()
+            .filter(|group| {
+                group.name == crate::tool_names::TOOL_WORKFLOW_TODOS
+                    && group.assistant_sequence <= record.sequence
+                    && record.sequence <= group.finished_sequence
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            matches.len() == 1,
+            "logical checkpoint todo metadata cannot bind to exactly one covered workflow control group"
+        );
+        current = Some((matches[0].finished_sequence, items));
     }
-    let Some(sequence) = source else {
+    let Some((sequence, todos)) = current else {
         return Ok(None);
     };
     Ok(Some(crate::event_store::LogicalCheckpointRetainedItemV1 {
         kind: crate::event_store::LogicalCheckpointRetainedKindV1::WorkflowState,
         title: "Workflow state".to_string(),
-        detail: serde_json::to_string(&workflow)?,
+        detail: serde_json::json!({ "todos": todos }).to_string(),
         audit_source: LogicalCheckpointAuditSourceV1::TranscriptSpan {
             start_sequence: sequence,
             end_sequence: sequence,

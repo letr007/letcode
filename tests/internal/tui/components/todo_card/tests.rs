@@ -1,6 +1,6 @@
 use super::{render_todo_card_document, render_todo_card_lines};
 use crate::{
-    agent::{AutoContinueState, TodoItem, TodoStatus},
+    agent::{TodoItem, TodoStatus},
     tui::{measure::display_width, theme::Theme, timeline::TodoView},
 };
 use ratatui::style::Modifier;
@@ -20,7 +20,6 @@ fn todo_card_respects_display_width_with_cjk_content() {
                 status: TodoStatus::Completed,
             },
         ],
-        auto_continue: AutoContinueState { enabled: true },
     };
 
     for width in [18usize, 24, 36] {
@@ -45,7 +44,6 @@ fn projected_todo_excludes_checkbox_and_header() {
             content: "完成 emoji 👩‍💻".into(),
             status: TodoStatus::InProgress,
         }],
-        auto_continue: AutoContinueState::default(),
     };
     let document = render_todo_card_document(&todo, Theme::dark(), 80);
     let copied = document

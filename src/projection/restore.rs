@@ -2,7 +2,6 @@
 use crate::event_store::{ConversationMessage, ConversationRole};
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::request_builder::{HistoryItem, HistoryToolCall};
-use crate::workflow_state::{AutoContinueState, TodoItem};
 use anyhow::{Context, Result};
 #[cfg(test)]
 use anyhow::{anyhow, ensure};
@@ -98,20 +97,6 @@ pub fn restore_latest_reasoning_effort(
     model_id: &str,
 ) -> Option<crate::request_builder::ModelReasoningEffort> {
     super::restore_latest_reasoning_effort_projection(records, model_id)
-}
-
-pub fn restore_latest_todo_snapshot(records: &[TranscriptRecord]) -> Option<Vec<TodoItem>> {
-    let projection = super::project_workflow_state(records);
-    projection.has_todos.then_some(projection.state.todos)
-}
-
-pub fn restore_latest_auto_continue_state(
-    records: &[TranscriptRecord],
-) -> Option<AutoContinueState> {
-    let projection = super::project_workflow_state(records);
-    projection
-        .has_auto_continue
-        .then_some(projection.state.auto_continue)
 }
 
 #[cfg(test)]

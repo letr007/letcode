@@ -5,7 +5,6 @@ use super::*;
 
 pub(super) struct EventProjection<'a> {
     pub(super) active_session: &'a mut bool,
-    pub(super) latest_auto_continue: &'a mut AutoContinueState,
     pub(super) latest_todo: &'a mut Option<TodoView>,
     pub(super) retry: &'a mut Option<RetryNoticeState>,
     pub(super) phase: &'a mut AppPhase,
@@ -41,10 +40,6 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
         SessionEvent::UserMessage(message) => {
             *projection.active_session = true;
             projection.timeline.push_user_message(message);
-            *projection.latest_auto_continue = AutoContinueState::default();
-            if let Some(todo) = projection.latest_todo.as_mut() {
-                todo.auto_continue = AutoContinueState::default();
-            }
             *projection.retry = None;
             *projection.phase = AppPhase::Running;
             *projection.active_tool_call_id = None;
@@ -149,22 +144,10 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             }
         }
         SessionEvent::TodoSnapshot(todo) => {
-            let auto_continue = projection.latest_auto_continue.clone();
             *projection.latest_todo = (!todo.items.is_empty()).then_some(TodoView {
                 items: todo.items.clone(),
-                auto_continue: auto_continue.clone(),
             });
             projection.timeline.push_todo_snapshot(todo);
-            projection
-                .timeline
-                .apply_auto_continue_changed(AutoContinueChangedEvent::new(auto_continue));
-        }
-        SessionEvent::AutoContinueChanged(event) => {
-            *projection.latest_auto_continue = event.state.clone();
-            if let Some(todo) = projection.latest_todo.as_mut() {
-                todo.auto_continue = event.state.clone();
-                projection.timeline.apply_auto_continue_changed(event);
-            }
         }
         SessionEvent::Notice(notice) => {
             let kind = match notice.kind {
@@ -236,10 +219,6 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             projection.timeline.finish_compaction(false);
             *projection.phase = AppPhase::Completed;
             *projection.active_tool_call_id = None;
-            *projection.latest_auto_continue = AutoContinueState::default();
-            if let Some(todo) = projection.latest_todo.as_mut() {
-                todo.auto_continue = AutoContinueState::default();
-            }
             *projection.ignore_late_tool_events = true;
             projection.timeline.cancel_foreground_subagent_waits();
             projection.timeline.cancel_active_tools();
@@ -259,10 +238,6 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
                 }
             };
             *projection.active_tool_call_id = None;
-            *projection.latest_auto_continue = AutoContinueState::default();
-            if let Some(todo) = projection.latest_todo.as_mut() {
-                todo.auto_continue = AutoContinueState::default();
-            }
             *projection.ignore_late_tool_events = true;
             projection.timeline.cancel_foreground_subagent_waits();
             projection.timeline.cancel_active_tools();
@@ -278,10 +253,6 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             *projection.compaction_active = false;
             projection.timeline.finish_compaction(false);
             *projection.active_tool_call_id = None;
-            *projection.latest_auto_continue = AutoContinueState::default();
-            if let Some(todo) = projection.latest_todo.as_mut() {
-                todo.auto_continue = AutoContinueState::default();
-            }
             if had_retry {
                 // Drop the sticky retry toast so it cannot outlive the failed turn.
                 *projection.toast = None;
@@ -423,7 +394,6 @@ pub(super) fn project_child_timeline_state(
         record_count: records.len(),
         context: project_context_pane(records)?,
         active_session: true,
-        latest_auto_continue: AutoContinueState::default(),
         latest_todo: None,
         retry: None,
         phase: AppPhase::Completed,

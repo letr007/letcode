@@ -19,7 +19,6 @@ pub const TOOL_SHELL_OUTPUT: &str = "shell__output";
 pub const TOOL_SHELL_WAIT: &str = "shell__wait";
 pub const TOOL_SHELL_CANCEL: &str = "shell__cancel";
 pub const TOOL_WORKFLOW_TODOS: &str = "workflow__todos";
-pub const TOOL_WORKFLOW_AUTO_CONTINUE: &str = "workflow__auto_continue";
 pub const TOOL_MEMORY_EDIT: &str = "memory__edit";
 pub const TOOL_MEMORY_READ: &str = "memory__read";
 pub const TOOL_CONTEXT_SEARCH: &str = "context__search";

@@ -1,8 +1,8 @@
 use super::super::fixture::FakeRequestContext;
 use super::{
-    AttemptError, FakeRequestDecorator, ModelAttemptResult, ModelFailure, ModelPreparedRequest,
-    ModelRequestInput, ModelRuntime, PreparedRequestInspection, ResolvedModelRoute, TurnDriver,
-    TurnLocalResponsesTransport,
+    FakeRequestDecorator, ModelAttemptError, ModelAttemptObserver, ModelAttemptResult,
+    ModelFailure, ModelPreparedRequest, ModelRequestInput, ModelRuntime, PreparedRequestInspection,
+    ResolvedModelRoute, TurnLocalResponsesTransport,
 };
 use std::sync::Arc;
 
@@ -88,12 +88,12 @@ impl<'route> ModelTurnContext<'route> {
         )
     }
 
-    pub(super) async fn execute(
+    pub(crate) async fn execute(
         &mut self,
         request: ModelPreparedRequest<'route>,
-        driver: &mut dyn TurnDriver,
+        driver: &mut dyn ModelAttemptObserver,
         iteration: usize,
-    ) -> Result<ModelAttemptResult, AttemptError<anyhow::Error>> {
+    ) -> Result<ModelAttemptResult, ModelAttemptError<anyhow::Error>> {
         if let Some(context) = &mut self.responses {
             let boundary = context
                 .inspection
@@ -119,10 +119,10 @@ impl<'route> ModelTurnContext<'route> {
         result
     }
 
-    pub(super) async fn assistant_committed(
+    pub(crate) async fn assistant_committed(
         &mut self,
         recorded: bool,
-        driver: &mut dyn TurnDriver,
+        driver: &mut dyn ModelAttemptObserver,
     ) {
         if let Some(context) = &mut self.responses {
             context.assistant_frontier = recorded.then(|| driver.assistant_frontier()).flatten();
@@ -132,7 +132,7 @@ impl<'route> ModelTurnContext<'route> {
         }
     }
 
-    pub(super) async fn reset_chain(&mut self) {
+    pub(crate) async fn reset_chain(&mut self) {
         if let Some(context) = &mut self.responses {
             context.inspection = None;
             context.assistant_frontier = None;

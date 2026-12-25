@@ -638,6 +638,7 @@ fn protocol_switch_rebuilds_request_observation_without_rewriting_history() {
         }],
     });
     let mut agent = active_epoch_agent(history.clone());
+    let mut turn = AgentTurnContext::default();
     let tools = active_epoch_tools();
     for protocol in [
         ApiProtocol::Responses,
@@ -646,12 +647,12 @@ fn protocol_switch_rebuilds_request_observation_without_rewriting_history() {
         ApiProtocol::Responses,
     ] {
         install_active_epoch_route(&mut agent, protocol);
-        let preview = agent
-            .resolved_epoch_preview_for_test(protocol, &[], &tools)
+        let preview = turn
+            .preview(&agent, protocol, &tools)
             .expect("history serializes and origin attribution matches on the target protocol");
         assert!(matches!(preview.transition, ActiveEpochTransition::Cold));
         assert!(!preview.epoch.observation.units.is_empty());
-        agent.commit_active_epoch(preview);
+        turn.commit_active_epoch(preview);
         assert_eq!(agent.history_for_test(), history);
         assert!(
             agent
@@ -668,6 +669,7 @@ fn active_epoch_appends_complete_groups_for_both_protocols() {
     for protocol in [ApiProtocol::Responses, ApiProtocol::Completions] {
         let tools = active_epoch_tools();
         let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+        let mut turn = AgentTurnContext::default();
         install_active_epoch_route(&mut agent, protocol);
         let cold = agent
             .preview_active_epoch(protocol, &[], &tools)
@@ -675,11 +677,11 @@ fn active_epoch_appends_complete_groups_for_both_protocols() {
         assert!(matches!(cold.transition, ActiveEpochTransition::Cold));
         let cold_units = cold.epoch.observation.units.clone();
         let cold_cacheable_prefix = cold.build.budget.plan_cacheable_prefix_tokens;
-        agent.commit_active_epoch(cold);
+        turn.commit_active_epoch(cold);
 
         append_active_epoch_history(&mut agent, active_epoch_history_with_complete_tool_group());
-        let append = agent
-            .resolved_epoch_preview_for_test(protocol, &[], &tools)
+        let append = turn
+            .preview(&agent, protocol, &tools)
             .expect("complete tool group appends");
         assert!(matches!(
             append.transition,
@@ -690,7 +692,7 @@ fn active_epoch_appends_complete_groups_for_both_protocols() {
             cold_units.as_slice(),
             "{protocol:?} preserves the exact provider-unit prefix"
         );
-        let prefix_len = agent
+        let prefix_len = turn
             .active_epoch
             .as_ref()
             .expect("committed epoch")
@@ -713,11 +715,11 @@ fn active_epoch_appends_complete_groups_for_both_protocols() {
             append.build.budget.plan_cacheable_prefix_tokens > cold_cacheable_prefix,
             "{protocol:?} has a cacheable prefix after append"
         );
-        agent.commit_active_epoch(append);
+        turn.commit_active_epoch(append);
 
         assert!(matches!(
             agent
-                .prepare_active_epoch(protocol, &[], &tools)
+                .prepare_active_epoch(protocol, &turn, &tools)
                 .expect("repeat preparation"),
             ActiveEpochPreparation::ColdRequired(ColdRequiredReason::UnsupportedAppendShape)
         ));
@@ -751,6 +753,7 @@ tools = true
     .unwrap();
     let route = Arc::new(catalog.route("test", "gpt-test").unwrap().clone());
     let mut parent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+    let mut turn = AgentTurnContext::default();
     parent.set_resolved_runtime_catalog(Some(catalog));
     parent.set_model_route_authority(ModelRoute::new("test", "gpt-test"), route.clone());
     parent.set_fast_mode(crate::fast_mode::FastMode::load("letcode.toml", true));
@@ -775,8 +778,7 @@ tools = true
     };
     let first = parent.preview_active_epoch(protocol, &[], &tools).unwrap();
     let observation = observe(&parent, &first);
-    parent
-        .commit_resolved_active_epoch(first, observation)
+    turn.commit_resolved_active_epoch(first, observation)
         .unwrap();
 
     let mut child = AgentFactory::create_child(&parent, &AgentTemplate::explorer());
@@ -785,14 +787,14 @@ tools = true
     assert!(!child.fast_mode_enabled());
     append_active_epoch_history(&mut parent, active_epoch_history_with_complete_tool_group());
 
-    let ActiveEpochPreparation::Warm(append) =
-        parent.prepare_active_epoch(protocol, &[], &tools).unwrap()
+    let ActiveEpochPreparation::Warm(append) = parent
+        .prepare_active_epoch(protocol, &turn, &tools)
+        .unwrap()
     else {
         panic!("complete tool group must preserve the active epoch");
     };
     let observation = observe(&parent, &append);
-    parent
-        .commit_resolved_active_epoch(append, observation)
+    turn.commit_resolved_active_epoch(append, observation)
         .unwrap();
     assert!(parent.fast_mode_enabled());
 }
@@ -832,6 +834,7 @@ tools = true
             .unwrap();
         let route = Arc::new(catalog.route("test", model_name).unwrap().clone());
         let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+        let mut turn = AgentTurnContext::default();
         agent.set_model(model_name);
         agent.set_model_catalog(HashMap::from([(
             model_name.to_string(),
@@ -878,14 +881,13 @@ tools = true
 
         let first = agent.preview_active_epoch(protocol, &[], &tools).unwrap();
         let (first_limit, first_observation) = prepare_and_inspect(&agent, &first);
-        agent
-            .commit_resolved_active_epoch(first, first_observation.clone())
+        turn.commit_resolved_active_epoch(first, first_observation.clone())
             .unwrap();
 
         append_active_epoch_history(&mut agent, active_epoch_history_with_complete_tool_group());
 
         let ActiveEpochPreparation::Warm(append) =
-            agent.prepare_active_epoch(protocol, &[], &tools).unwrap()
+            agent.prepare_active_epoch(protocol, &turn, &tools).unwrap()
         else {
             panic!("{protocol_name}: complete tool group must preserve the active epoch");
         };
@@ -900,8 +902,7 @@ tools = true
             first_observation.cohort.request_shape_digest,
             "{protocol_name}: dynamic output limit change must not alter request_shape_digest"
         );
-        agent
-            .commit_resolved_active_epoch(append, second_observation)
+        turn.commit_resolved_active_epoch(append, second_observation)
             .expect("warm append must succeed when only dynamic output limit changes");
     }
 }
@@ -911,11 +912,12 @@ fn active_epoch_rejects_non_append_changes_without_advancing() {
     let tools = active_epoch_tools();
     for mutation in ["mutated", "truncated"] {
         let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+        let mut turn = AgentTurnContext::default();
         let preview = agent
             .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
             .expect("cold preview");
-        agent.commit_active_epoch(preview);
-        let before = agent.active_epoch.clone();
+        turn.commit_active_epoch(preview);
+        let before = turn.active_epoch.clone();
         for frame in agent.runtime_snapshot.frames.iter_mut() {
             if frame.visibility == FrameVisibility::Active && frame.protocol.is_some() {
                 if mutation == "mutated" {
@@ -933,19 +935,20 @@ fn active_epoch_rejects_non_append_changes_without_advancing() {
         }
         assert!(matches!(
             agent
-                .prepare_active_epoch(ApiProtocol::Responses, &[], &tools)
+                .prepare_active_epoch(ApiProtocol::Responses, &turn, &tools)
                 .expect("non-append mutation requires cold planning"),
             ActiveEpochPreparation::ColdRequired(_)
         ));
-        assert_eq!(agent.active_epoch, before);
+        assert_eq!(turn.active_epoch, before);
     }
 
     let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+    let mut turn = AgentTurnContext::default();
     let preview = agent
         .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
         .expect("cold preview");
-    agent.commit_active_epoch(preview);
-    let before = agent.active_epoch.clone();
+    turn.commit_active_epoch(preview);
+    let before = turn.active_epoch.clone();
     assert!(
         agent
             .append_history_item(HistoryItem::ToolOutput {
@@ -955,13 +958,14 @@ fn active_epoch_rejects_non_append_changes_without_advancing() {
             })
             .is_err()
     );
-    assert_eq!(agent.active_epoch, before);
+    assert_eq!(turn.active_epoch, before);
 
     let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+    let mut turn = AgentTurnContext::default();
     let preview = agent
         .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
         .expect("cold preview");
-    agent.commit_active_epoch(preview);
+    turn.commit_active_epoch(preview);
     agent
         .append_history_item(HistoryItem::AssistantTurn {
             parts: vec![AssistantPart::ToolCall(
@@ -975,7 +979,7 @@ fn active_epoch_rejects_non_append_changes_without_advancing() {
         .expect("assistant tool call opens a valid group");
     assert!(matches!(
         agent
-            .prepare_active_epoch(ApiProtocol::Responses, &[], &tools)
+            .prepare_active_epoch(ApiProtocol::Responses, &turn, &tools)
             .expect("incomplete suffix requires cold planning"),
         ActiveEpochPreparation::ColdRequired(ColdRequiredReason::SuffixValidationFailed)
     ));
@@ -985,17 +989,18 @@ fn active_epoch_rejects_non_append_changes_without_advancing() {
 async fn active_epoch_cold_rebuilds_on_provider_identity_changes() {
     let tools = active_epoch_tools();
     let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+    let mut turn = AgentTurnContext::default();
     let mut prelude = vec![PromptMessage::developer("kernel")];
     let initial = agent
         .preview_active_epoch(ApiProtocol::Responses, &prelude, &tools)
         .expect("initial preview");
-    agent.commit_active_epoch(initial);
+    turn.commit_active_epoch(initial);
 
     let protocol = agent
         .preview_active_epoch(ApiProtocol::Completions, &prelude, &tools)
         .expect("protocol change rebuilds cold");
     assert!(matches!(protocol.transition, ActiveEpochTransition::Cold));
-    agent.commit_active_epoch(protocol);
+    turn.commit_active_epoch(protocol);
 
     let mut changed_tools = tools.clone();
     changed_tools[0].parameters = json!({
@@ -1006,14 +1011,14 @@ async fn active_epoch_cold_rebuilds_on_provider_identity_changes() {
         .preview_active_epoch(ApiProtocol::Completions, &prelude, &changed_tools)
         .expect("tool schema change rebuilds cold");
     assert!(matches!(shape.transition, ActiveEpochTransition::Cold));
-    agent.commit_active_epoch(shape);
+    turn.commit_active_epoch(shape);
 
     prelude.push(PromptMessage::developer("changed kernel"));
     let kernel = agent
         .preview_active_epoch(ApiProtocol::Completions, &prelude, &changed_tools)
         .expect("kernel change rebuilds cold");
     assert!(matches!(kernel.transition, ActiveEpochTransition::Cold));
-    agent.commit_active_epoch(kernel);
+    turn.commit_active_epoch(kernel);
 
     for protocol in [
         ApiProtocol::Responses,
@@ -1022,13 +1027,16 @@ async fn active_epoch_cold_rebuilds_on_provider_identity_changes() {
         ApiProtocol::Google,
     ] {
         let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+        let mut turn = AgentTurnContext::default();
         install_active_epoch_route(&mut agent, protocol);
         let route = agent.resolved_model_route().unwrap().clone();
         let mut previous_budget: Option<crate::request_builder::BudgetReport> = None;
         for catalog in [&tools[..], &[], &tools[..], &changed_tools[..]] {
             if previous_budget.is_some() {
                 assert!(matches!(
-                    agent.prepare_active_epoch(protocol, &[], catalog).unwrap(),
+                    agent
+                        .prepare_active_epoch(protocol, &turn, catalog)
+                        .unwrap(),
                     ActiveEpochPreparation::ColdRequired(
                         ColdRequiredReason::ToolDefinitionsChanged
                     )
@@ -1037,8 +1045,7 @@ async fn active_epoch_cold_rebuilds_on_provider_identity_changes() {
             let prepared = super::compaction::prepare_request_build(
                 &mut agent,
                 protocol,
-                &[],
-                0,
+                &turn,
                 catalog,
                 &mut |_| std::future::ready(Ok(())),
             )
@@ -1084,29 +1091,27 @@ async fn active_epoch_cold_rebuilds_on_provider_identity_changes() {
             };
             let observation = observe(&agent, &prepared.epoch_preview);
             previous_budget = Some(prepared.build.budget);
-            agent
-                .commit_resolved_active_epoch(prepared.epoch_preview, observation)
+            turn.commit_resolved_active_epoch(prepared.epoch_preview, observation)
                 .unwrap();
             agent
                 .append_history_item(HistoryItem::user("next"))
                 .unwrap();
-            let ActiveEpochPreparation::Warm(warm) =
-                agent.prepare_active_epoch(protocol, &[], catalog).unwrap()
+            let ActiveEpochPreparation::Warm(warm) = agent
+                .prepare_active_epoch(protocol, &turn, catalog)
+                .unwrap()
             else {
                 panic!("unchanged tools must preserve the active epoch");
             };
             let observation = observe(&agent, &warm);
-            let before = agent.active_epoch.clone();
+            let before = turn.active_epoch.clone();
             let mut changed_shape = observation.clone();
             changed_shape.cohort.request_shape_digest.push('x');
             assert!(
-                agent
-                    .commit_resolved_active_epoch(warm.clone(), changed_shape)
+                turn.commit_resolved_active_epoch(warm.clone(), changed_shape)
                     .is_err()
             );
-            assert_eq!(agent.active_epoch, before);
-            agent
-                .commit_resolved_active_epoch(warm, observation)
+            assert_eq!(turn.active_epoch, before);
+            turn.commit_resolved_active_epoch(warm, observation)
                 .unwrap();
             agent
                 .append_history_item(HistoryItem::user("next"))
@@ -1119,6 +1124,7 @@ async fn active_epoch_cold_rebuilds_on_provider_identity_changes() {
 fn image_usage_matches_cold_warm_and_provider_anchored_projections() {
     for supports_images in [false, true] {
         let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+        let mut turn = AgentTurnContext::default();
         agent.set_model_catalog(HashMap::from([(
             agent.model().to_string(),
             ModelRequestMetadata {
@@ -1133,7 +1139,7 @@ fn image_usage_matches_cold_warm_and_provider_anchored_projections() {
         let cold = agent
             .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
             .unwrap();
-        agent.commit_active_epoch(cold);
+        turn.commit_active_epoch(cold);
         agent.install_provider_usage_anchor(provider_usage(100));
         let image = crate::user_content::UserAttachment::from_bytes(
             "frame.png",
@@ -1151,7 +1157,7 @@ fn image_usage_matches_cold_warm_and_provider_anchored_projections() {
         append_active_epoch_history(&mut agent, history.clone());
 
         let warm = match agent
-            .prepare_active_epoch(ApiProtocol::Responses, &[], &tools)
+            .prepare_active_epoch(ApiProtocol::Responses, &turn, &tools)
             .unwrap()
         {
             ActiveEpochPreparation::Warm(warm) => warm,
@@ -1218,11 +1224,12 @@ fn image_usage_matches_cold_warm_and_provider_anchored_projections() {
 fn skill_tool_output_appends_to_the_previous_request_prefix() {
     let tools = active_epoch_tools();
     let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+    let mut turn = AgentTurnContext::default();
     install_active_epoch_route(&mut agent, ApiProtocol::Responses);
     let cold = agent
         .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
         .expect("initial cold preview");
-    agent.commit_active_epoch(cold);
+    turn.commit_active_epoch(cold);
 
     let skill_content = "review instructions from rust-audit";
     agent
@@ -1249,8 +1256,8 @@ fn skill_tool_output_appends_to_the_previous_request_prefix() {
         })
         .expect("skill output frame appends");
 
-    let next = agent
-        .resolved_epoch_preview_for_test(ApiProtocol::Responses, &[], &tools)
+    let next = turn
+        .preview(&agent, ApiProtocol::Responses, &tools)
         .expect("the skill call and its output append together");
     assert!(matches!(
         next.transition,
@@ -1274,6 +1281,7 @@ fn skill_tool_output_appends_to_the_previous_request_prefix() {
 fn active_epoch_falls_back_cold_when_suffix_requires_history_reselection() {
     let tools = active_epoch_tools();
     let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
+    let mut turn = AgentTurnContext::default();
     agent.set_model_catalog(HashMap::from([(
         agent.model().to_string(),
         ModelRequestMetadata {
@@ -1286,13 +1294,13 @@ fn active_epoch_falls_back_cold_when_suffix_requires_history_reselection() {
     let preview = agent
         .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
         .expect("initial cold preview");
-    agent.commit_active_epoch(preview);
+    turn.commit_active_epoch(preview);
     agent
         .append_history_item(HistoryItem::assistant("x".repeat(12_000)))
         .expect("append oversized protected suffix");
     assert!(matches!(
         agent
-            .prepare_active_epoch(ApiProtocol::Responses, &[], &tools)
+            .prepare_active_epoch(ApiProtocol::Responses, &turn, &tools)
             .expect("oversized warm suffix requires cold planning"),
         ActiveEpochPreparation::ColdRequired(ColdRequiredReason::BudgetRequiresColdPlan)
     ));
@@ -1302,36 +1310,31 @@ fn active_epoch_falls_back_cold_when_suffix_requires_history_reselection() {
 fn active_epoch_resets_at_lifecycle_boundaries() {
     let tools = active_epoch_tools();
     let mut agent = active_epoch_agent(vec![HistoryItem::user("seed")]);
-    let preview = agent
-        .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
-        .expect("cold preview");
-    agent.commit_active_epoch(preview);
-    agent.prepare_turn_prelude();
-    assert!(agent.active_epoch.is_none());
+    let protocol = ApiProtocol::Responses;
+    let mut first = AgentTurnContext::default();
+    first.commit_active_epoch(first.preview(&agent, protocol, &tools).unwrap());
+    agent.begin_turn(|_| Ok(())).unwrap();
     assert!(matches!(
         agent
-            .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
-            .expect("new turn preview")
-            .transition,
-        ActiveEpochTransition::Cold
+            .prepare_active_epoch(protocol, &first, &tools)
+            .unwrap(),
+        ActiveEpochPreparation::ColdRequired(
+            ColdRequiredReason::RequestProjectionChanged | ColdRequiredReason::TurnChanged
+        )
     ));
-
-    let frames = agent.protocol_frames_for_test();
-    let snapshot = agent.runtime_snapshot.clone();
-    agent.commit_active_epoch(
-        agent
-            .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
-            .expect("preview before restore"),
-    );
-    agent
-        .restore_runtime_snapshot(snapshot)
-        .expect("restore succeeds");
-    assert!(agent.active_epoch.is_none());
+    let mut next = AgentTurnContext::begin(&mut agent, UserMessageContent::default()).unwrap();
     assert!(matches!(
-        agent
-            .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
-            .expect("restored preview")
-            .transition,
+        agent.prepare_active_epoch(protocol, &next, &tools).unwrap(),
+        ActiveEpochPreparation::ColdRequired(ColdRequiredReason::NoActiveEpoch)
+    ));
+    let preview = next.preview(&agent, protocol, &tools).unwrap();
+    assert!(matches!(preview.transition, ActiveEpochTransition::Cold));
+    next.commit_active_epoch(preview);
+    agent
+        .restore_runtime_snapshot(agent.runtime_snapshot.clone())
+        .unwrap();
+    assert!(matches!(
+        next.preview(&agent, protocol, &tools).unwrap().transition,
         ActiveEpochTransition::Cold
     ));
 }
@@ -1411,13 +1414,16 @@ async fn phase2_pressure_rejects_incomplete_tool_group_before_summary_callback()
         .expect("incomplete current tool group is representable");
     let history = agent.history_for_test();
     let mut events = Vec::new();
-    let mut protected = protected_start;
+    let mut turn = AgentTurnContext {
+        prelude,
+        protected_start_index: protected_start,
+        ..Default::default()
+    };
     let tools = agent.tool_definitions();
     let result = protocol_stream::prepare_canonical_protocol_stream_request_for_test(
         &mut agent,
         ApiProtocol::Responses,
-        &prelude,
-        &mut protected,
+        &mut turn,
         &tools,
         &mut |event| {
             events.push(event);
@@ -2068,21 +2074,29 @@ fn resume_clears_proc_local_identity_and_observation_state() {
         let preview = agent
             .preview_active_epoch(ApiProtocol::Responses, &[], &tools)
             .expect("cold preview");
-        agent.commit_active_epoch(preview.clone());
+        let mut turn = AgentTurnContext::default();
+        turn.commit_active_epoch(preview.clone());
         agent.install_provider_usage_anchor_for_test(provider_usage(8_000));
         agent.commit_logical_observation(observe_logical_request(&preview.build));
-        agent
+        (agent, turn)
     };
 
-    let mut agent = seed();
-    assert!(agent.active_epoch.is_some());
+    let (mut agent, turn) = seed();
+    assert!(turn.active_epoch.is_some());
     assert!(agent.provider_usage_anchor_for_test().is_some());
     assert!(agent.has_set_logical_request_observation_for_test());
 
     agent
         .restore_session_history(vec![HistoryItem::user("seeded")], 4)
         .expect("restore session history");
-    assert!(agent.active_epoch.is_none(), "resume wipes active epoch");
+    assert!(matches!(
+        agent
+            .prepare_active_epoch(ApiProtocol::Responses, &turn, &tools)
+            .unwrap(),
+        ActiveEpochPreparation::ColdRequired(
+            ColdRequiredReason::RequestProjectionChanged | ColdRequiredReason::TurnChanged
+        )
+    ));
     assert!(
         agent.provider_usage_anchor_for_test().is_none(),
         "resume wipes provider usage anchor"
@@ -2092,9 +2106,16 @@ fn resume_clears_proc_local_identity_and_observation_state() {
         "resume wipes logical request observation"
     );
 
-    let mut agent = seed();
+    let (mut agent, turn) = seed();
     agent.reset_for_new_session();
-    assert!(agent.active_epoch.is_none(), "reset wipes active epoch");
+    assert!(matches!(
+        agent
+            .prepare_active_epoch(ApiProtocol::Responses, &turn, &tools)
+            .unwrap(),
+        ActiveEpochPreparation::ColdRequired(
+            ColdRequiredReason::RequestProjectionChanged | ColdRequiredReason::TurnChanged
+        )
+    ));
     assert!(
         agent.provider_usage_anchor_for_test().is_none(),
         "reset wipes provider usage anchor"
@@ -2333,8 +2354,7 @@ async fn ordinary_request_build_uses_installed_runtime_snapshot_only() {
     let prepared = compaction::prepare_request_build(
         &mut agent,
         ApiProtocol::Responses,
-        &[],
-        0,
+        &AgentTurnContext::default(),
         &[],
         &mut on_event,
     )
@@ -2563,7 +2583,6 @@ fn legacy_session_history_restore_clears_runtime_workflow_state() {
         content: "old session".into(),
         status: TodoStatus::Pending,
     }];
-    agent.runtime_snapshot.workflow.auto_continue.enabled = true;
 
     agent
         .restore_session_history(vec![HistoryItem::user("restored session")], 4)
@@ -2573,53 +2592,18 @@ fn legacy_session_history_restore_clears_runtime_workflow_state() {
 }
 
 #[test]
-fn new_turn_preserves_todos_and_resets_auto_continue() {
+fn new_turn_preserves_todos() {
     let mut agent = test_agent();
     agent.runtime_snapshot.workflow.todos = vec![TodoItem {
         id: "stale".into(),
         content: "old turn".into(),
         status: TodoStatus::Pending,
     }];
-    agent.runtime_snapshot.workflow.auto_continue.enabled = true;
 
     agent.prepare_turn_prelude();
 
     assert_eq!(agent.runtime_snapshot.workflow.todos.len(), 1);
     assert_eq!(agent.runtime_snapshot.workflow.todos[0].id, "stale");
-    assert!(!agent.runtime_snapshot.workflow.auto_continue.enabled);
-}
-
-#[tokio::test]
-async fn auto_continue_stops_only_when_llm_disables_it() {
-    let mut agent = test_agent();
-    agent.runtime_snapshot.workflow.auto_continue.enabled = true;
-    agent.runtime_snapshot.workflow.todos = vec![TodoItem {
-        id: "blocked".into(),
-        content: "LLM records this as blocked but remains in control".into(),
-        status: TodoStatus::Blocked,
-    }];
-    let mut continuation_count = 0;
-
-    assert!(
-        agent
-            .continue_after_no_tool_reply(
-                &mut |_| std::future::ready(Ok(())),
-                &mut continuation_count
-            )
-            .await
-            .expect("blocked todo must not stop auto-continue")
-    );
-
-    agent.runtime_snapshot.workflow.auto_continue.enabled = false;
-    assert!(
-        !agent
-            .continue_after_no_tool_reply(
-                &mut |_| std::future::ready(Ok(())),
-                &mut continuation_count
-            )
-            .await
-            .expect("LLM disable must stop auto-continue")
-    );
 }
 
 mod integration_tests {
@@ -3771,26 +3755,6 @@ mod integration_tests {
             "the next prompt must be accepted"
         );
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn workflow_auto_continue_tool_enables_llm_controlled_state() {
-        let mut agent = test_agent();
-        let call = HistoryToolCall {
-            call_id: "call-auto".into(),
-            name: "workflow__auto_continue".into(),
-            arguments_json: r#"{"enabled":true}"#.into(),
-        };
-
-        let record = agent
-            .execute_tool_call(&call, &mut |_| std::future::ready(Ok(())), &mut |_| {
-                std::future::ready(Ok(PermissionApproval::AllowOnce))
-            })
-            .await
-            .expect("control tool should succeed");
-
-        assert!(record.output.ok);
-        assert!(agent.auto_continue().enabled);
     }
 
     #[tokio::test]
@@ -5687,13 +5651,12 @@ mod integration_tests {
     async fn turn_completion_requires_the_final_record() {
         let mut agent = test_agent();
         let error = agent
-            .continue_or_finalize_no_tool_reply(
+            .finish_reply_turn(
                 &mut |event| {
                     assert!(matches!(event, AgentEvent::TurnFinalized(_)));
                     std::future::ready(Err(anyhow!("turn close rejected")))
                 },
                 0,
-                &mut 0,
             )
             .await
             .unwrap_err();

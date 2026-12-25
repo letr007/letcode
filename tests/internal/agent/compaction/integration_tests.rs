@@ -93,14 +93,15 @@ max_output_tokens=128
                 Ok(crate::projection::project_runtime_restore_snapshot(recorder.session_id().into(),crate::event_store::read_records(recorder.path())?,crate::projection::SessionContextCursor {branch_id:None,leaf_sequence:None},&[])?.snapshot)
             }));
             agent.reload_runtime_snapshot_from_provider().unwrap();
-            agent.turn.current_turn_start_index = Some(0);
-            assert!(pressure_successor_request(&mut agent, ApiProtocol::Responses, &[], &[]).is_err());
+            let turn = AgentTurnContext::default();
+            agent.turn.current_turn_start_index = Some(turn.protected_start_index);
+            assert!(pressure_successor_request(&mut agent, ApiProtocol::Responses, &turn, &[]).is_err());
             let observed = recorder.clone();
             let mut events = move |event| {
                 let result = crate::session::journal::persist_agent_event(&mut observed.lock().unwrap(), &event).map(|_| ());
                 Box::pin(std::future::ready(result)) as BoxFuture<'_, Result<()>>
             };
-            let successor = compact_for_request_pressure_with_callback(&mut agent, ApiProtocol::Responses, &[], &[], &mut events).await;
+            let successor = compact_for_request_pressure_with_callback(&mut agent, ApiProtocol::Responses, &turn, &[], &mut events).await;
             server.abort();
             let successor = successor.unwrap();
             assert!(!successor.build.budget.truncated);
@@ -109,8 +110,7 @@ max_output_tokens=128
             assert!(!records.iter().any(|r| matches!(r.event, TranscriptEvent::ContextCompaction(_))));
             let first_apply = records.iter().position(|r| matches!(r.event, TranscriptEvent::HistoryApplied(_))).unwrap();
             agent.runtime_snapshot = crate::projection::project_runtime_restore_snapshot(records[0].session_id.clone(), records[..=first_apply].to_vec(), crate::projection::SessionContextCursor {branch_id:None,leaf_sequence:None}, &[]).unwrap().snapshot;
-            agent.clear_active_epoch();
-            let first_successor = pressure_successor_request(&mut agent, ApiProtocol::Responses, &[], &[]).err().expect("the first partial publication must still exceed the protected budget");
+            let first_successor = pressure_successor_request(&mut agent, ApiProtocol::Responses, &turn, &[]).err().expect("the first partial publication must still exceed the protected budget");
             assert!(is_recognized_request_budget_overflow(&first_successor));
         }).await.expect("pressure test timed out");
 }

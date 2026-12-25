@@ -17,7 +17,6 @@ fn compaction_reminder_lists_open_todos_only() {
             todo("finished-item", "scaffold module", TodoStatus::Completed),
             todo("dropped-item", "abandoned spike", TodoStatus::Cancelled),
         ],
-        auto_continue: AutoContinueState { enabled: true },
     };
 
     let reminder = state.render_compaction_reminder().expect("reminder");
@@ -31,7 +30,6 @@ fn compaction_reminder_lists_open_todos_only() {
     );
     assert!(!reminder.contains("finished-item"), "{reminder}");
     assert!(!reminder.contains("abandoned spike"), "{reminder}");
-    assert!(reminder.contains("Auto-continue is enabled."), "{reminder}");
 }
 
 #[test]
@@ -48,7 +46,6 @@ fn compaction_reminder_is_absent_without_active_workflow_state() {
             "scaffold module",
             TodoStatus::Completed,
         )],
-        auto_continue: AutoContinueState::default(),
     };
     assert!(finished.render_compaction_reminder().is_none());
 }

@@ -3,8 +3,8 @@ use crate::projection::restore_subagents_policy;
 use crate::projection::{SessionContextCursor, project_runtime_restore_snapshot};
 use crate::projection::{
     project_subagent_jobs, restore_compacted_conversation_messages, restore_conversation_messages,
-    restore_latest_auto_continue_state, restore_latest_todo_snapshot, restore_max_turn_id,
-    restore_runtime_snapshot, restore_session_history, restore_session_protocol_frames,
+    restore_latest_todo_snapshot, restore_max_turn_id, restore_runtime_snapshot,
+    restore_session_history, restore_session_protocol_frames,
 };
 use crate::protocol_frames::{analyze_history_items, history_items_from_frames};
 use crate::request_builder::{ModelRequestMetadata, RequestBuilderInput, build_request};
@@ -2080,7 +2080,6 @@ fn restore_latest_workflow_todos_persist_across_turns_and_errors() {
         restore_latest_todo_snapshot(&records),
         Some(vec![stale_todo.clone()])
     );
-    assert!(restore_latest_auto_continue_state(&records).is_none());
 
     let mut records = records;
     records.push(TranscriptRecord {
@@ -2106,7 +2105,6 @@ fn restore_latest_workflow_todos_persist_across_turns_and_errors() {
         restore_latest_todo_snapshot(&records),
         Some(vec![stale_todo])
     );
-    assert!(restore_latest_auto_continue_state(&records).is_none());
 
     records.push(TranscriptRecord {
         session_id: "s".into(),

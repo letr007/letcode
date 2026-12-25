@@ -508,17 +508,12 @@ fn render_tool_trace_line(
         tool.status,
         ToolExecutionStatus::Pending | ToolExecutionStatus::Running
     );
-    let hide_terminal_auto_continue_glyph = tool.name == "workflow__auto_continue" && !active;
     let glyph = if active {
         PROCESS_FRAMES[frame % PROCESS_FRAMES.len()]
     } else {
         "→"
     };
-    let prefix = if hide_terminal_auto_continue_glyph {
-        "  ".to_owned()
-    } else {
-        format!("  {glyph} ")
-    };
+    let prefix = format!("  {glyph} ");
     let arrow_style = tool_trace_arrow_style(tool.status, theme);
     let text_style = tool_trace_text_style(tool.status, theme);
     let status_suffix = if tool.name == crate::tool_names::TOOL_QUESTION {
@@ -534,9 +529,7 @@ fn render_tool_trace_line(
     };
     let text_budget = width.saturating_sub(display_width(&prefix));
     let mut spans = vec![SemanticSpan::decoration("  ", theme.app_style())];
-    if !hide_terminal_auto_continue_glyph {
-        spans.push(SemanticSpan::decoration(format!("{glyph} "), arrow_style));
-    }
+    spans.push(SemanticSpan::decoration(format!("{glyph} "), arrow_style));
     spans.extend(tool_trace_segments(tool, text_style));
     if !status_suffix.is_empty() {
         spans.push(SemanticSpan::decoration(status_suffix, text_style));
@@ -817,13 +810,6 @@ fn tool_trace_label(tool: &ToolView) -> String {
         ),
         "edit__apply_patch" => "Apply patch".into(),
         "workflow__todos" => "Update todos".into(),
-        "workflow__auto_continue" => match args
-            .and_then(|value| value.get("enabled"))
-            .and_then(serde_json::Value::as_bool)
-        {
-            Some(enabled) => format!("⚙ auto-continue {enabled}"),
-            None => "⚙ auto-continue".into(),
-        },
         "code__ast_search" => {
             let path = value_str(args, "path").unwrap_or(".");
             format!("AST search in {path}")
@@ -848,7 +834,6 @@ fn pending_tool_trace_label(name: &str) -> String {
         "skill" => "Skill".into(),
         "edit__apply_patch" => "Apply patch".into(),
         "workflow__todos" => "Update todos".into(),
-        "workflow__auto_continue" => "⚙ auto-continue".into(),
         "fs__read" => "Read".into(),
         "fs__list" => "List".into(),
         "fs__write" => "Write".into(),

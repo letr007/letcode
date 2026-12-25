@@ -433,7 +433,8 @@ SessionManager 从 EventStore 的[会话索引](storage.md#会话发现索引)�
 - `src/session/interaction.rs` 管理审批和问答，校验并交付答复，通知各端结束等待。
 - `src/session/engine/config_reload.rs` 处理配置热重载、指纹比对与路由重装逻辑。
 - `src/session/tasks.rs` 按所属会话跟踪后台 Shell 和子代理的运行、停止和完成状态。
-- `src/session/runner.rs` 调度回合执行，转换内部事件并接收子代理事件。
+- `src/session/scheduler.rs` 调度迭代，跟踪迭代次数、工具调用次数和恢复次数。
+- `src/session/runner.rs` 转换回合执行事件，处理交互并接收子代理事件。
 - `src/session/journal.rs` 提交回合开始事务，将 Agent 事件写入会话日志。
 - `src/session/recorder.rs` 跟踪当前分支、活动回合和未结束的工具调用。
 - `src/session/navigation.rs` 根据游标位置决定是否创建子分支。

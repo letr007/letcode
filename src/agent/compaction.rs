@@ -67,7 +67,7 @@ where
 pub(super) fn compact_for_request_pressure<'a, E, Efut>(
     agent: &'a mut Agent,
     protocol: ApiProtocol,
-    turn_prelude: &'a [PromptMessage],
+    turn: &'a AgentTurnContext,
     tool_definitions: &'a [crate::request_builder::ToolSpec],
     on_event: &'a mut E,
 ) -> BoxFuture<'a, Result<PreparedRequestBuild>>
@@ -80,7 +80,7 @@ where
         compact_for_request_pressure_with_callback(
             agent,
             protocol,
-            turn_prelude,
+            turn,
             tool_definitions,
             &mut on_event,
         )
@@ -274,7 +274,7 @@ fn inherit_protocol_identity(
 fn install_prepared_compaction(agent: &mut Agent, prepared: PreparedLocalCompaction) {
     agent.turn.current_turn_start_index = prepared.current_turn_start_index;
     agent.runtime_snapshot = prepared.runtime_snapshot;
-    agent.clear_active_epoch();
+    agent.invalidate_request_projection();
     agent.clear_provider_usage_anchor();
 }
 
@@ -301,16 +301,10 @@ where
 fn pressure_successor_request(
     agent: &mut Agent,
     protocol: ApiProtocol,
-    turn_prelude: &[PromptMessage],
+    turn: &AgentTurnContext,
     tool_definitions: &[crate::request_builder::ToolSpec],
 ) -> Result<PreparedRequestBuild> {
-    let epoch_preview =
-        match agent.prepare_active_epoch(protocol, turn_prelude, tool_definitions)? {
-            super::ActiveEpochPreparation::Warm(preview) => preview,
-            super::ActiveEpochPreparation::ColdRequired(_) => {
-                agent.preview_active_epoch(protocol, turn_prelude, tool_definitions)?
-            }
-        };
+    let epoch_preview = turn.preview(agent, protocol, tool_definitions)?;
     Ok(PreparedRequestBuild {
         protected_start_index: agent
             .turn
@@ -324,7 +318,7 @@ fn pressure_successor_request(
 pub(super) async fn compact_for_request_pressure_with_callback(
     agent: &mut Agent,
     protocol: ApiProtocol,
-    turn_prelude: &[PromptMessage],
+    turn: &AgentTurnContext,
     tool_definitions: &[crate::request_builder::ToolSpec],
     on_event: &mut EventCallback<'_>,
 ) -> Result<PreparedRequestBuild>
@@ -348,20 +342,19 @@ where
                         return Err(error);
                     }
                 };
-            let next =
-                match pressure_successor_request(agent, protocol, turn_prelude, tool_definitions) {
-                    Ok(next) => next,
-                    Err(error) if progressed && is_recognized_request_budget_overflow(&error) => {
-                        // A smaller Historian may cover only part of an oversized
-                        // active turn. Preserve that commit and consume the next
-                        // complete prefix rather than stopping after the first one.
-                        continue;
-                    }
-                    Err(error) => {
-                        let _ = on_event(AgentEvent::ContextCompactionFailed { trigger }).await;
-                        return Err(error);
-                    }
-                };
+            let next = match pressure_successor_request(agent, protocol, turn, tool_definitions) {
+                Ok(next) => next,
+                Err(error) if progressed && is_recognized_request_budget_overflow(&error) => {
+                    // A smaller Historian may cover only part of an oversized
+                    // active turn. Preserve that commit and consume the next
+                    // complete prefix rather than stopping after the first one.
+                    continue;
+                }
+                Err(error) => {
+                    let _ = on_event(AgentEvent::ContextCompactionFailed { trigger }).await;
+                    return Err(error);
+                }
+            };
             if !next.build.budget.truncated {
                 return Ok(next);
             }
@@ -412,7 +405,7 @@ where
                 return pressure_successor_request(
                     agent,
                     protocol,
-                    turn_prelude,
+                    turn,
                     tool_definitions,
                 )
                 .map_err(|error| {
@@ -433,7 +426,7 @@ where
         let admission = match pressure_successor_request(
             agent,
             protocol,
-            turn_prelude,
+            turn,
             tool_definitions,
         ) {
             Ok(successor) => Ok(successor),
@@ -525,8 +518,7 @@ fn diagnostic_labels(blockers: &[CompactionBlocker]) -> String {
 pub(super) async fn prepare_request_build<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
-    turn_prelude: &[PromptMessage],
-    protected_start_index: usize,
+    turn: &AgentTurnContext,
     tool_definitions: &[crate::request_builder::ToolSpec],
     on_event: &mut E,
 ) -> Result<PreparedRequestBuild>
@@ -537,15 +529,9 @@ where
     if agent.prepare_fast_mode_for_request()? {
         on_event(AgentEvent::FastModeChanged { enabled: false }).await?;
     }
-    let epoch_preview =
-        match agent.prepare_active_epoch(protocol, turn_prelude, tool_definitions)? {
-            super::ActiveEpochPreparation::Warm(preview) => preview,
-            super::ActiveEpochPreparation::ColdRequired(_) => {
-                agent.preview_active_epoch(protocol, turn_prelude, tool_definitions)?
-            }
-        };
+    let epoch_preview = turn.preview(agent, protocol, tool_definitions)?;
     Ok(PreparedRequestBuild {
-        protected_start_index,
+        protected_start_index: turn.protected_start_index,
         build: epoch_preview.build.clone(),
         epoch_preview,
     })

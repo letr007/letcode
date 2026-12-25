@@ -39,11 +39,13 @@ fn workflow_state_serde_is_backward_compatible_and_omits_empty_state() {
         content: "persist workflow".into(),
         status: crate::agent::TodoStatus::InProgress,
     }];
-    populated.workflow.auto_continue.enabled = true;
     let populated_json = serde_json::to_value(&populated).expect("serialize workflow snapshot");
+    let mut legacy_json = populated_json.clone();
+    legacy_json["workflow"]["auto_continue"] = serde_json::json!({"enabled": true});
     let restored: RuntimeSnapshot =
-        serde_json::from_value(populated_json).expect("restore workflow snapshot");
+        serde_json::from_value(legacy_json).expect("restore workflow snapshot");
     assert_eq!(restored.workflow, populated.workflow);
+    assert_eq!(serde_json::to_value(restored).unwrap(), populated_json);
 }
 
 #[test]

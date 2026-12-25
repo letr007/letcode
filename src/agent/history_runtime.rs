@@ -532,7 +532,7 @@ where
     })
     .await?;
     agent.reload_runtime_snapshot_from_provider()?;
-    agent.clear_active_epoch();
+    agent.invalidate_request_projection();
     agent.clear_provider_usage_anchor();
     // The retired conversation is replaced by summary text. Workflow state is
     // snapshot state rather than transcript text, so restate it for the model;

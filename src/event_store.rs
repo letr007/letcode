@@ -17,7 +17,8 @@ pub(crate) use files::{
 pub use files::{child_sessions_dir, remove_empty_session_file, workspace_root};
 #[cfg(test)]
 pub(crate) use record::{
-    CompactionCheckpoint, CompactionFileOperations, LogicalCheckpointRetainedItemV1,
+    AutoContinueState, CompactionCheckpoint, CompactionFileOperations,
+    LogicalCheckpointRetainedItemV1,
 };
 pub use record::{
     ContextCompactionEvent, ConversationMessage, ConversationRole, HistorianExchangeEvent,
@@ -69,7 +70,7 @@ use crate::request_builder::{HistoryItem, HistoryToolCall};
 #[cfg(test)]
 use crate::user_content::UserMessageContent;
 #[cfg(test)]
-use crate::workflow_state::{AutoContinueState, TodoItem};
+use crate::workflow_state::TodoItem;
 pub(crate) use files::unix_timestamp_ms;
 #[cfg(test)]
 use serde_json::Value;

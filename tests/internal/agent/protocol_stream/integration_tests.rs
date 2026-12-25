@@ -1,5 +1,4 @@
 use super::*;
-use crate::model::runtime::TurnDriver;
 use crate::model::{ContentPart, MessageRole, ModelRequestInput, ProtocolRegistry, RuntimeConfig};
 use crate::permission::PermissionApproval;
 
@@ -58,14 +57,11 @@ where
         agent,
         route,
         protocol: ApiProtocol::Responses,
-        turn_prelude: &[],
-        protected_start_index: 0,
         on_delta,
         on_event,
         approve,
         tool_call_count: 0,
         user_handoff: false,
-        continuation_count: 0,
         final_text: String::new(),
         prepared: None,
         usage: None,
@@ -125,7 +121,11 @@ async fn output_duration_measures_full_attempt_through_hidden_reasoning_and_shor
         &mut approve,
     );
     driver
-        .prepare_iteration(&ModelTurnContext::new(&route, None), 0)
+        .prepare_iteration(
+            &ModelTurnContext::new(&route, None),
+            &mut AgentTurnContext::default(),
+            0,
+        )
         .await
         .unwrap();
     driver.attempt_started(0, 1).await.unwrap();
@@ -208,7 +208,11 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
         &mut approve,
     );
     driver
-        .prepare_iteration(&ModelTurnContext::new(&route, None), 0)
+        .prepare_iteration(
+            &ModelTurnContext::new(&route, None),
+            &mut AgentTurnContext::default(),
+            0,
+        )
         .await
         .unwrap();
     driver.attempt_started(0, 1).await.unwrap();
@@ -475,6 +479,13 @@ async fn ordinary_recovery_completed_call_is_cancelled_before_continuation() {
     agent.runtime_snapshot.current_turn_id = Some(1);
     agent.turn.turn_id = 1;
     let route = recovery_route();
+    agent.set_model_route_authority(
+        crate::configuration::ModelRoute::new("test", "model"),
+        route.clone(),
+    );
+    let mut turn = AgentTurnContext::begin(&mut agent, "start".into()).unwrap();
+    let preview = turn.preview(&agent, ApiProtocol::Responses, &[]).unwrap();
+    turn.commit_active_epoch(preview);
     let mut on_delta = |_text: &str| async { Ok::<(), anyhow::Error>(()) };
     let mut on_event = |_event: AgentEvent| async { Ok::<(), anyhow::Error>(()) };
     let mut approve = |_request: PermissionRequest| async {
@@ -510,13 +521,14 @@ async fn ordinary_recovery_completed_call_is_cancelled_before_continuation() {
         crate::model::FailurePhase::Transport,
         crate::model::FailureKind::Http,
     );
-    TurnDriver::recover_iteration(&mut driver, &partial, &failure)
+    AgentIterationDriver::recover_iteration(&mut driver, &partial, &failure)
         .await
         .unwrap();
     let history = driver.agent.history_for_test();
     assert!(matches!(
         history.as_slice(),
         [
+            HistoryItem::UserMessage { .. },
             HistoryItem::AssistantTurn { parts, .. },
             HistoryItem::InternalContinuation { .. },
         ] if crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("partial")
@@ -526,6 +538,11 @@ async fn ordinary_recovery_completed_call_is_cancelled_before_continuation() {
         item,
         HistoryItem::ToolOutput { call_id, .. } if call_id == "call-plain"
     )));
+    assert!(matches!(
+        driver.agent.prepare_active_epoch(ApiProtocol::Responses, &turn, &[]).unwrap(),
+        ActiveEpochPreparation::Warm(preview)
+            if matches!(preview.transition, ActiveEpochTransition::Append { added: 2 })
+    ));
 }
 
 #[tokio::test]
@@ -585,7 +602,7 @@ async fn rejecting_an_incomplete_tool_batch_keeps_a_reasoning_only_turn_out_of_h
         crate::model::FailureKind::MalformedResponse,
     )
     .with_code("invalid_completions_event");
-    TurnDriver::reject_tool_batch(&mut driver, &partial, &failure)
+    AgentIterationDriver::reject_tool_batch(&mut driver, &partial, &failure)
         .await
         .unwrap();
     assert!(driver.agent.history_for_test().is_empty());

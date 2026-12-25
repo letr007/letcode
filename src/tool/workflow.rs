@@ -9,11 +9,8 @@ const MAX_WORKFLOW_TODOS: usize = 100;
 const MAX_WORKFLOW_TODO_FIELD_CHARS: usize = 1_000;
 struct WorkflowTodosTool;
 
-struct WorkflowAutoContinueTool;
-
 pub(super) fn register(registry: &mut ToolRegistry) {
     registry.register(WorkflowTodosTool);
-    registry.register(WorkflowAutoContinueTool);
 }
 
 #[async_trait]
@@ -69,36 +66,6 @@ impl ToolHandler for WorkflowTodosTool {
     }
 }
 
-#[async_trait]
-impl ToolHandler for WorkflowAutoContinueTool {
-    fn name(&self) -> &'static str {
-        "workflow__auto_continue"
-    }
-
-    fn description(&self) -> &'static str {
-        "Enable or disable autonomous continuation. Use workflow__todos to track work when useful, but todo statuses do not control continuation. Once enabled, normal model completion continues until the agent disables this extension; explicit interruption, shutdown, and interactive permission or question requests remain stopping boundaries."
-    }
-
-    fn parameters(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "enabled": {
-                    "type": "boolean",
-                    "description": "Whether bounded auto-continuation is enabled"
-                },
-            },
-            "required": ["enabled"],
-            "additionalProperties": false
-        })
-    }
-
-    async fn execute(&self, args: Value) -> Result<Value> {
-        validate_workflow_auto_continue(&args)?;
-        Ok(args)
-    }
-}
-
 fn validate_workflow_todos(args: &Value) -> Result<()> {
     let Some(items) = args.get("items").and_then(Value::as_array) else {
         bail!("workflow__todos requires an items array");
@@ -150,14 +117,6 @@ fn validate_workflow_todos(args: &Value) -> Result<()> {
             }
             None => bail!("workflow__todos item {index} requires string field 'status'"),
         }
-    }
-
-    Ok(())
-}
-
-fn validate_workflow_auto_continue(args: &Value) -> Result<()> {
-    if args.get("enabled").and_then(Value::as_bool).is_none() {
-        bail!("workflow__auto_continue requires boolean field 'enabled'");
     }
 
     Ok(())

@@ -61,7 +61,6 @@ const TOOL_NAME_KEYS: Record<string, I18nKey> = {
   "util__echo": "tool.name.util_echo",
   question: "tool.name.question",
   "workflow__todos": "tool.name.workflow_todos",
-  "workflow__auto_continue": "tool.name.workflow_auto_continue",
   "memory__edit": "tool.name.memory_edit",
   "memory__read": "tool.name.memory_read",
   "context__search": "tool.name.context_search",
@@ -159,9 +158,6 @@ export function extractHeadline(
   }
   if (tool.name === "workflow__todos" && Array.isArray(args?.items)) {
     return t("tool.todos.summary", { count: args.items.length });
-  }
-  if (tool.name === "workflow__auto_continue" && typeof args?.enabled === "boolean") {
-    return args.enabled ? "on" : "off";
   }
   if (tool.name === "question" && Array.isArray(args?.questions) && args.questions.length > 0) {
     const first = args.questions[0] as Record<string, unknown> | null;
@@ -1021,9 +1017,7 @@ export function ToolCard(props: {
   const skipDuplicateArgs = createMemo(
     () =>
       rawOutput().length > 0 &&
-      (props.tool.name === "workflow__todos" ||
-        props.tool.name === "workflow__auto_continue" ||
-        props.tool.name === "question"),
+      (props.tool.name === "workflow__todos" || props.tool.name === "question"),
   );
   const outputIsDiff = createMemo(() =>
     looksLikeDiff(rawOutput().slice(0, FILE_EDIT_PREVIEW_LIMIT)),

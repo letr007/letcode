@@ -214,7 +214,6 @@ fn sidebar_wraps_long_context_summary_and_todo_content() {
             content: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".into(),
             status: crate::agent::TodoStatus::InProgress,
         }],
-        auto_continue: crate::agent::AutoContinueState::default(),
     });
     let backend = TestBackend::new(32, 24);
     let mut terminal = Terminal::new(backend).expect("terminal");
@@ -295,7 +294,6 @@ fn context_details_leave_room_for_mcp_and_todos() {
             content: "important todo".into(),
             status: crate::agent::TodoStatus::Pending,
         }],
-        auto_continue: crate::agent::AutoContinueState::default(),
     });
     let backend = TestBackend::new(42, 20);
     let mut terminal = Terminal::new(backend).expect("terminal");
@@ -425,7 +423,6 @@ fn sidebar_collapses_context_mcp_and_todo_sections() {
             content: "hidden todo".into(),
             status: crate::agent::TodoStatus::Pending,
         }],
-        auto_continue: crate::agent::AutoContinueState::default(),
     });
     let backend = TestBackend::new(42, 24);
     let mut terminal = Terminal::new(backend).expect("terminal");
@@ -472,7 +469,6 @@ fn sidebar_scroll_reveals_overflow_content() {
                 status: crate::agent::TodoStatus::Pending,
             })
             .collect(),
-        auto_continue: crate::agent::AutoContinueState::default(),
     });
     let backend = TestBackend::new(42, 16);
     let mut terminal = Terminal::new(backend).expect("terminal");

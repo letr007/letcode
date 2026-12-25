@@ -443,7 +443,7 @@ pub struct ModelAttemptFailure {
 }
 
 #[derive(Debug)]
-enum AttemptError<E> {
+pub(crate) enum ModelAttemptError<E> {
     Model(ModelAttemptFailure),
     Observer {
         error: E,
@@ -451,7 +451,7 @@ enum AttemptError<E> {
     },
 }
 
-impl<E> From<ModelAttemptFailure> for AttemptError<E> {
+impl<E> From<ModelAttemptFailure> for ModelAttemptError<E> {
     fn from(failure: ModelAttemptFailure) -> Self {
         Self::Model(failure)
     }
@@ -604,8 +604,8 @@ impl ModelRuntime {
             let response = self.execute_prepared_attempt(&request, &mut observer).await;
             usage.push(match &response {
                 Ok(result) => result.snapshot.usage,
-                Err(AttemptError::Model(failure)) => failure.partial.usage,
-                Err(AttemptError::Observer { partial, .. }) => partial.usage,
+                Err(ModelAttemptError::Model(failure)) => failure.partial.usage,
+                Err(ModelAttemptError::Observer { partial, .. }) => partial.usage,
             });
             match response {
                 Ok(result) => {
@@ -624,8 +624,8 @@ impl ModelRuntime {
                         .collect();
                     break Ok(text);
                 }
-                Err(AttemptError::Observer { error, .. }) => break Err(error),
-                Err(AttemptError::Model(error))
+                Err(ModelAttemptError::Observer { error, .. }) => break Err(error),
+                Err(ModelAttemptError::Model(error))
                     if retryable_failure(&error.failure)
                         && retry.enabled
                         && attempt < retry.max_attempts =>
@@ -648,7 +648,7 @@ impl ModelRuntime {
                     tokio::time::sleep(delay).await;
                     attempt += 1;
                 }
-                Err(AttemptError::Model(error)) => {
+                Err(ModelAttemptError::Model(error)) => {
                     let mut failure = error.failure;
                     if retryable_failure(&failure) && retry.enabled && attempt == retry.max_attempts
                     {
@@ -672,8 +672,8 @@ impl ModelRuntime {
             .await
         {
             Ok(result) => Ok(result),
-            Err(AttemptError::Model(failure)) => Err(failure),
-            Err(AttemptError::Observer { error, .. }) => match error {},
+            Err(ModelAttemptError::Model(failure)) => Err(failure),
+            Err(ModelAttemptError::Observer { error, .. }) => match error {},
         }
     }
 
@@ -684,7 +684,7 @@ impl ModelRuntime {
         input: &ModelRequestInput,
         observer: &mut dyn ModelEventObserver<E>,
         restore: Option<Arc<crate::redact::RestoreMap>>,
-    ) -> Result<ModelAttemptResult, AttemptError<E>> {
+    ) -> Result<ModelAttemptResult, ModelAttemptError<E>> {
         let request = Self::prepare(route, input, None, None, restore).map_err(|failure| {
             ModelAttemptFailure {
                 failure,
@@ -698,7 +698,7 @@ impl ModelRuntime {
         &self,
         request: &ModelPreparedRequest<'_>,
         observer: &mut dyn ModelEventObserver<E>,
-    ) -> Result<ModelAttemptResult, AttemptError<E>> {
+    ) -> Result<ModelAttemptResult, ModelAttemptError<E>> {
         let route = request.route;
         let owned_secrets = route_error_secrets(route);
         let secret_refs = owned_secrets.iter().map(String::as_str).collect::<Vec<_>>();
@@ -831,7 +831,7 @@ async fn observe_events<E: Send>(
     observer: &mut dyn ModelEventObserver<E>,
     accumulator: &mut AttemptAccumulator,
     events: Vec<ModelEvent>,
-) -> Result<(), AttemptError<E>> {
+) -> Result<(), ModelAttemptError<E>> {
     for mut event in events {
         for tail in accumulator.flush_restore(Some(&event)) {
             observe_event(observer, accumulator, tail).await?;
@@ -846,9 +846,9 @@ async fn observe_event<E: Send>(
     observer: &mut dyn ModelEventObserver<E>,
     accumulator: &mut AttemptAccumulator,
     event: ModelEvent,
-) -> Result<(), AttemptError<E>> {
+) -> Result<(), ModelAttemptError<E>> {
     if let Err(error) = observer.observe(&event).await {
-        return Err(AttemptError::Observer {
+        return Err(ModelAttemptError::Observer {
             error,
             partial: Box::new(std::mem::take(accumulator).snapshot()),
         });
@@ -863,7 +863,7 @@ async fn fail_attempt<E: Send>(
     observer: &mut dyn ModelEventObserver<E>,
     mut accumulator: AttemptAccumulator,
     failure: ModelFailure,
-) -> Result<ModelAttemptResult, AttemptError<E>> {
+) -> Result<ModelAttemptResult, ModelAttemptError<E>> {
     for tail in accumulator.flush_restore(None) {
         observe_event(observer, &mut accumulator, tail).await?;
     }
@@ -1298,45 +1298,13 @@ impl AttemptAccumulator {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TurnLimits {
-    pub max_iterations: usize,
-    pub max_tool_calls: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TurnResult {
-    pub final_attempt: ModelAttemptResult,
-    pub iterations: usize,
-    pub tool_calls: usize,
-    pub recovery_attempts: usize,
-}
-
 #[async_trait]
-pub(crate) trait TurnDriver: Send {
-    async fn prepare_iteration<'route>(
-        &mut self,
-        context: &ModelTurnContext<'route>,
-        iteration: usize,
-    ) -> Result<ModelPreparedRequest<'route>, ModelFailure>;
-
+pub(crate) trait ModelAttemptObserver: Send {
     fn prompt_source(&self, segment_id: &str) -> Option<ModelPromptSource>;
 
     fn assistant_frontier(&self) -> Option<u64>;
 
-    fn bypass_iteration_limit(&self) -> bool {
-        false
-    }
-
-    fn bypass_tool_limit(&self) -> bool {
-        false
-    }
-
     async fn attempt_started(&mut self, _iteration: usize, _attempt: usize) -> anyhow::Result<()> {
-        Ok(())
-    }
-
-    async fn commit_before_first_send(&mut self, _iteration: usize) -> anyhow::Result<()> {
         Ok(())
     }
 
@@ -1365,65 +1333,6 @@ pub(crate) trait TurnDriver: Send {
     }
 
     async fn observe_event(&mut self, event: &ModelEvent) -> anyhow::Result<()>;
-
-    async fn reconcile_pending_tools(&mut self) -> Result<(), ModelFailure> {
-        Ok(())
-    }
-
-    fn take_recovered_tool_calls(&mut self) -> usize {
-        0
-    }
-
-    async fn abort_iteration(
-        &mut self,
-        _partial: &ModelAttemptSnapshot,
-    ) -> Result<(), ModelFailure> {
-        self.reconcile_pending_tools().await
-    }
-
-    async fn reject_tool_batch(
-        &mut self,
-        _partial: &ModelAttemptSnapshot,
-        _failure: &ModelFailure,
-    ) -> Result<(), ModelFailure> {
-        Ok(())
-    }
-
-    async fn persist_assistant(&mut self, assistant: &ModelMessage) -> Result<bool, ModelFailure>;
-
-    async fn persist_partial_assistant(
-        &mut self,
-        assistant: &ModelMessage,
-    ) -> Result<(), ModelFailure> {
-        self.persist_assistant(assistant).await.map(|_| ())
-    }
-
-    async fn execute_tools(&mut self, tools: &[ModelToolCall]) -> Result<(), ModelFailure>;
-
-    fn user_turn_handoff(&self) -> bool {
-        false
-    }
-
-    async fn recover_iteration(
-        &mut self,
-        partial: &ModelAttemptSnapshot,
-        failure: &ModelFailure,
-    ) -> Result<(), ModelFailure>;
-
-    async fn after_assistant_persisted(
-        &mut self,
-        _result: &ModelAttemptResult,
-    ) -> Result<TurnContinuationDecision, ModelFailure> {
-        Ok(TurnContinuationDecision::Finalize)
-    }
-
-    async fn finalize(&mut self, result: &ModelAttemptResult) -> Result<(), ModelFailure>;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TurnContinuationDecision {
-    Continue,
-    Finalize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1439,162 +1348,13 @@ pub enum AttemptOutcome {
     },
 }
 
-pub struct TurnOrchestrator {
-    limits: TurnLimits,
-}
-
-impl TurnOrchestrator {
-    pub fn new(limits: TurnLimits) -> Self {
-        Self { limits }
-    }
-
-    pub async fn run(
-        &self,
-        context: &mut ModelTurnContext<'_>,
-        driver: &mut dyn TurnDriver,
-    ) -> anyhow::Result<TurnResult> {
-        let retry = context
-            .route
-            .retry
-            .clone()
-            .unwrap_or_else(default_retry_config);
-        let mut iteration = 0;
-        let mut total_tools: usize = 0;
-        let mut recovery_attempts = 0;
-        loop {
-            if !driver.bypass_iteration_limit() && iteration >= self.limits.max_iterations {
-                return Err(
-                    ModelFailure::new(FailurePhase::Finish, FailureKind::InvalidRequest)
-                        .with_code("max_iterations")
-                        .into(),
-                );
-            }
-            let request = driver.prepare_iteration(context, iteration).await?;
-            driver.attempt_started(iteration, 1).await?;
-            driver.commit_before_first_send(iteration).await?;
-            let result = context.execute(request, driver, iteration).await;
-            let result = match result {
-                Ok(result) => result,
-                Err(AttemptError::Model(error))
-                    if error.partial.side_effects.observable()
-                        && retryable_failure(&error.failure)
-                        && retry.enabled
-                        && recovery_attempts < retry.max_recovery_attempts =>
-                {
-                    driver
-                        .recover_iteration(&error.partial, &error.failure)
-                        .await?;
-                    let recovered_tools = driver.take_recovered_tool_calls();
-                    let next_tool_total = total_tools.saturating_add(recovered_tools);
-                    if !driver.bypass_tool_limit()
-                        && self
-                            .limits
-                            .max_tool_calls
-                            .is_some_and(|limit| next_tool_total > limit)
-                    {
-                        return Err(ModelFailure::new(
-                            FailurePhase::Finish,
-                            FailureKind::InvalidRequest,
-                        )
-                        .with_code("max_tool_calls")
-                        .into());
-                    }
-                    total_tools = next_tool_total;
-                    recovery_attempts += 1;
-                    iteration += 1;
-                    continue;
-                }
-                Err(AttemptError::Observer { mut error, partial }) => {
-                    if let Err(cleanup) = driver.abort_iteration(&partial).await {
-                        error = error.context(format!(
-                            "pending tool cleanup failed: {cleanup} {}",
-                            cleanup.detail()
-                        ));
-                    }
-                    return Err(error);
-                }
-                Err(AttemptError::Model(error)) => {
-                    let mut failure = error.failure;
-                    if let Err(cleanup) = driver.abort_iteration(&error.partial).await {
-                        failure = failure_with_cleanup(failure, cleanup);
-                    }
-                    return Err(failure.into());
-                }
-            };
-            if result.terminal == TerminalStatus::ToolUse {
-                let next_tool_total = total_tools.saturating_add(result.snapshot.tools.len());
-                if !driver.bypass_tool_limit()
-                    && self
-                        .limits
-                        .max_tool_calls
-                        .is_some_and(|limit| next_tool_total > limit)
-                {
-                    let failure =
-                        ModelFailure::new(FailurePhase::Finish, FailureKind::InvalidRequest)
-                            .with_code("max_tool_calls");
-                    context.reset_chain().await;
-                    if let Err(cleanup) = driver.reject_tool_batch(&result.snapshot, &failure).await
-                    {
-                        return Err(failure_with_cleanup(failure, cleanup).into());
-                    }
-                    return Err(failure.into());
-                }
-                total_tools = next_tool_total;
-            }
-            match driver.persist_assistant(&result.snapshot.assistant).await {
-                Ok(recorded) => context.assistant_committed(recorded, driver).await,
-                Err(mut error) => {
-                    context.reset_chain().await;
-                    if let Err(cleanup) = driver.abort_iteration(&result.snapshot).await {
-                        error = failure_with_cleanup(error, cleanup);
-                    }
-                    return Err(error.into());
-                }
-            }
-            if result.terminal == TerminalStatus::ToolUse {
-                if let Err(mut error) = driver.execute_tools(&result.snapshot.tools).await {
-                    context.reset_chain().await;
-                    if let Err(cleanup) = driver.abort_iteration(&result.snapshot).await {
-                        error = failure_with_cleanup(error, cleanup);
-                    }
-                    return Err(error.into());
-                }
-                if driver.user_turn_handoff() {
-                    driver.finalize(&result).await?;
-                    return Ok(TurnResult {
-                        final_attempt: result,
-                        iterations: iteration + 1,
-                        tool_calls: total_tools,
-                        recovery_attempts,
-                    });
-                }
-                iteration += 1;
-                continue;
-            }
-            if driver.after_assistant_persisted(&result).await?
-                == TurnContinuationDecision::Continue
-            {
-                iteration += 1;
-                continue;
-            }
-            driver.finalize(&result).await?;
-            return Ok(TurnResult {
-                final_attempt: result,
-                iterations: iteration + 1,
-                tool_calls: total_tools,
-                recovery_attempts,
-            });
-        }
-    }
-}
-
 impl ModelTurnContext<'_> {
     async fn execute_with_retries(
         &mut self,
         request: &ModelPreparedRequest<'_>,
-        driver: &mut dyn TurnDriver,
+        driver: &mut dyn ModelAttemptObserver,
         iteration: usize,
-    ) -> Result<ModelAttemptResult, AttemptError<anyhow::Error>> {
+    ) -> Result<ModelAttemptResult, ModelAttemptError<anyhow::Error>> {
         let route = request.route;
         let retry = route.retry.clone().unwrap_or_else(default_retry_config);
         let mut attempt = 1;
@@ -1609,8 +1369,8 @@ impl ModelTurnContext<'_> {
                     terminal: result.terminal,
                     side_effects: result.snapshot.side_effects.clone(),
                 },
-                Err(AttemptError::Observer { .. }) => AttemptOutcome::ObserverFailed,
-                Err(AttemptError::Model(error)) => AttemptOutcome::Failed {
+                Err(ModelAttemptError::Observer { .. }) => AttemptOutcome::ObserverFailed,
+                Err(ModelAttemptError::Model(error)) => AttemptOutcome::Failed {
                     failure: error.failure.clone(),
                     side_effects: error.partial.side_effects.clone(),
                 },
@@ -1618,18 +1378,18 @@ impl ModelTurnContext<'_> {
             if let Err(failure) = driver.attempt_finished(iteration, attempt, &outcome).await {
                 let (error, partial) = match result {
                     Ok(result) => (failure, Box::new(result.snapshot)),
-                    Err(AttemptError::Model(model)) => (failure, model.partial),
-                    Err(AttemptError::Observer { error, partial }) => (
+                    Err(ModelAttemptError::Model(model)) => (failure, model.partial),
+                    Err(ModelAttemptError::Observer { error, partial }) => (
                         error.context(format!("attempt reporting failed: {failure:#}")),
                         partial,
                     ),
                 };
-                return Err(AttemptError::Observer { error, partial });
+                return Err(ModelAttemptError::Observer { error, partial });
             }
             match result {
-                Err(error @ AttemptError::Observer { .. }) => return Err(error),
+                Err(error @ ModelAttemptError::Observer { .. }) => return Err(error),
                 Ok(result) => return Ok(result),
-                Err(AttemptError::Model(error))
+                Err(ModelAttemptError::Model(error))
                     if !error.partial.side_effects.observable()
                         && retryable_failure(&error.failure)
                         && retry.enabled
@@ -1656,13 +1416,13 @@ impl ModelTurnContext<'_> {
                         driver.attempt_started(iteration, next_attempt).await
                     }
                     .await
-                    .map_err(|cause| AttemptError::Observer {
+                    .map_err(|cause| ModelAttemptError::Observer {
                         error: cause,
                         partial: error.partial,
                     })?;
                     attempt = next_attempt;
                 }
-                Err(AttemptError::Model(mut error)) => {
+                Err(ModelAttemptError::Model(mut error)) => {
                     if !error.partial.side_effects.observable()
                         && retryable_failure(&error.failure)
                         && retry.enabled
@@ -1678,7 +1438,7 @@ impl ModelTurnContext<'_> {
 }
 
 struct DriverObserver<'a> {
-    driver: &'a mut dyn TurnDriver,
+    driver: &'a mut dyn ModelAttemptObserver,
 }
 
 #[async_trait]
@@ -1688,7 +1448,7 @@ impl ModelEventObserver<anyhow::Error> for DriverObserver<'_> {
     }
 }
 
-fn retryable_failure(failure: &ModelFailure) -> bool {
+pub(crate) fn retryable_failure(failure: &ModelFailure) -> bool {
     failure.retry_hint != RetryHint::Never
 }
 
@@ -1714,21 +1474,6 @@ fn overload_fixed_retry_delay(
         return None;
     }
     fixed_retry_delay(config)
-}
-
-pub(crate) fn failure_with_cleanup(failure: ModelFailure, cleanup: ModelFailure) -> ModelFailure {
-    let detail = failure.detail().to_owned();
-    let cleanup_detail = if cleanup.detail().is_empty() {
-        cleanup.to_string()
-    } else {
-        cleanup.detail().to_owned()
-    };
-    let combined = if detail.is_empty() {
-        format!("pending tool cleanup failed: {cleanup_detail}")
-    } else {
-        format!("{detail}; pending tool cleanup failed: {cleanup_detail}")
-    };
-    failure.with_detail(combined)
 }
 
 fn retry_delay(config: &RuntimeRetryConfig, attempt: usize, hint: RetryHint) -> Duration {

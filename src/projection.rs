@@ -23,9 +23,8 @@ pub(crate) use history_details::{SessionHistoryDetail, SessionHistoryToolStatus}
 pub(crate) use job_board::{project_child_session_summaries, project_subagent_jobs};
 pub(crate) use restore::restore_subagents_policy;
 pub use restore::{
-    format_context_experiment_return, restore_latest_auto_continue_state,
-    restore_latest_fake_client, restore_latest_model, restore_latest_reasoning_effort,
-    restore_latest_todo_snapshot,
+    format_context_experiment_return, restore_latest_fake_client, restore_latest_model,
+    restore_latest_reasoning_effort,
 };
 pub(crate) use session_tree::{
     SessionHistoryEntry, SessionHistoryEntryKind, fork_point, history_navigation_state,
@@ -41,7 +40,7 @@ pub(crate) use validation::{
     context_compaction_validation_scope, validate_context_compaction_event_in_scope,
     validate_history_event_in_scope,
 };
-pub(crate) use workflow::project_workflow_state;
+pub use workflow::restore_latest_todo_snapshot;
 
 use branch::{
     branch_parent_id, branch_tip_for_records, build_branch_index, collect_branch_path_records,

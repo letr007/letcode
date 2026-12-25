@@ -186,6 +186,13 @@ test("parseToolOutput parses workflow, question, skill, config, context, peers, 
   );
   assert.equal(todos?.kind, "todos");
 
+  const archived = parseToolOutput(
+    "workflow__auto_continue",
+    okEnvelope("workflow__auto_continue", { enabled: true }),
+  );
+  assert.equal(archived?.kind, "fields");
+  assert.deepEqual(archived.fields.map(({ key, value }) => [key, value]), [["enabled", "true"]]);
+
   const question = parseToolOutput(
     "question",
     okEnvelope("question", { answers: [["Option A"]], message: "Q: Option A" }),

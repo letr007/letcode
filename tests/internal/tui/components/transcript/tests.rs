@@ -7,14 +7,14 @@ use super::{
     visible_cached_transcript_lines, visible_document_lines, visible_transcript_lines,
 };
 use crate::{
-    agent::{AutoContinueState, TodoItem, TodoStatus},
+    agent::{TodoItem, TodoStatus},
     event_store::{TranscriptEvent, TranscriptRecord},
     tool::ToolResult,
     tui::{
         AssistantDeltaEvent, ErrorEvent, PermissionRequestEvent, ReasoningDeltaEvent,
         ReasoningDoneEvent, SessionEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent,
         UserMessageEvent,
-        events::{AutoContinueChangedEvent, TodoSnapshotEvent, ToolCancelledEvent},
+        events::{TodoSnapshotEvent, ToolCancelledEvent},
         measure::display_width,
         state::{ContextDetailTarget, TuiState},
         surface,
@@ -414,7 +414,6 @@ fn transcript_cards_use_right_pad_without_narrowing_ordinary_assistant() {
                 content: long_text.clone(),
                 status: TodoStatus::Pending,
             }],
-            auto_continue: AutoContinueState::default(),
         }),
         TimelineItem::Permission(PermissionView {
             call_id: "call-perm".into(),

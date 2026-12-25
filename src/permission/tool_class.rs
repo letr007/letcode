@@ -82,7 +82,7 @@ pub(crate) fn tool_class(name: &str) -> Option<ToolClass> {
             explorer_allowed: false,
             effect: Effect::Read,
         },
-        tool_names::TOOL_WORKFLOW_TODOS | tool_names::TOOL_WORKFLOW_AUTO_CONTINUE => ToolClass {
+        tool_names::TOOL_WORKFLOW_TODOS => ToolClass {
             permission: Permission::Preview,
             explorer_allowed: false,
             effect: Effect::WorkflowControl,

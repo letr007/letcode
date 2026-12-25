@@ -3,9 +3,7 @@
 //! This contract is independent of frontend modules. Compatibility aliases
 //! remain at the frontend boundary during the migration.
 
-use crate::agent::{
-    AutoContinueState, CacheUsageReport, ConversationMessage, PromptCompositionEntry, TodoItem,
-};
+use crate::agent::{CacheUsageReport, ConversationMessage, PromptCompositionEntry, TodoItem};
 use crate::runtime_context::RuntimeActiveContext;
 use crate::user_content::{UserMessageContent, UserMessageSubmission};
 use std::time::Instant;
@@ -28,7 +26,6 @@ pub enum SessionEvent {
     ToolFinished(ToolFinishedEvent),
     ToolOutputDelta(ToolOutputDeltaEvent),
     TodoSnapshot(TodoSnapshotEvent),
-    AutoContinueChanged(AutoContinueChangedEvent),
     PermissionRequested(PermissionRequestEvent),
     PermissionResolved(PermissionResolutionEvent),
     ProcessIssue(ProcessIssueEvent),
@@ -535,17 +532,6 @@ pub struct TodoSnapshotEvent {
 impl TodoSnapshotEvent {
     pub fn new(items: Vec<TodoItem>) -> Self {
         Self { items }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AutoContinueChangedEvent {
-    pub state: AutoContinueState,
-}
-
-impl AutoContinueChangedEvent {
-    pub fn new(state: AutoContinueState) -> Self {
-        Self { state }
     }
 }
 

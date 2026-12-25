@@ -68,7 +68,7 @@ fn tool_presentation_impl(
         return ToolPresentation::CompactCard;
     }
 
-    if is_workflow_control_tool(tool_name) {
+    if tool_name == crate::tool_names::TOOL_WORKFLOW_TODOS {
         return ToolPresentation::CompactCard;
     }
 
@@ -119,10 +119,6 @@ fn tool_presentation_impl(
         }
         ToolPresentationStatus::Failed => ToolPresentation::CompactCard,
     }
-}
-
-fn is_workflow_control_tool(tool_name: &str) -> bool {
-    matches!(tool_name, "workflow__todos" | "workflow__auto_continue")
 }
 
 fn is_quiet_success_text(output: Option<&str>) -> bool {

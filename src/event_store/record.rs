@@ -8,7 +8,12 @@ use crate::protocol_frames::{AssistantPart, OpaqueReplayState};
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
 use crate::runtime_context::{HistoryApplication, HistoryPublication};
 use crate::user_content::UserMessageContent;
-use crate::workflow_state::{AutoContinueState, TodoItem};
+use crate::workflow_state::TodoItem;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct AutoContinueState {
+    pub enabled: bool,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

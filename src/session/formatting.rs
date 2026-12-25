@@ -26,7 +26,6 @@ pub(super) fn output_summary(output: &ToolResult) -> Option<String> {
             summarize_array_count(data, "replacements", "replacements")
         }
         tool_names::TOOL_WORKFLOW_TODOS => summarize_todos(data),
-        tool_names::TOOL_WORKFLOW_AUTO_CONTINUE => summarize_auto_continue(data),
         name if is_subagent_tool_name(name) => summarize_subagent_tool(data),
         _ => summarize_generic(data),
     })
@@ -87,18 +86,6 @@ fn summarize_todos(data: &Value) -> String {
         .map(Vec::len)
         .unwrap_or(0);
     format!("updated {count} todos")
-}
-
-fn summarize_auto_continue(data: &Value) -> String {
-    let enabled = data
-        .get("enabled")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    if enabled {
-        "enabled auto-continue".into()
-    } else {
-        "disabled auto-continue".into()
-    }
 }
 
 fn summarize_echo(data: &Value) -> String {

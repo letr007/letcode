@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AdjacentRequestObservation, AutoContinueState, TodoItem};
+use super::{AdjacentRequestObservation, TodoItem};
 use crate::configuration::ApiProtocol;
 use crate::protocol_frames::AssistantPart;
 use crate::tool::{ToolOutputStream, ToolResult};
@@ -302,19 +302,12 @@ pub enum AgentEvent {
     TodoSnapshotUpdated {
         items: Vec<TodoItem>,
     },
-    AutoContinueChanged {
-        state: AutoContinueState,
-    },
     /// Global Fast Mode was persistently changed while preparing a request.
     /// This is a runtime projection only and is intentionally not journaled.
     FastModeChanged {
         enabled: bool,
     },
     TurnContinuationBoundary,
-    AutoContinuationScheduled {
-        continuation_count: usize,
-        remaining_unfinished: usize,
-    },
     ValidationAdvisory(ValidationAdvisory),
     ToolExecutionSummary(ToolExecutionSummaryEvent),
     #[cfg_attr(not(test), allow(dead_code))]

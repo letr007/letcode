@@ -1,12 +1,11 @@
 use super::*;
-use crate::agent::{AutoContinueState, TodoItem, TodoStatus};
+use crate::agent::{TodoItem, TodoStatus};
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
 use crate::tui::components::layout::SIDEBAR_WIDTH;
 use crate::tui::events::{
-    AutoContinueChangedEvent, ErrorEvent, NoticeEvent, NoticeKind, PermissionResolutionEvent,
-    ProcessIssueEvent, RetryLifecycleEvent, SessionEvent, TodoSnapshotEvent, ToolCancelledEvent,
-    ToolPendingEvent,
+    ErrorEvent, NoticeEvent, NoticeKind, PermissionResolutionEvent, ProcessIssueEvent,
+    RetryLifecycleEvent, SessionEvent, TodoSnapshotEvent, ToolCancelledEvent, ToolPendingEvent,
 };
 
 #[test]

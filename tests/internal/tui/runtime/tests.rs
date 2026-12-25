@@ -3,7 +3,7 @@ use super::assistant::{
 };
 use super::*;
 use crate::agent::Agent;
-use crate::agent::{AutoContinueState, CacheUsageReport, TodoItem, TodoStatus, TurnStartedEvent};
+use crate::agent::{CacheUsageReport, TodoItem, TodoStatus, TurnStartedEvent};
 use crate::context_tree::{ContextNodeId, ContextTreeOp, ContextTreeState};
 use crate::context_view::{
     ContextBlock, ContextBlockId, ContextBlockKind, ContextBlockSource, ContextViewProjection,
@@ -3377,7 +3377,6 @@ fn queued_prompt_preview_does_not_reset_active_turn_state_until_ack() {
             content: "keep working".into(),
             status: TodoStatus::InProgress,
         }],
-        auto_continue: AutoContinueState { enabled: true },
     });
     runtime.state_mut().set_input("follow up");
 
@@ -3405,15 +3404,6 @@ fn queued_prompt_preview_does_not_reset_active_turn_state_until_ack() {
             .as_ref()
             .map(|todo| todo.items.len()),
         Some(1)
-    );
-    assert!(
-        !runtime
-            .state()
-            .latest_todo
-            .as_ref()
-            .unwrap()
-            .auto_continue
-            .enabled
     );
     assert!(matches!(
         runtime.state().timeline.items().last(),
@@ -4445,7 +4435,7 @@ fn resumed_session_restores_latest_todo_state_from_records() {
             timestamp_ms: 0,
             context_branch_id: None,
             event: TranscriptEvent::AutoContinueChanged {
-                state: AutoContinueState { enabled: true },
+                state: crate::event_store::AutoContinueState { enabled: true },
             },
         },
         TranscriptRecord {
@@ -4482,7 +4472,6 @@ fn resumed_session_restores_latest_todo_state_from_records() {
         .expect("todo state restored");
     assert_eq!(todo.items.len(), 1);
     assert_eq!(todo.items[0].status, TodoStatus::InProgress);
-    assert!(todo.auto_continue.enabled);
 }
 
 #[test]

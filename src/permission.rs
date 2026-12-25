@@ -427,7 +427,6 @@ pub fn is_internal_tool(tool: &str) -> bool {
             | tool_names::TOOL_SKILL_RESOURCE_READ
             | tool_names::TOOL_MEMORY_READ
             | tool_names::TOOL_WORKFLOW_TODOS
-            | tool_names::TOOL_WORKFLOW_AUTO_CONTINUE
             | tool_names::TOOL_AGENT_JOBS
             | tool_names::TOOL_AGENT_STATUS
             | tool_names::TOOL_AGENT_WAIT

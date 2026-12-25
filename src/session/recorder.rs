@@ -14,7 +14,7 @@ use crate::event_store::{
 use crate::event_store::{JournalSink, TurnStartedEvent, transcript_records_match};
 use crate::projection::{BranchTurn, TurnProjection};
 use crate::user_content::UserMessageContent;
-use crate::workflow_state::{AutoContinueState, TodoItem};
+use crate::workflow_state::TodoItem;
 #[cfg(test)]
 use anyhow::anyhow;
 use anyhow::{Result, ensure};
@@ -690,21 +690,6 @@ impl TranscriptRecorder {
 
     pub fn record_todo_snapshot(&mut self, items: Vec<TodoItem>) -> Result<()> {
         self.append(TranscriptEvent::TodoSnapshot { items })
-    }
-
-    pub fn record_auto_continue_changed(&mut self, state: AutoContinueState) -> Result<()> {
-        self.append(TranscriptEvent::AutoContinueChanged { state })
-    }
-
-    pub fn record_auto_continuation_scheduled(
-        &mut self,
-        continuation_count: usize,
-        remaining_unfinished: usize,
-    ) -> Result<()> {
-        self.append(TranscriptEvent::AutoContinuationScheduled {
-            continuation_count,
-            remaining_unfinished,
-        })
     }
 
     pub fn record_internal_continuation(

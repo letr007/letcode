@@ -6,13 +6,12 @@
 //! `components::transcript`).
 
 use super::events::{
-    AutoContinueChangedEvent, ErrorEvent, TodoSnapshotEvent, ToolFinishedEvent, ToolOutcome,
-    ToolStartedEvent, UserMessageEvent,
+    ErrorEvent, TodoSnapshotEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent,
+    UserMessageEvent,
 };
 use super::timeline::{
     DelegationView, MessageRole, PermissionPromptStatus, Timeline, restored_tool_summary,
 };
-use crate::agent::AutoContinueState;
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::tool_format::format_tool_call;
 use crate::user_content::UserMessageSubmission;
@@ -42,7 +41,6 @@ pub(crate) fn timeline_from_transcript_records(records: &[TranscriptRecord]) -> 
 #[derive(Debug, Default)]
 struct TranscriptTimelineProjection {
     timeline: Timeline,
-    current_auto_continue: AutoContinueState,
     /// The child's delegation prompt is recorded as a user message; the delegation block replaces it.
     pending_delegation_prompt: bool,
 }
@@ -118,7 +116,6 @@ impl TranscriptTimelineProjection {
     fn apply_record(&mut self, record: &TranscriptRecord) {
         match &record.event {
             TranscriptEvent::UserMessage { content } => {
-                self.current_auto_continue = AutoContinueState::default();
                 if std::mem::take(&mut self.pending_delegation_prompt) {
                     return;
                 }
@@ -239,15 +236,6 @@ impl TranscriptTimelineProjection {
             TranscriptEvent::TodoSnapshot { items } => {
                 self.timeline
                     .push_todo_snapshot(TodoSnapshotEvent::new(items.clone()));
-                self.timeline
-                    .apply_auto_continue_changed(AutoContinueChangedEvent::new(
-                        self.current_auto_continue.clone(),
-                    ));
-            }
-            TranscriptEvent::AutoContinueChanged { state } => {
-                self.current_auto_continue = state.clone();
-                self.timeline
-                    .apply_auto_continue_changed(AutoContinueChangedEvent::new(state.clone()));
             }
             TranscriptEvent::PermissionDecision {
                 call_id,
@@ -289,17 +277,14 @@ impl TranscriptTimelineProjection {
                 );
             }
             TranscriptEvent::Error { message } => {
-                self.current_auto_continue = AutoContinueState::default();
                 self.timeline.push_error(ErrorEvent::new(message.clone()));
             }
             TranscriptEvent::TurnInterrupted { .. } => {
-                self.current_auto_continue = AutoContinueState::default();
                 self.timeline.cancel_foreground_subagent_waits();
                 self.timeline.cancel_active_tools();
             }
             TranscriptEvent::TurnFinalized(event) => {
                 if event.outcome == "interrupted" {
-                    self.current_auto_continue = AutoContinueState::default();
                     self.timeline.cancel_foreground_subagent_waits();
                     self.timeline.cancel_active_tools();
                 }
@@ -354,6 +339,7 @@ impl TranscriptTimelineProjection {
             | TranscriptEvent::ReasoningEffortChanged { .. }
             | TranscriptEvent::PermissionModeChanged { .. }
             | TranscriptEvent::FakeClientChanged { .. }
+            | TranscriptEvent::AutoContinueChanged { .. }
             | TranscriptEvent::AutoContinuationScheduled { .. }
             | TranscriptEvent::AssistantToolCallBatch { .. }
             | TranscriptEvent::InternalContinuation { .. }
