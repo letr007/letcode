@@ -389,7 +389,8 @@ export async function updateSettings(
   target?: SessionTarget,
 ): Promise<void> {
   const sessionUpdate = patch.model_id !== undefined || patch.permission_mode !== undefined
-    || patch.reasoning_effort !== undefined || patch.fast_mode !== undefined || patch.fake_client !== undefined;
+    || patch.reasoning_effort !== undefined || patch.fast_mode !== undefined || patch.fake_client !== undefined
+    || patch.toggle_mcp_server !== undefined;
   const path = sessionUpdate && target
     ? instanceQuery("/v1/settings", target)
     : withSessionQuery("/v1/settings", target?.session_id);

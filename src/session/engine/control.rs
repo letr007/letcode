@@ -563,6 +563,47 @@ pub(crate) enum IdleSessionOperation {
     Interrupt,
 }
 
+pub(super) async fn next_ready_session_operation(
+    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
+    deferred_commands: &mut VecDeque<SessionEngineCommand>,
+    subagents: &SubagentPool,
+    discovering_mcp: bool,
+) -> Option<IdleSessionOperation> {
+    loop {
+        match next_idle_session_operation(control_rx, deferred_commands).await? {
+            IdleSessionOperation::Command(command @ SessionEngineCommand::ToggleMcpServer(_))
+                if discovering_mcp || subagents.is_running() =>
+            {
+                deferred_commands.push_front(command);
+            }
+            operation => return Some(operation),
+        }
+        if let Some(index) = deferred_commands.iter().position(|command| {
+            matches!(command, SessionEngineCommand::UserShellFinished { .. })
+                || session_engine_command_as_session_command(command).is_some_and(|command| {
+                    command.active_turn_disposition()
+                        == crate::session::ActiveTurnCommandDisposition::Immediate
+                })
+        }) {
+            return deferred_commands
+                .remove(index)
+                .map(IdleSessionOperation::Command);
+        }
+        tokio::select! {
+            biased;
+            control = control_rx.recv() => match control? {
+                SessionEngineControl::Command(command) => enqueue_deferred_command(deferred_commands, command),
+                SessionEngineControl::Interrupt => {
+                    discard_queued_peer_messages(deferred_commands);
+                    return Some(IdleSessionOperation::Interrupt);
+                }
+                SessionEngineControl::Shutdown => return None,
+            },
+            () = subagents.idle(), if !discovering_mcp => {}
+        }
+    }
+}
+
 pub(crate) async fn next_idle_session_operation(
     control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
     deferred_commands: &mut VecDeque<SessionEngineCommand>,
@@ -570,7 +611,9 @@ pub(crate) async fn next_idle_session_operation(
     if deferred_commands.is_empty() {
         match control_rx.recv().await? {
             SessionEngineControl::Command(
-                command @ (SessionEngineCommand::PeerMessage(_) | SessionEngineCommand::Prompt(_)),
+                command @ (SessionEngineCommand::PeerMessage(_)
+                | SessionEngineCommand::Prompt(_)
+                | SessionEngineCommand::ToggleMcpServer(_)),
             ) => {
                 enqueue_deferred_command(deferred_commands, command);
             }
@@ -671,9 +714,6 @@ where
     }
 }
 
-/// Forwards all runner events that are already queued when its future settles,
-/// except its private completion marker. The engine emits the sole public Done
-/// after this drain.
 pub(crate) fn forward_queued_runner_events(
     runner_event_rx: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
     session_transport_tx: &SessionTransportEventSender,

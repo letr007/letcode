@@ -66,6 +66,7 @@ pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWo
 pub(crate) use turn_context::AgentTurnContext;
 #[path = "agent/protocol_stream.rs"]
 mod protocol_stream;
+pub(crate) use protocol_stream::ResolvedTurnDriver as AgentTurnDriver;
 #[path = "agent/tool_execution.rs"]
 mod tool_execution;
 pub(crate) use crate::permission::{AutoReviewOutcome, AutoReviewResolution};
@@ -681,8 +682,6 @@ pub struct Agent {
     context_scope_state: Arc<std::sync::Mutex<ContextScopeState>>,
     runtime_snapshot_provider: Option<RuntimeSnapshotProvider>,
     turn_continuation_provider: Option<TurnContinuationProvider>,
-    member_message_recorder:
-        Option<Arc<dyn Fn(&UserMessageContent, TurnStartedEvent) -> Result<()> + Send + Sync>>,
     member_message_start: bool,
     logical_request_observations: LogicalRequestObservationTracker,
     provider_usage_anchor: Option<ProviderUsageAnchor>,
@@ -956,7 +955,6 @@ impl AgentFactory {
             context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
             turn_continuation_provider: None,
-            member_message_recorder: None,
             member_message_start: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
             provider_usage_anchor: None,
@@ -1530,7 +1528,6 @@ impl Agent {
             context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
             turn_continuation_provider: None,
-            member_message_recorder: None,
             member_message_start: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
             provider_usage_anchor: None,
@@ -2129,13 +2126,6 @@ impl Agent {
         self.member_message_start
     }
 
-    pub(crate) fn set_member_message_recorder(
-        &mut self,
-        recorder: Arc<dyn Fn(&UserMessageContent, TurnStartedEvent) -> Result<()> + Send + Sync>,
-    ) {
-        self.member_message_recorder = Some(recorder);
-    }
-
     pub(crate) fn prepare_subagent_runtime(&self) -> Result<()> {
         if let Some(delegate) = &self.subagent_delegate {
             delegate.prepare(self)?;
@@ -2182,12 +2172,10 @@ impl Agent {
         self.tools.scope()
     }
 
-    #[cfg(test)]
     pub(crate) fn max_tool_calls_limit(&self) -> Option<usize> {
         self.max_tool_calls
     }
 
-    #[cfg(test)]
     pub(crate) fn max_iterations_limit(&self) -> Option<usize> {
         self.max_iterations
     }
@@ -3059,7 +3047,6 @@ impl Agent {
             context_scope_state: Arc::new(std::sync::Mutex::new(ContextScopeState::default())),
             runtime_snapshot_provider: None,
             turn_continuation_provider: None,
-            member_message_recorder: None,
             member_message_start: false,
             logical_request_observations: LogicalRequestObservationTracker::default(),
             provider_usage_anchor: None,
@@ -3158,69 +3145,27 @@ impl Agent {
         normalize_session_title(&raw)
     }
 
-    pub(crate) async fn run_prepared_stream_content_with_interactions_async<
-        F,
-        E,
-        A,
-        Q,
-        Dfut,
-        Efut,
-        Afut,
-        Qfut,
-    >(
+    pub(crate) fn question_handler_guard<Q, Qfut>(
         &mut self,
-        user_content: UserMessageContent,
-        on_delta: F,
-        on_event: E,
-        approve: A,
         ask_question: Q,
-    ) -> Result<String>
-    where
-        F: FnMut(&str) -> Dfut + Send,
-        E: FnMut(AgentEvent) -> Efut + Send,
-        A: FnMut(PermissionRequest) -> Afut + Send,
-        Q: FnMut(QuestionRequest) -> Qfut + Send + 'static,
-        Dfut: Future<Output = Result<()>> + Send,
-        Efut: Future<Output = Result<()>> + Send,
-        Afut: Future<Output = Result<PermissionApproval>> + Send,
-        Qfut: Future<Output = Result<QuestionResponse>> + Send + 'static,
-    {
-        let mut question_handler_guard =
-            QuestionHandlerGuard::install(self, Some(Self::wrap_question_handler(ask_question)));
-
-        if question_handler_guard
-            .agent()
-            .resolved_model_route()
-            .is_some()
-        {
-            return protocol_stream::run_resolved_turn_async(
-                question_handler_guard.agent(),
-                user_content,
-                on_delta,
-                on_event,
-                approve,
-            )
-            .await;
-        }
-
-        Err(anyhow!(
-            "normal agent turns require an installed resolved model route"
-        ))
-    }
-
-    fn wrap_question_handler<Q, Qfut>(ask_question: Q) -> QuestionCallback
+    ) -> AgentQuestionHandlerGuard<'_>
     where
         Q: FnMut(QuestionRequest) -> Qfut + Send + 'static,
         Qfut: Future<Output = Result<QuestionResponse>> + Send + 'static,
     {
         let ask_question = Arc::new(tokio::sync::Mutex::new(ask_question));
-        Arc::new(move |request: QuestionRequest| {
+        let handler: QuestionCallback = Arc::new(move |request: QuestionRequest| {
             let ask_question = Arc::clone(&ask_question);
             Box::pin(async move {
                 let mut callback = ask_question.lock().await;
                 (*callback)(request).await
             })
-        })
+        });
+        let previous = self.question_handler.replace(handler);
+        AgentQuestionHandlerGuard {
+            agent: self,
+            previous,
+        }
     }
 
     async fn execute_tool_call<E, A, Efut, Afut>(
@@ -4139,24 +4084,18 @@ impl Drop for TurnContinuationProviderGuard<'_> {
     }
 }
 
-struct QuestionHandlerGuard<'a> {
+pub(crate) struct AgentQuestionHandlerGuard<'a> {
     agent: &'a mut Agent,
     previous: Option<QuestionCallback>,
 }
 
-impl<'a> QuestionHandlerGuard<'a> {
-    fn install(agent: &'a mut Agent, replacement: Option<QuestionCallback>) -> Self {
-        let previous = agent.question_handler.take();
-        agent.question_handler = replacement;
-        Self { agent, previous }
-    }
-
-    fn agent(&mut self) -> &mut Agent {
+impl AgentQuestionHandlerGuard<'_> {
+    pub(crate) fn agent(&mut self) -> &mut Agent {
         self.agent
     }
 }
 
-impl Drop for QuestionHandlerGuard<'_> {
+impl Drop for AgentQuestionHandlerGuard<'_> {
     fn drop(&mut self) {
         self.agent.question_handler = self.previous.take();
     }

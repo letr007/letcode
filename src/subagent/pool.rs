@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Duration, Instant, timeout_at};
 
 use super::events::{SubagentEventSender, emit_error, emit_status, run_child_prompt};
@@ -42,6 +43,7 @@ pub struct SubagentPool {
     changed: Arc<tokio::sync::Notify>,
     /// Monotonic ordinal issuer for stable TUI pool numbers (1-based).
     next_ordinal: Arc<Mutex<u32>>,
+    background: Arc<Mutex<JoinSet<()>>>,
 }
 
 #[derive(Debug)]
@@ -558,6 +560,7 @@ impl SubagentPool {
             state: Arc::new(Mutex::new(SubagentPoolState::default())),
             changed: Arc::new(tokio::sync::Notify::new()),
             next_ordinal: Arc::new(Mutex::new(1)),
+            background: Arc::new(Mutex::new(JoinSet::new())),
         }
     }
 
@@ -740,70 +743,57 @@ impl SubagentPool {
         }
     }
 
-    /// Cancels every active run without waiting for its teardown. Detached
-    /// executors are aborted so a run that never observes the cancellation
-    /// signal still releases its slot and records its cancelled terminal.
-    pub fn cancel_active_forced(&self) -> Vec<SubagentRunSummary> {
-        let (targets, abandoned) = {
-            let Ok(mut state) = self.state.lock() else {
-                return Vec::new();
-            };
-            let targets = state.stop_swarm_mailboxes(SwarmStop::Interrupt);
-            let mut abandoned = Vec::new();
-            for (run_id, slot) in &mut state.active_by_run {
-                if slot.finalized.load(std::sync::atomic::Ordering::SeqCst) {
-                    continue;
-                }
-                slot.cancellation_requested = true;
-                if let Some(cancel) = slot.cancel.take() {
-                    let _ = cancel.send(());
-                }
-                if let Some(context) = slot.terminal.clone() {
-                    abandoned.push((
-                        run_id.clone(),
-                        slot.abort.take(),
-                        Arc::clone(&slot.finalized),
-                        context,
-                    ));
-                }
-            }
-            (targets, abandoned)
-        };
-        self.fail_stopped_messages(targets);
-        let mut summaries = Vec::with_capacity(abandoned.len());
-        for (run_id, abort, finalized, context) in abandoned {
-            if let Some(summary) = finalize_cancelled_run_once(
-                self,
-                &self.state,
-                &self.changed,
-                &run_id,
-                &context,
-                &finalized,
-                abort,
-            ) {
-                summaries.push(summary);
+    pub(crate) fn spawn_background(
+        &self,
+        task: impl Future<Output = ()> + Send + 'static,
+    ) -> AbortHandle {
+        let mut background = self
+            .background
+            .lock()
+            .expect("background task set poisoned");
+        while let Some(result) = background.try_join_next() {
+            if let Err(error) = result {
+                tracing::warn!(%error, "background subagent task failed");
             }
         }
-        summaries
+        background.spawn(task)
+    }
+
+    pub(crate) async fn join_background(&self) {
+        let mut tasks = std::mem::take(
+            &mut *self
+                .background
+                .lock()
+                .expect("background task set poisoned"),
+        );
+        while let Some(result) = tasks.join_next().await {
+            if let Err(error) = result {
+                tracing::warn!(%error, "background subagent task failed");
+            }
+        }
     }
 
     pub async fn wait_until_idle(&self) -> bool {
-        let deadline = tokio::time::sleep(Duration::from_secs(3));
-        tokio::pin!(deadline);
+        if tokio::time::timeout(Duration::from_secs(3), self.idle())
+            .await
+            .is_err()
+            && self.is_running()
+        {
+            return false;
+        }
+        self.join_background().await;
+        true
+    }
+
+    pub(crate) async fn idle(&self) {
         loop {
-            if !self.is_running() {
-                return true;
-            }
             let notified = self.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             if !self.is_running() {
-                return true;
+                return;
             }
-            tokio::select! {
-                _ = &mut deadline => return !self.is_running(),
-                _ = notified => {}
-            }
+            notified.await;
         }
     }
 

@@ -1,7 +1,7 @@
 use super::AgentTurnContext;
 use crate::model::runtime::{
-    ModelAttemptError, ModelAttemptObserver, ModelAttemptResult, ModelAttemptSnapshot,
-    ModelPreparedRequest, ModelToolCall, ModelTurnContext, retryable_failure,
+    ModelAttemptError, ModelAttemptObserver, ModelAttemptSnapshot, ModelPreparedRequest,
+    ModelToolCall, ModelTurnContext, retryable_failure,
 };
 use crate::model::{FailureKind, FailurePhase, ModelFailure, ModelMessage, TerminalStatus};
 use async_trait::async_trait;
@@ -57,29 +57,37 @@ pub(crate) trait AgentIterationDriver: ModelAttemptObserver {
 
     async fn execute_tools(&mut self, tools: &[ModelToolCall]) -> Result<(), ModelFailure>;
 
-    fn user_turn_handoff(&self) -> bool {
-        false
+    fn has_member_message(&self) -> Result<bool, ModelFailure> {
+        Ok(false)
     }
 
     async fn recover_iteration(
         &mut self,
         partial: &ModelAttemptSnapshot,
         failure: &ModelFailure,
-    ) -> Result<(), ModelFailure>;
+    ) -> Result<String, ModelFailure>;
+
+    async fn commit_recovery(&mut self, continuation: String) -> Result<(), ModelFailure>;
+
+    async fn refresh_continuations(&mut self) -> Result<(), ModelFailure>;
+
+    async fn finish_handoff(&mut self) -> Result<(), ModelFailure>;
 
     async fn after_assistant_persisted(
         &mut self,
-        _result: &ModelAttemptResult,
+        _terminal: TerminalStatus,
+        _allow_background: bool,
     ) -> Result<AgentContinuation, ModelFailure> {
         Ok(AgentContinuation::Finalize)
     }
 
-    async fn finalize(&mut self, result: &ModelAttemptResult) -> Result<(), ModelFailure>;
+    async fn finalize(&mut self) -> Result<(), ModelFailure>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentContinuation {
     Continue,
+    Handoff,
     Finalize,
 }
 
@@ -99,9 +107,15 @@ pub(super) fn failure_with_cleanup(failure: ModelFailure, cleanup: ModelFailure)
 }
 
 pub(crate) enum AgentIterationOutcome {
-    ResponseCompleted(AgentContinuation),
-    ToolBatchCompleted { tool_calls: usize, handoff: bool },
-    StreamInterrupted { tool_calls: usize },
+    ResponseCompleted(TerminalStatus),
+    ToolBatchCompleted {
+        tool_calls: usize,
+        handoff: bool,
+    },
+    StreamInterrupted {
+        tool_calls: usize,
+        continuation: String,
+    },
 }
 
 pub(crate) async fn run_iteration(
@@ -122,14 +136,17 @@ pub(crate) async fn run_iteration(
                 && error.partial.side_effects.observable()
                 && retryable_failure(&error.failure) =>
         {
-            driver
+            let continuation = driver
                 .recover_iteration(&error.partial, &error.failure)
                 .await?;
             let tool_calls = driver.take_recovered_tool_calls();
             if remaining_tools.is_some_and(|limit| tool_calls > limit) {
                 return Err(tool_limit_failure().into());
             }
-            return Ok(AgentIterationOutcome::StreamInterrupted { tool_calls });
+            return Ok(AgentIterationOutcome::StreamInterrupted {
+                tool_calls,
+                continuation,
+            });
         }
         Err(ModelAttemptError::Observer { mut error, partial }) => {
             if let Err(cleanup) = driver.abort_iteration(&partial).await {
@@ -175,20 +192,12 @@ pub(crate) async fn run_iteration(
                 .await
                 .into());
         }
-        let handoff = driver.user_turn_handoff();
-        if handoff {
-            driver.finalize(&result).await?;
-        }
         return Ok(AgentIterationOutcome::ToolBatchCompleted {
             tool_calls,
-            handoff,
+            handoff: driver.has_member_message()?,
         });
     }
-    let continuation = driver.after_assistant_persisted(&result).await?;
-    if continuation == AgentContinuation::Finalize {
-        driver.finalize(&result).await?;
-    }
-    Ok(AgentIterationOutcome::ResponseCompleted(continuation))
+    Ok(AgentIterationOutcome::ResponseCompleted(result.terminal))
 }
 
 async fn abort_iteration(

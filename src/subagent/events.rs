@@ -123,19 +123,6 @@ pub async fn run_child_prompt(
         }));
     }
 
-    let user_transcript = transcript.clone();
-    agent.set_member_message_recorder(Arc::new(move |message, start| {
-        record_transcript(&user_transcript, |recorder| {
-            persist_turn_start(
-                recorder,
-                TranscriptEvent::UserMessage {
-                    content: message.clone(),
-                },
-                start,
-            )
-            .map(|_| ())
-        })
-    }));
     let prompt = agent
         .prepare_user_content(crate::user_content::UserMessageContent::from(prompt))
         .await?;
@@ -157,9 +144,17 @@ pub async fn run_child_prompt(
     if agent.starts_from_member_message() {
         crate::session::runner::load_turn_instructions(&mut agent).await?;
     }
-    let response = agent
-        .run_prepared_stream_content_with_interactions_async(
+    let response = {
+        let mut questions = agent.question_handler_guard(|request| async move {
+            Err(anyhow!(
+                "question tool requires an interactive runtime; received {} question(s)",
+                request.questions.len()
+            ))
+        });
+        crate::session::scheduler::run_turn(
+            questions.agent(),
             prompt,
+            None,
             |_| async { Ok(()) },
             {
                 let transcript = Arc::clone(&transcript);
@@ -193,7 +188,6 @@ pub async fn run_child_prompt(
                             | AgentEvent::ToolOutputDelta { .. }
                             | AgentEvent::ToolCallBatchFinished
                             | AgentEvent::TodoSnapshotUpdated { .. }
-                            | AgentEvent::TurnContinuationBoundary
                             | AgentEvent::ValidationAdvisory(_)
                             | AgentEvent::ToolExecutionSummary(_)
                             | AgentEvent::HistoryPublished { .. }
@@ -223,15 +217,21 @@ pub async fn run_child_prompt(
                     }
                 }
             },
-            |request| async move {
-                Err(anyhow!(
-                    "question tool requires an interactive runtime; received {} question(s)",
-                    request.questions.len()
-                ))
+            |message, start| {
+                record_transcript(&transcript, |recorder| {
+                    persist_turn_start(
+                        recorder,
+                        TranscriptEvent::UserMessage {
+                            content: message.clone(),
+                        },
+                        start,
+                    )
+                    .map(|_| ())
+                })
             },
         )
-        .await;
-
+        .await
+    };
     match response {
         Ok(message) => Ok(message),
         Err(error) => {

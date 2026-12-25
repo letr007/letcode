@@ -275,7 +275,7 @@ impl HistorianRuntime {
         let recorder = self.transcript.clone();
         let output = self.output.clone();
         self.emit(true, false);
-        tokio::spawn(async move {
+        self.pool.spawn_background(async move {
             let produced = Arc::new(Mutex::new(None));
             let produced_child = produced.clone();
             let source_ids = work.source_ids.clone();

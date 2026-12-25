@@ -98,6 +98,11 @@ enabled = false
 [permissions]
 mode = "yolo"
 
+[mcp.docs]
+enabled = false
+[mcp.docs.local]
+command = [{missing_server}]
+
 [providers.local]
 protocol = "responses"
 model = "fixture-model"
@@ -129,6 +134,7 @@ reasoning_efforts = ["low", "deep"]
             sessions = json!(self.sessions.to_str().unwrap()),
             log = json!(self.home.join("letcode.log").to_str().unwrap()),
             credential = json!(PROVIDER_CREDENTIAL),
+            missing_server = json!(self.home.join("missing-mcp")),
         );
         std::fs::write(&self.config, config).unwrap();
     }
@@ -948,7 +954,7 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         supervisor.address,
         "PATCH",
         &format!("/w/{alpha}/v1/settings?session_id={alpha_session}&instance_id={alpha_instance}"),
-        Some(&json!({"permission_mode": "yolo"})),
+        Some(&json!({"permission_mode": "yolo", "toggle_mcp_server": "docs"})),
     )
     .await;
     expect_status(status, 202, "scoped session settings", &body);
@@ -973,6 +979,16 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     .await;
     wait_for_message(&supervisor, &alpha, &alpha_session, ALPHA_CONTENT).await;
     wait_for_message(&supervisor, &beta, &beta_session, BETA_CONTENT).await;
+    let alpha_settings = workspace_state(&supervisor, &alpha).await;
+    let beta_settings = workspace_state(&supervisor, &beta).await;
+    assert_eq!(
+        alpha_settings["settings"]["mcp_servers"][0]["enabled"],
+        true
+    );
+    assert_eq!(
+        beta_settings["settings"]["mcp_servers"][0]["enabled"],
+        false
+    );
 
     let requests = server.requests();
     assert!(

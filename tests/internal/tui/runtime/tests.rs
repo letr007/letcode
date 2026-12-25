@@ -1391,7 +1391,12 @@ fn mcp_toggle_is_rejected_while_the_server_is_updating() {
 
     let first_command = runtime
         .handle_input_action(InputAction::DialogToggle)
-        .expect("toggle starts");
+        .expect("toggle submitted");
+    assert!(!runtime.state().mcp_updating.contains("docs"));
+    runtime.apply_session_transport_event(SessionTransportEvent::McpServerUpdating {
+        name: "docs".into(),
+        updating: true,
+    });
     let second_command = runtime
         .handle_input_action(InputAction::DialogToggle)
         .expect("duplicate toggle is rejected");

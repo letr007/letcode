@@ -2,12 +2,11 @@ use super::iteration::{AgentContinuation, AgentIterationDriver, failure_with_cle
 use super::model_request::{model_request_from_prompt_plan, observe_prepared_model_request};
 use super::*;
 use crate::model::runtime::{
-    AttemptOutcome, ModelAttemptObserver, ModelAttemptResult, ModelAttemptSnapshot,
-    ModelPreparedRequest, ModelPromptSource, ModelPromptSourceKind, ModelRuntime,
-    ModelToolArguments, ModelToolCall, ModelTurnContext,
+    AttemptOutcome, ModelAttemptObserver, ModelAttemptSnapshot, ModelPreparedRequest,
+    ModelPromptSource, ModelPromptSourceKind, ModelRuntime, ModelToolArguments, ModelToolCall,
+    ModelTurnContext,
 };
 use crate::model::{ModelEvent, ModelFailure, ModelMessage, TerminalStatus};
-use crate::session::scheduler::Scheduler;
 use crate::user_content::UserMessageContent;
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::time::Instant;
@@ -168,113 +167,6 @@ fn failure_error_class(failure: &ModelFailure) -> LlmRequestErrorClass {
     }
 }
 
-/// Executes a normal Agent turn through the installed provider-neutral route.
-pub(super) async fn run_resolved_turn_async<F, E, A, Dfut, Efut, Afut>(
-    agent: &mut Agent,
-    user_content: UserMessageContent,
-    mut on_delta: F,
-    mut on_event: E,
-    mut approve: A,
-) -> Result<String>
-where
-    F: FnMut(&str) -> Dfut + Send,
-    E: FnMut(AgentEvent) -> Efut + Send,
-    A: FnMut(PermissionRequest) -> Afut + Send,
-    Dfut: Future<Output = Result<()>> + Send,
-    Efut: Future<Output = Result<()>> + Send,
-    Afut: Future<Output = Result<PermissionApproval>> + Send,
-{
-    let mut user_content = user_content;
-    loop {
-        let result = run_resolved_user_turn_async(
-            agent,
-            user_content,
-            &mut on_delta,
-            &mut on_event,
-            &mut approve,
-        )
-        .await?;
-        let Some(message) = agent.take_member_message()? else {
-            return Ok(result);
-        };
-        agent.reload_runtime_snapshot_from_provider()?;
-        user_content = agent
-            .prepare_user_content(UserMessageContent::from(message))
-            .await?;
-        let record = agent.member_message_recorder.clone().ok_or_else(|| {
-            anyhow!("member user recording is unavailable in this execution entry")
-        })?;
-        agent.begin_turn(|start| record(&user_content, start))?;
-    }
-}
-
-async fn run_resolved_user_turn_async<F, E, A, Dfut, Efut, Afut>(
-    agent: &mut Agent,
-    user_content: UserMessageContent,
-    mut on_delta: F,
-    mut on_event: E,
-    mut approve: A,
-) -> Result<String>
-where
-    F: FnMut(&str) -> Dfut + Send,
-    E: FnMut(AgentEvent) -> Efut + Send,
-    A: FnMut(PermissionRequest) -> Afut + Send,
-    Dfut: Future<Output = Result<()>> + Send,
-    Efut: Future<Output = Result<()>> + Send,
-    Afut: Future<Output = Result<PermissionApproval>> + Send,
-{
-    let route = agent
-        .resolved_model_route()
-        .cloned()
-        .ok_or_else(|| anyhow!("normal Agent turn requires an installed resolved model route"))?;
-    let protocol = resolved_protocol(&route)?;
-    let turn = AgentTurnContext::begin(agent, user_content)?;
-    let scheduler = Scheduler::new(
-        &route,
-        agent.max_iterations.unwrap_or(usize::MAX),
-        agent.max_tool_calls,
-    );
-    let context = ModelTurnContext::new(&route, agent.fake_context_for(&route.protocol_id));
-    let mut driver = ResolvedTurnDriver {
-        agent,
-        route: route.clone(),
-        protocol,
-        on_delta: &mut on_delta,
-        on_event: &mut on_event,
-        approve: &mut approve,
-        tool_call_count: 0,
-        final_text: String::new(),
-        prepared: None,
-        usage: None,
-        attempt_started_at: None,
-        response_finished_at: None,
-        response_id: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-        cache_details_present: false,
-        current_attempt: 1,
-        scheduled_retry: None,
-        reasoning_summary_items: BTreeSet::new(),
-        reasoning_text: BTreeMap::new(),
-        pending_async_tools: Vec::new(),
-        async_tool_gate_open: true,
-        model_tool_order: Vec::new(),
-        pending_tool_done: BTreeMap::new(),
-        attempt_tool_ids: BTreeSet::new(),
-        recovered_tool_calls: 0,
-        count_recovered_tool_calls: false,
-        reconciled_async_tool_ids: BTreeSet::new(),
-        attempt_assistant_persisted: false,
-        user_handoff: false,
-    };
-    scheduler.run(context, turn, &mut driver).await?;
-    Ok(if driver.final_text.is_empty() {
-        "No response content".to_string()
-    } else {
-        driver.final_text
-    })
-}
-
 struct PreparedResolvedIteration {
     build: crate::request_builder::BuildResult,
     epoch_preview: crate::agent::ActiveEpochPreview,
@@ -282,7 +174,7 @@ struct PreparedResolvedIteration {
     observation: crate::request_builder::LogicalRequestObservation,
 }
 
-struct ResolvedTurnDriver<'a, F, E, A> {
+pub(crate) struct ResolvedTurnDriver<'a, F, E, A> {
     agent: &'a mut Agent,
     route: std::sync::Arc<crate::model::ResolvedModelRoute>,
     protocol: ApiProtocol,
@@ -290,7 +182,6 @@ struct ResolvedTurnDriver<'a, F, E, A> {
     on_event: &'a mut E,
     approve: &'a mut A,
     tool_call_count: usize,
-    user_handoff: bool,
     final_text: String,
     prepared: Option<PreparedResolvedIteration>,
     usage: Option<TokenUsageEstimate>,
@@ -313,6 +204,57 @@ struct ResolvedTurnDriver<'a, F, E, A> {
     count_recovered_tool_calls: bool,
     reconciled_async_tool_ids: BTreeSet<String>,
     attempt_assistant_persisted: bool,
+}
+
+impl<'a, F, E, A> ResolvedTurnDriver<'a, F, E, A> {
+    pub(crate) fn new(
+        agent: &'a mut Agent,
+        route: Arc<ResolvedModelRoute>,
+        on_delta: &'a mut F,
+        on_event: &'a mut E,
+        approve: &'a mut A,
+    ) -> Result<Self> {
+        let protocol = resolved_protocol(&route)?;
+        Ok(Self {
+            agent,
+            route,
+            protocol,
+            on_delta,
+            on_event,
+            approve,
+            tool_call_count: 0,
+            final_text: String::new(),
+            prepared: None,
+            usage: None,
+            attempt_started_at: None,
+            response_finished_at: None,
+            response_id: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
+            cache_details_present: false,
+            current_attempt: 1,
+            scheduled_retry: None,
+            reasoning_summary_items: BTreeSet::new(),
+            reasoning_text: BTreeMap::new(),
+            pending_async_tools: Vec::new(),
+            async_tool_gate_open: true,
+            model_tool_order: Vec::new(),
+            pending_tool_done: BTreeMap::new(),
+            attempt_tool_ids: BTreeSet::new(),
+            recovered_tool_calls: 0,
+            count_recovered_tool_calls: false,
+            reconciled_async_tool_ids: BTreeSet::new(),
+            attempt_assistant_persisted: false,
+        })
+    }
+
+    pub(crate) fn into_reply(self) -> String {
+        if self.final_text.is_empty() {
+            "No response content".to_string()
+        } else {
+            self.final_text
+        }
+    }
 }
 
 impl<'a, F, E, A, Dfut, Efut, Afut> ResolvedTurnDriver<'a, F, E, A>
@@ -935,6 +877,7 @@ where
         turn: &mut AgentTurnContext,
         iteration: usize,
     ) -> std::result::Result<ModelPreparedRequest<'route>, ModelFailure> {
+        self.reconciled_async_tool_ids.clear();
         let route = &self.route;
         let tools = self.agent.tool_definitions();
         let prepared =
@@ -1195,23 +1138,18 @@ where
         (self.on_event)(AgentEvent::ToolCallBatchFinished)
             .await
             .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
-        (self.on_event)(AgentEvent::TurnContinuationBoundary)
+        Ok(())
+    }
+
+    async fn finish_handoff(&mut self) -> std::result::Result<(), ModelFailure> {
+        self.agent
+            .finish_member_turn(self.on_event, self.tool_call_count)
             .await
-            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
-        if self
-            .agent
-            .has_member_message()
-            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
-        {
-            self.user_handoff = true;
-            self.agent
-                .finish_member_turn(self.on_event, self.tool_call_count)
-                .await
-                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
-            return Ok(());
-        }
-        let _ = self
-            .agent
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))
+    }
+
+    async fn refresh_continuations(&mut self) -> std::result::Result<(), ModelFailure> {
+        self.agent
             .drain_turn_continuations(self.on_event)
             .await
             .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
@@ -1222,7 +1160,7 @@ where
         &mut self,
         partial: &ModelAttemptSnapshot,
         failure: &ModelFailure,
-    ) -> std::result::Result<(), ModelFailure> {
+    ) -> std::result::Result<String, ModelFailure> {
         let allowed_async = self.async_call_ids();
         let persist_result = self
             .persist_partial_assistant_filtered(&partial.assistant, Some(&allowed_async))
@@ -1257,7 +1195,13 @@ where
         ))
         .unwrap_or_default();
         let pending = pending_ordered.iter().cloned().collect::<BTreeMap<_, _>>();
-        let continuation = build_stream_interrupt_continuation(&text, &pending);
+        Ok(build_stream_interrupt_continuation(&text, &pending))
+    }
+
+    async fn commit_recovery(
+        &mut self,
+        continuation: String,
+    ) -> std::result::Result<(), ModelFailure> {
         let continuation = self
             .agent
             .append_internal_continuation(continuation)
@@ -1279,15 +1223,18 @@ where
         Ok(())
     }
 
-    fn user_turn_handoff(&self) -> bool {
-        self.user_handoff
+    fn has_member_message(&self) -> std::result::Result<bool, ModelFailure> {
+        self.agent
+            .has_member_message()
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))
     }
 
     async fn after_assistant_persisted(
         &mut self,
-        result: &ModelAttemptResult,
+        terminal: TerminalStatus,
+        allow_background: bool,
     ) -> std::result::Result<AgentContinuation, ModelFailure> {
-        if result.terminal == TerminalStatus::Length {
+        if terminal == TerminalStatus::Length {
             (self.on_event)(AgentEvent::ModelStreamIssue {
                 kind: ModelStreamIssueKind::LengthLimit,
                 message: "Model output reached the length limit".into(),
@@ -1297,41 +1244,26 @@ where
             .await
             .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         }
-        (self.on_event)(AgentEvent::TurnContinuationBoundary)
-            .await
-            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
-        if self
-            .agent
-            .has_member_message()
-            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
-        {
-            self.user_handoff = true;
-            self.agent
-                .finish_member_turn(self.on_event, self.tool_call_count)
-                .await
-                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
-            return Ok(AgentContinuation::Finalize);
+        if self.has_member_message()? {
+            return Ok(AgentContinuation::Handoff);
         }
-        if self
-            .agent
-            .drain_turn_continuations(self.on_event)
-            .await
-            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
+        if allow_background
+            && self
+                .agent
+                .drain_turn_continuations(self.on_event)
+                .await
+                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?
         {
             return Ok(AgentContinuation::Continue);
         }
-        self.agent
-            .finish_reply_turn(self.on_event, self.tool_call_count)
-            .await
-            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         Ok(AgentContinuation::Finalize)
     }
 
-    async fn finalize(
-        &mut self,
-        _result: &ModelAttemptResult,
-    ) -> std::result::Result<(), ModelFailure> {
-        Ok(())
+    async fn finalize(&mut self) -> std::result::Result<(), ModelFailure> {
+        self.agent
+            .finish_reply_turn(self.on_event, self.tool_call_count)
+            .await
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))
     }
 }
 

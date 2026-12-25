@@ -196,7 +196,7 @@ async fn swarm_cancellation_during_execution_agrees_with_the_persisted_result() 
 }
 
 #[tokio::test]
-async fn interrupt_stops_active_swarm_branches_and_preserves_idle_siblings() {
+async fn cancelling_a_swarm_branch_stops_descendants_and_preserves_idle_siblings() {
     let (dir, runtime, parent, recorder) = fixture(crate::configuration::SubagentsConfig {
         mode: crate::configuration::SubagentMode::Swarm,
         max_depth: 2,
@@ -226,18 +226,25 @@ async fn interrupt_stops_active_swarm_branches_and_preserves_idle_siblings() {
     ))
     .await
     .unwrap();
-    let cancelled = runtime.cancel_active_forced();
-    assert_eq!(cancelled.len(), 1);
-    assert_eq!(cancelled[0].run_id, branch.run_id());
-    assert_eq!(cancelled[0].status, SubagentStatus::Cancelled);
+    let run_id = branch.run_id().to_owned();
+    assert_eq!(
+        runtime.cancel_run_outcome(&run_id),
+        SubagentCancelOutcome::Requested
+    );
+    let cancelled = finish(branch).await.unwrap();
+    assert_eq!(cancelled.run_id, run_id);
+    assert_eq!(cancelled.status, SubagentStatus::Cancelled);
     assert!(runtime.member_scope_stopped(&child.child_session_id));
     assert!(!runtime.member_scope_stopped(&idle.child_session_id));
-    assert!(runtime.cancel_active_forced().is_empty());
+    assert_eq!(
+        runtime.cancel_run_outcome(&run_id),
+        SubagentCancelOutcome::Finished
+    );
     let records = read_records_allow_partial_tail(recorder.lock().unwrap().path()).unwrap();
     runtime
         .enqueue_member_message(dir.path(), &records, &idle.child_session_id, "follow up")
         .unwrap();
-    runtime.cancel_active_forced();
+    runtime.close_swarm_sessions();
     assert!(runtime.wait_until_idle().await);
     assert!(runtime.member_scope_stopped(&idle.child_session_id));
 }

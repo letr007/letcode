@@ -133,7 +133,6 @@ pub fn persist_agent_event(
             recorder.record_todo_snapshot(items.clone())?;
             JournalEffect::persisted(ContextProjection::None)
         }
-        AgentEvent::TurnContinuationBoundary => JournalEffect::IGNORED,
         AgentEvent::ValidationAdvisory(advisory) => {
             recorder.record_validation_advisory(advisory.clone())?;
             JournalEffect::persisted(ContextProjection::None)

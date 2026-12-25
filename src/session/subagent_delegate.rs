@@ -537,7 +537,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                 let child_completions = self.child_completions.clone();
                 return Ok(Box::pin(async move {
                     let abort_runtime = runtime.clone();
-                    let task = tokio::spawn(async move {
+                    let abort = abort_runtime.spawn_background(async move {
                         let result = runtime
                             .complete_started_run(started)
                             .await
@@ -556,7 +556,7 @@ impl SubagentDelegate for RunnerSubagentDelegate {
                             ));
                         }
                     });
-                    abort_runtime.attach_abort_handle(&run_id, task.abort_handle());
+                    abort_runtime.attach_abort_handle(&run_id, abort);
                     Ok(ToolResult::ok(
                         tool_name,
                         json!({

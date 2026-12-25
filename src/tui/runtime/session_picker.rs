@@ -377,11 +377,6 @@ impl TuiRuntime {
             );
             return Ok(None);
         }
-        if !self.engine_turn_is_active() {
-            self.state
-                .set_mcp_server_updating(server_name.clone(), true);
-            self.refresh_open_mcp_dialog();
-        }
         Ok(Some(RuntimeCommand::ToggleMcpServer(server_name)))
     }
 }

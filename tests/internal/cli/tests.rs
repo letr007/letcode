@@ -103,12 +103,16 @@ async fn prompt_wait_collects_only_the_accepted_submission() {
             "peer output",
         )),
         SessionTransportEvent::Error(crate::session::ErrorEvent::new("peer error")),
-        SessionTransportEvent::Done,
+        SessionTransportEvent::TurnFinished {
+            outcome: crate::session::TurnOutcome::Failed,
+        },
         SessionTransportEvent::QueuedPromptAccepted { prompt: user },
         SessionTransportEvent::AssistantDelta(crate::session::AssistantDeltaEvent::new(
             "user output",
         )),
-        SessionTransportEvent::Done,
+        SessionTransportEvent::TurnFinished {
+            outcome: crate::session::TurnOutcome::Completed,
+        },
     ] {
         sender.send(event).expect("event receiver");
     }

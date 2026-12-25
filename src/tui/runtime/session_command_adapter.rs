@@ -36,10 +36,6 @@ impl<'a> TuiSessionCommandAdapter<'a> {
 
     fn submit(&mut self, command: SessionCommand) -> Result<()> {
         let active_turn = self.runtime.engine_turn_is_active();
-        let pending_mcp_server = match &command {
-            SessionCommand::ToggleMcpServer(server_name) => Some(server_name.clone()),
-            _ => None,
-        };
         let rejected = self.runtime.history_command_is_unavailable(&command)
             || active_turn
                 && matches!(
@@ -65,9 +61,6 @@ impl<'a> TuiSessionCommandAdapter<'a> {
         }
         let compact = command == SessionCommand::Compact;
         if self.ingress.submit(command).is_err() {
-            if let Some(server_name) = pending_mcp_server {
-                self.runtime.clear_mcp_server_updating(&server_name);
-            }
             bail!(SESSION_ENGINE_UNAVAILABLE_MESSAGE);
         }
         if compact {

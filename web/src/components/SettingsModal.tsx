@@ -645,7 +645,6 @@ export function SettingsModal(props: SettingsModalProps) {
   });
 
   const mcpServers = () => settings()?.mcp_servers ?? [];
-  const mcpSwitchesLocked = () => store.snapshot?.session.status !== "idle";
   const onlineMcpCount = () =>
     mcpServers().filter((srv) => srv.status === "online").length;
 
@@ -1420,12 +1419,12 @@ export function SettingsModal(props: SettingsModalProps) {
                       }
                     >
                       <p class="text-[11.5px] text-[var(--text-muted)]">
-                        {t(mcpSwitchesLocked() ? "settings.mcpBusyHint" : "settings.mcpRestartHint")}
+                        {t("settings.mcpQueueHint")}
                       </p>
                       <For each={mcpServers()}>
                         {(srv) => {
                           const statusText = () => {
-                            if (srv.updating || settingPending(`mcp:${srv.name}`)) {
+                            if (srv.updating) {
                               return t("settings.mcpUpdating");
                             }
                             if (srv.status === "online") {
@@ -1435,7 +1434,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             return t("settings.mcpDisabled");
                           };
                           const statusColor = () => {
-                            if (srv.updating || settingPending(`mcp:${srv.name}`)) return "text-[var(--warn)]";
+                            if (srv.updating) return "text-[var(--warn)]";
                             if (srv.status === "online") return "text-[var(--text-secondary)]";
                             if (srv.status === "offline") return "text-[var(--danger)]";
                             return "text-[var(--text-muted)]";
@@ -1487,9 +1486,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                 </button>
                                 <ToggleSwitch
                                   checked={srv.enabled}
-                                  disabled={
-                                    mcpSwitchesLocked() || srv.updating || settingPending(`mcp:${srv.name}`)
-                                  }
+                                  disabled={srv.updating || settingPending(`mcp:${srv.name}`)}
                                   onChange={() => void toggleMcpServer(srv.name)}
                                   ariaLabel={srv.name}
                                 />

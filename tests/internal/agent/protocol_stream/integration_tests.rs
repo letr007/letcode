@@ -53,38 +53,7 @@ where
     Efut: Future<Output = Result<()>>,
     Afut: Future<Output = Result<PermissionApproval>>,
 {
-    ResolvedTurnDriver {
-        agent,
-        route,
-        protocol: ApiProtocol::Responses,
-        on_delta,
-        on_event,
-        approve,
-        tool_call_count: 0,
-        user_handoff: false,
-        final_text: String::new(),
-        prepared: None,
-        usage: None,
-        attempt_started_at: None,
-        response_finished_at: None,
-        response_id: None,
-        cache_read_tokens: None,
-        cache_write_tokens: None,
-        cache_details_present: false,
-        current_attempt: 1,
-        scheduled_retry: None,
-        reasoning_summary_items: BTreeSet::new(),
-        reasoning_text: BTreeMap::new(),
-        pending_async_tools: Vec::new(),
-        async_tool_gate_open: true,
-        model_tool_order: Vec::new(),
-        pending_tool_done: BTreeMap::new(),
-        attempt_tool_ids: BTreeSet::new(),
-        recovered_tool_calls: 0,
-        count_recovered_tool_calls: false,
-        reconciled_async_tool_ids: BTreeSet::new(),
-        attempt_assistant_persisted: false,
-    }
+    ResolvedTurnDriver::new(agent, route, on_delta, on_event, approve).unwrap()
 }
 
 #[tokio::test(start_paused = true)]
@@ -390,7 +359,6 @@ anthropic_thinking = {{ mode = "adaptive" }}
             &mut on_event,
             &mut approve,
         );
-        driver.protocol = ApiProtocol::Anthropic;
         driver
             .record_assistant_turn(&attempt.snapshot.assistant, None)
             .await
@@ -474,6 +442,91 @@ async fn early_tool_start_propagates_the_journal_error() {
 }
 
 #[tokio::test]
+async fn each_iteration_records_its_early_read_once_when_the_call_id_is_reused() {
+    use serde_json::json;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut route = (*recovery_route()).clone();
+    route.endpoint = format!("http://{}/v1/responses", listener.local_addr().unwrap());
+    route.async_tools.insert("fs__read".into());
+    route.retry = Some(crate::model::RuntimeRetryConfig {
+        max_attempts: 1,
+        max_recovery_attempts: 1,
+        ..Default::default()
+    });
+    route.binding = ProtocolRegistry::builtins()
+        .lookup_str("responses")
+        .unwrap()
+        .bind(route.bind_input().unwrap())
+        .unwrap();
+
+    let read = |offset| {
+        let item = format!("item-{offset}");
+        let args = json!({"path": "Cargo.toml", "offset": offset, "limit": 1}).to_string();
+        [
+            json!({"type":"response.output_item.added","item":{"type":"function_call","id":item,"call_id":"read","name":"fs__read"}}),
+            json!({"type":"response.function_call_arguments.done","item_id":item,"arguments":args}),
+            json!({"type":"response.output_item.done","item":{"type":"function_call","id":item,"call_id":"read","name":"fs__read","arguments":args}}),
+        ].iter().map(|event| format!("data: {event}\n\n")).collect::<String>()
+    };
+    let completed =
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+    let responses = Arc::new(Mutex::new(VecDeque::from([
+        read(1) + completed,
+        read(2),
+        format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"done\"}}\n\n{completed}"
+        ),
+    ])));
+    let app = axum::Router::new().route(
+        "/v1/responses",
+        axum::routing::post(move || {
+            let body = responses.lock().unwrap().pop_front().unwrap();
+            async move {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    body,
+                )
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let mut agent = Agent::new("model", 3, 2);
+    agent.set_model_route_authority(ModelRoute::new("test", "model"), Arc::new(route));
+    agent.begin_turn(|_| Ok(())).unwrap();
+    let mut offsets = Vec::new();
+    let reply = crate::session::scheduler::run_turn(
+        &mut agent,
+        "read two lines".into(),
+        None,
+        |_| std::future::ready(Ok(())),
+        |event| {
+            if let AgentEvent::ToolCallStarted { args, .. } = event {
+                offsets.push(args["offset"].as_u64().unwrap());
+            }
+            std::future::ready(Ok(()))
+        },
+        |_| std::future::ready(Ok(PermissionApproval::AllowOnce)),
+        |_, _| Ok(()),
+    )
+    .await;
+    server.abort();
+
+    assert_eq!(reply.unwrap(), "done");
+    assert_eq!(offsets, [1, 2]);
+    assert!(matches!(agent.history_for_test().as_slice(), [
+        HistoryItem::UserMessage { .. },
+        HistoryItem::AssistantTurn { .. },
+        HistoryItem::ToolOutput { call_id: first, .. },
+        HistoryItem::AssistantTurn { .. },
+        HistoryItem::ToolOutput { call_id: second, .. },
+        HistoryItem::InternalContinuation { .. },
+        HistoryItem::AssistantTurn { .. },
+    ] if first == "read" && second == "read"));
+}
+
+#[tokio::test]
 async fn ordinary_recovery_completed_call_is_cancelled_before_continuation() {
     let mut agent = Agent::new("model", 4, 4);
     agent.runtime_snapshot.current_turn_id = Some(1);
@@ -521,9 +574,14 @@ async fn ordinary_recovery_completed_call_is_cancelled_before_continuation() {
         crate::model::FailurePhase::Transport,
         crate::model::FailureKind::Http,
     );
-    AgentIterationDriver::recover_iteration(&mut driver, &partial, &failure)
+    let continuation = AgentIterationDriver::recover_iteration(&mut driver, &partial, &failure)
         .await
         .unwrap();
+    assert!(matches!(
+        driver.agent.history_for_test().last(),
+        Some(HistoryItem::AssistantTurn { .. })
+    ));
+    driver.commit_recovery(continuation).await.unwrap();
     let history = driver.agent.history_for_test();
     assert!(matches!(
         history.as_slice(),

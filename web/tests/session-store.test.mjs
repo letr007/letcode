@@ -785,7 +785,8 @@ test("session queue keeps repeated settings in order across prompts and reconnec
   const first = { kind: "setting", setting: { permission_mode: "safe" } };
   const second = { kind: "setting", setting: { permission_mode: "auto" } };
   const prompt = { submission_id: "p", text: "next turn", attachment_count: 0 };
-  const queue = [first, { kind: "prompt", submission_id: "p" }, second];
+  const mcp = { kind: "setting", setting: { toggle_mcp_server: "docs" } };
+  const queue = [first, { kind: "prompt", submission_id: "p" }, mcp, second];
   const rows = () => queueRows(app.store.snapshot.pending_queue, app.store.snapshot.queued_prompts);
 
   const saving = app.patchSettings(first.setting);
@@ -799,8 +800,9 @@ test("session queue keeps repeated settings in order across prompts and reconnec
   assert.deepEqual(app.store.settingsPending, []);
   assert.deepEqual(rows(), [first]);
   emit(103, "queued_prompt_accepted", prompt);
+  assert.equal(await app.toggleMcpServer("docs"), true);
   emit(104, "queue_changed", { pending_queue: queue });
-  assert.deepEqual(rows(), [first, prompt, second]);
+  assert.deepEqual(rows(), [first, prompt, mcp, second]);
 
   const restored = makeSnapshot("A", 110, { permission_mode: "safe" });
   restored.queued_prompts = [prompt];
@@ -809,7 +811,7 @@ test("session queue keeps repeated settings in order across prompts and reconnec
   source.emit("resync_required", { reason: "stream_lagged" });
   await until(() => latestSource() !== source);
   assert.equal(app.store.snapshot.settings.permission_mode, "safe");
-  assert.deepEqual(rows(), [prompt, second]);
+  assert.deepEqual(rows(), [prompt, mcp, second]);
   latestSource().emit("prompt_cancelled", {
     seq: 111, session_id: "A", type: "prompt_cancelled", payload: { submission_id: "p" },
   });

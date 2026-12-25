@@ -177,7 +177,7 @@ test("runtime commands bind the captured instance without changing the session a
       .map((path) => [`/v1/${path}`, "run+1", "session", undefined]),
     ...["", "/messages/seq-1/retry", "/history/select", "/navigate", "/undo", "/redo", "/compact"]
       .map((path) => [`/v1/sessions/session${path}`, "run+1", null, undefined]),
-    ["/v1/settings", null, "session", undefined],
+    ["/v1/settings", "run+1", "session", undefined],
     ["/v1/permissions/request", null, null, undefined],
     ["/v1/questions/request", null, null, undefined],
   ]);

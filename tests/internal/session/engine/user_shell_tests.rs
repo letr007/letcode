@@ -31,7 +31,8 @@ struct StubHarness {
 enum FirstResponse {
     Text,
     ToolCall,
-    HeldClientError {
+    Held {
+        body: Option<String>,
         arrived: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
     },
@@ -79,10 +80,14 @@ async fn serve_recorded_responses(
             match &first_response {
                 FirstResponse::Text => Some(stub_text_sse()),
                 FirstResponse::ToolCall => Some(stub_tool_call_sse()),
-                FirstResponse::HeldClientError { arrived, release } => {
+                FirstResponse::Held {
+                    body,
+                    arrived,
+                    release,
+                } => {
                     arrived.notify_one();
                     release.notified().await;
-                    None
+                    body.clone()
                 }
             }
         } else {
@@ -369,11 +374,120 @@ async fn instruction_errors_preserve_input_and_each_turn_uses_one_snapshot() {
     .expect("instruction reload timed out");
 }
 
+#[tokio::test]
+async fn closing_an_idle_session_cancels_background_experts_and_releases_the_transcript() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let harness = harness(FirstResponse::Text, None).await;
+        let pool = harness.ingress.handle().0.subagents.clone();
+        let sessions = harness._directory.path().join("sessions");
+        let id = harness.transcript.lock().unwrap().session_id().to_owned();
+        let mut parent = Agent::for_workspace(
+            "model",
+            2,
+            4,
+            Arc::new(crate::workspace::Workspace::open(&harness.workspace).unwrap()),
+        );
+        parent.set_primary_route(ModelRoute::new("test", "model"));
+        let input = crate::tool::normalize_subagent_input(
+            "agent__explore",
+            &serde_json::json!({"task": "inspect", "background": true}),
+        )
+        .unwrap();
+        let started = pool
+            .start_named_governed(
+                &parent,
+                "explorer",
+                crate::agent::SubagentInvocation {
+                    prompt: input.objective.clone(),
+                    input,
+                    model: None,
+                    parent_tool_call_id: None,
+                },
+                &sessions,
+                id.clone(),
+                "turn-1".into(),
+                Some(harness.transcript.clone()),
+                None,
+            )
+            .unwrap();
+        let run_id = started.run_id().to_owned();
+        let (entered_tx, entered) = tokio::sync::oneshot::channel();
+        let (terminal_tx, terminal) = tokio::sync::oneshot::channel();
+        let (release, cleanup) = tokio::sync::oneshot::channel();
+        let recorder = harness.transcript;
+        let runtime = pool.clone();
+        pool.spawn_background(async move {
+            let result = runtime
+                .complete_started_run_with_executor(started, move |_, _, _, _, _, _| {
+                    Box::pin(async move {
+                        entered_tx.send(()).unwrap();
+                        std::future::pending().await
+                    })
+                })
+                .await
+                .unwrap();
+            terminal_tx.send(result.status).unwrap();
+            cleanup.await.unwrap();
+            drop(recorder);
+        });
+        entered.await.unwrap();
+        harness.ingress.request_interrupt().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        harness
+            .ingress
+            .submit_transitional(SessionEngineCommand::InspectHistory(tx))
+            .unwrap();
+        rx.await.unwrap();
+        assert!(pool.is_running());
+
+        harness.ingress.shutdown().unwrap();
+        assert_eq!(terminal.await.unwrap(), SubagentStatus::Cancelled);
+        let joined = harness.engine.join();
+        tokio::pin!(joined);
+        assert!(futures_util::poll!(joined.as_mut()).is_pending());
+        release.send(()).unwrap();
+        joined.await.unwrap();
+        let reopened = TranscriptRecorder::open_existing(&sessions, &id).unwrap();
+        assert!(reopened.records().iter().any(|record| matches!(
+            &record.event, TranscriptEvent::SubagentResult { run_id: run, status, .. }
+                if run == &run_id && status == "cancelled"
+        )));
+        harness.stub.abort();
+    })
+    .await
+    .expect("background expert shutdown did not finish");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn undo_and_redo_keep_earlier_background_results_available_without_waking_the_model() {
+    check_earlier_background_results(false).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn interrupt_keeps_earlier_background_results_available_without_waking_the_model() {
+    check_earlier_background_results(true).await;
+}
+
+#[cfg(unix)]
+async fn check_earlier_background_results(interrupt: bool) {
     tokio::time::timeout(Duration::from_secs(15), async {
-        let mut harness = harness(FirstResponse::Text, None).await;
+        let mut harness = if interrupt {
+            let mut harness = harness(FirstResponse::ToolCall, Some(Arc::new(tokio::sync::Notify::new()))).await;
+            harness.ingress.submit(SessionCommand::SubmitPrompt(UserMessageSubmission::from("wait"))).unwrap();
+            loop {
+                match harness.events.recv().await.unwrap() {
+                    SessionTransportEvent::ToolStarted(_) => break,
+                    SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                    _ => {}
+                }
+            }
+            harness
+        } else {
+            harness(FirstResponse::Text, None).await
+        };
+        let initial_requests = harness.requests.lock().unwrap().len();
         let (session_id, before) = {
             let recorder = harness.transcript.lock().unwrap();
             (recorder.session_id().to_owned(), recorder.sequence())
@@ -410,16 +524,22 @@ async fn undo_and_redo_keep_earlier_background_results_available_without_waking_
                 )),
             };
 
-        harness.ingress.submit(SessionCommand::Undo).unwrap();
-        harness.ingress.submit(SessionCommand::Redo).unwrap();
+        if interrupt {
+            harness.ingress.request_interrupt().unwrap();
+        } else {
+            harness.ingress.submit(SessionCommand::Undo).unwrap();
+            harness.ingress.submit(SessionCommand::Redo).unwrap();
+        }
         harness
             .ingress
             .submit_transitional(completion("earlier", before))
             .unwrap();
         let mut resumed = 0;
+        let mut interrupted = false;
         loop {
             match harness.events.recv().await.unwrap() {
                 SessionTransportEvent::SessionResumed { .. } => resumed += 1,
+                SessionTransportEvent::TurnFinished { outcome: TurnOutcome::Interrupted } => interrupted = true,
                 SessionTransportEvent::BackgroundSubagentCompleted { result, .. }
                     if result.run_id == "earlier" =>
                 {
@@ -429,7 +549,8 @@ async fn undo_and_redo_keep_earlier_background_results_available_without_waking_
                 _ => {}
             }
         }
-        assert_eq!(resumed, 2);
+        assert_eq!(interrupted, interrupt);
+        assert_eq!(resumed, if interrupt { 0 } else { 2 });
         fs::write(gate, "").unwrap();
         loop {
             match harness.events.recv().await.unwrap() {
@@ -449,7 +570,7 @@ async fn undo_and_redo_keep_earlier_background_results_available_without_waking_
             .submit_transitional(SessionEngineCommand::InspectHistory(tx))
             .unwrap();
         rx.await.unwrap();
-        assert!(harness.requests.lock().unwrap().is_empty());
+        assert_eq!(harness.requests.lock().unwrap().len(), initial_requests);
         let output = tools
             .call_with_context(
                 "shell__output",
@@ -465,6 +586,7 @@ async fn undo_and_redo_keep_earlier_background_results_available_without_waking_
         );
 
         let after = harness.transcript.lock().unwrap().sequence();
+        harness.ingress.request_interrupt().unwrap();
         harness
             .ingress
             .submit_transitional(completion("later", after))
@@ -479,7 +601,7 @@ async fn undo_and_redo_keep_earlier_background_results_available_without_waking_
                 _ => {}
             }
         }
-        assert_eq!(harness.requests.lock().unwrap().len(), 1);
+        assert_eq!(harness.requests.lock().unwrap().len(), initial_requests + 1);
         harness.ingress.shutdown().unwrap();
         harness.engine.join().await.unwrap();
         harness.stub.abort();
@@ -887,11 +1009,25 @@ async fn new_session_cancels_a_running_shell_and_records_it_in_the_old_session()
 #[cfg(unix)]
 #[tokio::test]
 async fn failed_turn_keeps_user_shell_output_for_the_next_prompt() {
+    check_user_shell_after_failure(None).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stream_recovery_reads_shell_output_committed_during_the_request() {
+    let partial = json!({"type":"response.output_text.delta","delta":"partial reply"});
+    check_user_shell_after_failure(Some(format!("data: {partial}\n\n"))).await;
+}
+
+#[cfg(unix)]
+async fn check_user_shell_after_failure(body: Option<String>) {
     tokio::time::timeout(Duration::from_secs(30), async {
         let arrived = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
+        let recover = body.is_some();
         let mut harness = harness(
-            FirstResponse::HeldClientError {
+            FirstResponse::Held {
+                body,
                 arrived: Arc::clone(&arrived),
                 release: Arc::clone(&release),
             },
@@ -959,6 +1095,30 @@ async fn failed_turn_keeps_user_shell_output_for_the_next_prompt() {
         );
 
         release.notify_one();
+        if recover {
+            loop {
+                match harness.events.recv().await.unwrap() {
+                    SessionTransportEvent::TurnFinished { outcome } => {
+                        assert_eq!(outcome, TurnOutcome::Completed);
+                        break;
+                    }
+                    SessionTransportEvent::TurnStarted => panic!("recovery started another turn"),
+                    SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                    _ => {}
+                }
+            }
+            {
+                let requests = harness.requests.lock().unwrap();
+                assert_eq!(requests.len(), 2);
+                let recovered = requests[1]["input"].to_string();
+                assert!(recovered.contains(marker));
+                assert!(recovered.contains("partial reply"));
+            }
+            harness.ingress.shutdown().unwrap();
+            harness.engine.join().await.unwrap();
+            harness.stub.abort();
+            return;
+        }
         let mut failure_reported = false;
         loop {
             match harness.events.recv().await.expect("engine event stream") {

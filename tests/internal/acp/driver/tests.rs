@@ -696,11 +696,6 @@ mod integration_tests {
         }).await.expect("ACP blocked on the unanswered child form");
     }
 
-    /// An interrupted run answers the prompt the client is waiting on.
-    ///
-    /// The engine reports an interrupt with `Interrupted` and never follows it
-    /// with `Done`. A frontend that settles turns only on `Done` leaves that
-    /// prompt unanswered, and the client's next prompts queue behind it forever.
     #[tokio::test(flavor = "current_thread")]
     async fn an_interrupted_turn_is_answered_as_cancelled() {
         tokio::time::timeout(Duration::from_secs(30), async {
@@ -737,7 +732,9 @@ mod integration_tests {
                     driver.handle_event(
                         &connection,
                         ingress.manager(),
-                        SessionTransportEvent::Done,
+                        SessionTransportEvent::TurnFinished {
+                            outcome: TurnOutcome::Failed,
+                        },
                     )?;
                     assert!(
                         driver

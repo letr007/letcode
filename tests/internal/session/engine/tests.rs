@@ -3356,28 +3356,10 @@ max_output_tokens = 4096
                 "a result recorded while the turn is active must still be delivered"
             );
 
-            let mut continued = false;
-            for _ in 0..100 {
-                let records = read_records(transcript.lock().unwrap().path()).unwrap();
-                continued = records.iter().any(|record| {
-                    matches!(
-                        &record.event,
-                        TranscriptEvent::InternalContinuation {
-                            source: crate::event_store::InternalContinuationSource::SubagentCompletion,
-                            ..
-                        }
-                    )
-                });
-                if continued {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            assert!(
-                continued,
-                "the completion must queue a continuation turn while the turn is active"
-            );
-
+            assert!(!transcript.lock().unwrap().records().iter().any(|record| matches!(
+                record.event,
+                TranscriptEvent::InternalContinuation { source: crate::event_store::InternalContinuationSource::SubagentCompletion, .. }
+            )));
             release.notify_one();
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             let mut records = Vec::new();
@@ -3413,6 +3395,13 @@ max_output_tokens = 4096
                     .any(|error| error.contains("orphan tool output")),
                 "{errors:?}"
             );
+            let finished = records.iter().position(|record| matches!(record.event, TranscriptEvent::ToolCallFinished { .. })).unwrap();
+            let delivered = records.iter().position(|record| matches!(
+                record.event, TranscriptEvent::InternalContinuation {
+                    source: crate::event_store::InternalContinuationSource::SubagentCompletion, ..
+                }
+            )).unwrap();
+            assert!(finished < delivered);
             let history =
                 crate::projection::restore_session_history_projection(
                     &records,
@@ -3446,6 +3435,21 @@ max_output_tokens = 4096
         })
         .await
         .expect("background completion during an active turn timed out");
+    }
+
+    fn shell_completion(session_id: String) -> SessionEngineCommand {
+        SessionEngineCommand::BackgroundShellCompleted {
+            outcome: crate::tool::background::TaskOutcome {
+                task_id: format!("background-{session_id}"),
+                session_id: Some(session_id),
+                command: "sleep 1".into(),
+                state: crate::tool::background::TaskState::Exited { code: Some(0) },
+                duration_ms: 1_000,
+                output_bytes: 12,
+                output_path: None,
+                preview: "shell output".into(),
+            },
+        }
     }
 
     #[tokio::test]
@@ -3556,44 +3560,19 @@ max_output_tokens = 4096
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
 
-            ingress
-                .submit_transitional(SessionEngineCommand::BackgroundShellCompleted {
-                    outcome: crate::tool::background::TaskOutcome {
-                        task_id: "bg-1".into(),
-                        session_id: Some(session_id.clone()),
-                        command: "sleep 1".into(),
-                        state: crate::tool::background::TaskState::Exited { code: Some(0) },
-                        duration_ms: 1_000,
-                        output_bytes: 12,
-                        output_path: None,
-                        preview: "shell output".into(),
-                    },
-                })
-                .unwrap();
-
-            let mut continued = false;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            while tokio::time::Instant::now() < deadline {
-                let records = read_records(transcript.lock().unwrap().path()).unwrap();
-                continued = records.iter().any(|record| {
-                    matches!(
-                        &record.event,
-                        TranscriptEvent::InternalContinuation {
-                            source: crate::event_store::InternalContinuationSource::ShellCompletion,
-                            ..
-                        }
-                    )
-                });
-                if continued {
-                    break;
+            ingress.submit_transitional(shell_completion(session_id)).unwrap();
+            ingress.submit(SessionCommand::RenameSession("completion received".into())).unwrap();
+            loop {
+                match events.recv().await.unwrap() {
+                    SessionTransportEvent::SessionTitleUpdated { title, .. } if title == "completion received" => break,
+                    SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                    _ => {}
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            assert!(
-                continued,
-                "the shell completion must continue the active turn instead of waiting for it to end"
-            );
-
+            assert!(!transcript.lock().unwrap().records().iter().any(|record| matches!(
+                record.event,
+                TranscriptEvent::InternalContinuation { source: crate::event_store::InternalContinuationSource::ShellCompletion, .. }
+            )));
             release.notify_one();
             let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             let mut records = Vec::new();
@@ -3629,6 +3608,13 @@ max_output_tokens = 4096
                     .any(|error| error.contains("orphan tool output")),
                 "{errors:?}"
             );
+            let finished = records.iter().position(|record| matches!(record.event, TranscriptEvent::ToolCallFinished { .. })).unwrap();
+            let delivered = records.iter().position(|record| matches!(
+                record.event, TranscriptEvent::InternalContinuation {
+                    source: crate::event_store::InternalContinuationSource::ShellCompletion, ..
+                }
+            )).unwrap();
+            assert!(finished < delivered);
             let history =
                 crate::projection::restore_session_history_projection(&records);
             crate::protocol_frames::validate_history_items_complete(&history, None)
@@ -3836,6 +3822,10 @@ max_output_tokens = 4096
                 SessionQueueItem::Prompt(next), SessionQueueItem::Setting(second),
                 SessionQueueItem::Configuration,
             ] if first.as_ref() == &SessionSetting::SetPermissionMode(PermissionMode::Auto) && next.id == "prompt-2" && second == first));
+            let session_id = transcript.lock().unwrap().session_id().to_owned();
+            ingress
+                .submit_transitional(shell_completion(session_id))
+                .unwrap();
             release.notify_one();
 
             let mut recorded_replies = Vec::new();
@@ -3844,8 +3834,8 @@ max_output_tokens = 4096
             let mut windows = Vec::new();
             let mut updates = Vec::new();
             let mut withdrawn = Vec::new();
-            let mut done = false;
-            while !done || updates.len() < 2 {
+            let mut finished = 0;
+            while finished < 2 || updates.len() < 2 {
                 match events.recv().await.expect("engine events") {
                     SessionTransportEvent::PromptCancelled { submission_id } => {
                         withdrawn.push(submission_id);
@@ -3866,10 +3856,14 @@ max_output_tokens = 4096
                         if message.submission_id == "prompt-2" =>
                     {
                         assert!(assistant_done.is_some());
+                        assert_eq!(finished, 1);
                         assert_eq!(updates, [132_000]);
                         second_user_message.get_or_insert(());
                     }
-                    SessionTransportEvent::TurnFinished { .. } => done = true,
+                    SessionTransportEvent::TurnFinished { outcome } => {
+                        assert_eq!(outcome, TurnOutcome::Completed);
+                        finished += 1;
+                    }
                     SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
                     _ => {}
                 }
@@ -3902,6 +3896,31 @@ max_output_tokens = 4096
                 .map(|record| record.sequence)
                 .collect();
             assert_eq!(recorded_replies, sequences);
+            {
+                let recorder = transcript.lock().unwrap();
+                let records = recorder.records();
+                let input = records.iter().position(|record| matches!(&record.event,
+                    TranscriptEvent::UserMessage { content } if content.text == "second prompt"
+                )).unwrap();
+                let delivery = records
+                    .iter()
+                    .position(|record| {
+                        matches!(
+                            record.event,
+                            TranscriptEvent::InternalContinuation {
+                                source:
+                                    crate::event_store::InternalContinuationSource::ShellCompletion,
+                                ..
+                            }
+                        )
+                    })
+                    .unwrap();
+                assert!(matches!(
+                    records[input + 1].event,
+                    TranscriptEvent::TurnStarted(_)
+                ));
+                assert!(input + 1 < delivery);
+            }
 
             ingress.shutdown().unwrap();
             engine.join().await.unwrap();
@@ -3933,6 +3952,11 @@ active_provider = "test"
 redact = false
 sessions_dir = "{}"
 
+[mcp.docs]
+enabled = true
+[mcp.docs.local]
+command = ["{}"]
+
 [providers.test]
 protocol = "responses"
 model = "model"
@@ -3949,7 +3973,8 @@ tools = true
 [providers.test.models.model.generation]
 max_output_tokens = 4096
 "#,
-                    toml_path(&sessions_dir)
+                    toml_path(&sessions_dir),
+                    toml_path(&directory.path().join("missing-mcp"))
                 ),
             )
             .unwrap();
@@ -4031,6 +4056,17 @@ max_output_tokens = 4096
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
 
+            use crate::session::{SessionQueueItem, SessionSetting};
+            let handle = ingress.handle();
+            let mut child = Some(handle.0.subagents.starting_reservation_for_test());
+            ingress
+                .submit(SessionCommand::SetPermissionMode(
+                    crate::permission::PermissionMode::Safe,
+                ))
+                .unwrap();
+            ingress
+                .submit(SessionCommand::ToggleMcpServer("docs".into()))
+                .unwrap();
             ingress
                 .submit_transitional(SessionEngineCommand::PeerMessage(Arc::new(
                     crate::peer::PeerMessage {
@@ -4043,18 +4079,58 @@ max_output_tokens = 4096
             release.notify_one();
 
             let mut assistant_done = false;
+            let mut disabled = false;
             let mut peer_user_message = false;
             let mut done = false;
             while !done {
                 match events.recv().await.expect("engine events") {
                     SessionTransportEvent::AssistantDone { .. } => assistant_done = true,
+                    SessionTransportEvent::PermissionModeChanged { .. } => {
+                        ingress
+                            .submit(SessionCommand::SubmitPrompt(
+                                crate::user_content::UserMessageSubmission::new(
+                                    "withdraw",
+                                    "queued".into(),
+                                ),
+                            ))
+                            .unwrap();
+                        ingress
+                            .submit(SessionCommand::CancelQueuedPrompt("withdraw".into()))
+                            .unwrap();
+                    }
+                    SessionTransportEvent::PromptCancelled { submission_id } => {
+                        assert_eq!(submission_id, "withdraw");
+                        let queue = handle.subscribe().unwrap().view.queue;
+                        assert!(matches!(queue.as_slice(), [
+                            SessionQueueItem::Setting(setting), SessionQueueItem::Peer(_),
+                        ] if setting.as_ref() == &SessionSetting::ToggleMcpServer("docs".into())));
+                        assert!(
+                            AppConfig::load_from_path(&config_path).unwrap().mcp["docs"].enabled
+                        );
+                        drop(child.take().unwrap());
+                    }
+                    SessionTransportEvent::McpServerUpdating { updating: true, .. } => {
+                        assert!(child.is_none());
+                    }
+                    SessionTransportEvent::McpServerUpdated(server) => {
+                        assert_eq!(server.name, "docs");
+                        assert!(!server.enabled);
+                        assert!(
+                            !AppConfig::load_from_path(&config_path).unwrap().mcp["docs"].enabled
+                        );
+                        disabled = true;
+                    }
                     SessionTransportEvent::UserMessage(message)
                         if message.content.text.contains("peer input") =>
                     {
                         assert!(assistant_done);
+                        assert!(disabled);
                         peer_user_message = true;
                     }
-                    SessionTransportEvent::TurnFinished { .. } => done = true,
+                    SessionTransportEvent::TurnFinished { outcome } => {
+                        assert_eq!(outcome, TurnOutcome::Completed);
+                        done = peer_user_message;
+                    }
                     SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
                     _ => {}
                 }
@@ -4300,6 +4376,8 @@ max_output_tokens = 4096
                 [queued("local input"), peer_input]
             };
             let [first, second] = commands;
+            let session_id = transcript.lock().unwrap().session_id().to_owned();
+            ingress.submit_transitional(shell_completion(session_id)).unwrap();
             ingress.submit_transitional(first).unwrap();
             ingress.submit_transitional(window_update(&config_path, 132_000)).unwrap();
             ingress.submit_transitional(second).unwrap();
@@ -4326,6 +4404,17 @@ max_output_tokens = 4096
             }
             assert_eq!(accepted.len(), 3);
             assert_eq!(withdrawn, ["prompt-2"]);
+            {
+                let recorder = transcript.lock().unwrap();
+                let records = recorder.records();
+                let delivery = records.iter().position(|record| matches!(record.event,
+                    TranscriptEvent::InternalContinuation { source: crate::event_store::InternalContinuationSource::ShellCompletion, .. }
+                )).unwrap();
+                let next_user = records.iter().position(|record| matches!(&record.event,
+                    TranscriptEvent::UserMessage { content } if content.text == "local input" || content.text.contains("peer input")
+                )).unwrap();
+                assert!(delivery < next_user);
+            }
             assert_eq!(accepted[0], "first prompt");
             assert!(accepted[if peer_first { 1 } else { 2 }].contains("peer input"));
             assert_eq!(accepted[if peer_first { 2 } else { 1 }], "local input");

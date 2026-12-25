@@ -472,15 +472,14 @@ async fn apply_settings(
         || parsed.reasoning_effort.is_some()
         || parsed.permission_mode.is_some()
         || parsed.fast_mode.is_some()
-        || parsed.fake_client.is_some();
-    if !has_engine_updates && parsed.redact_enabled.is_none() && parsed.toggle_mcp_server.is_none()
-    {
+        || parsed.fake_client.is_some()
+        || parsed.toggle_mcp_server.is_some();
+    if !has_engine_updates && parsed.redact_enabled.is_none() {
         return Err(ApiError::bad_request("no settings fields provided"));
     }
     if has_engine_updates {
         let object = payload.as_object_mut().expect("settings is an object");
         object.remove("redact_enabled");
-        object.remove("toggle_mcp_server");
         let request = Request::builder()
             .method("PATCH")
             .uri(uri.clone())
@@ -499,23 +498,6 @@ async fn apply_settings(
     if let Some(enabled) = parsed.redact_enabled {
         let _guard = state.global.config_write.lock().await;
         super::routes::persist_redact_switch(state.global.config_path.clone(), enabled).await?;
-    }
-    if let Some(name) = parsed.toggle_mcp_server {
-        let _guard = state.global.config_write.lock().await;
-        let config_path = state.global.config_path.clone();
-        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-            let config = crate::configuration::AppConfig::load_from_path(&config_path)?;
-            let name = name.trim();
-            let server = config
-                .mcp
-                .get(name)
-                .ok_or_else(|| anyhow::anyhow!("unknown MCP server: {name}"))?;
-            crate::configuration::persist_mcp_server_enabled(&config_path, name, !server.enabled)?;
-            Ok(())
-        })
-        .await
-        .map_err(|error| ApiError::internal(error.to_string()))?
-        .map_err(|error| ApiError::bad_request(format!("{error:#}")))?;
     }
     Ok(StatusCode::ACCEPTED.into_response())
 }

@@ -234,26 +234,6 @@ fn input_waiting_for_a_setting_can_be_cancelled_before_a_turn_starts() {
 }
 
 #[test]
-fn failed_mcp_dispatch_clears_updating_state() {
-    let mut runtime = runtime();
-    runtime
-        .state_mut()
-        .set_mcp_server_updating("docs".into(), true);
-    let (engine, ingress, _egress) = SessionEngine::new();
-    drop(engine);
-
-    dispatch_command(
-        &mut runtime,
-        crate::session::SessionCommand::ToggleMcpServer("docs".into()),
-        &ingress,
-        true,
-    );
-
-    assert!(!runtime.state().mcp_updating.contains("docs"));
-    assert_eq!(runtime.state().phase, AppPhase::Error);
-}
-
-#[test]
 fn failed_setting_dispatch_does_not_project_pending_value() {
     let mut runtime = runtime();
     runtime.session_turn_active = true;

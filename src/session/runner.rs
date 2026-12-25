@@ -7,8 +7,8 @@ use tracing::warn;
 
 use crate::agent::{Agent, AgentEvent, SubagentDelegate};
 use crate::event_store::{
-    InternalContinuationSource, TranscriptEvent, any_record_where, record_is_session_title,
-    record_is_user_message,
+    InternalContinuationSource, TranscriptEvent, TurnStartedEvent, any_record_where,
+    record_is_session_title, record_is_user_message,
 };
 use crate::permission::PermissionApproval;
 use crate::session::TranscriptRecorder;
@@ -252,9 +252,7 @@ impl AgentRunner {
         if self.child_session_id.is_none() || agent.starts_from_member_message() {
             load_turn_instructions(agent).await?;
         }
-        self.prepare_subagent_runtime(agent)?;
-        self.install_member_message_recorder(agent);
-        Ok(())
+        self.prepare_subagent_runtime(agent)
     }
 
     #[cfg(test)]
@@ -375,7 +373,7 @@ impl AgentRunner {
         prompt: UserMessageSubmission,
     ) -> Result<String> {
         let queue = Arc::new(Mutex::new(crate::agent::TurnContinuationQueue::default()));
-        self.run_prompt_with_continuations(agent, prompt, queue)
+        self.run_prompt_with_continuations(agent, prompt, queue, None)
             .await
     }
 
@@ -452,6 +450,7 @@ impl AgentRunner {
         &self,
         agent: &mut Agent,
         turn_continuation_queue: Arc<Mutex<crate::agent::TurnContinuationQueue>>,
+        boundaries: Option<super::scheduler::TurnBoundaries>,
     ) -> Result<String> {
         self.prepare_turn_runtime(agent)
             .await
@@ -460,6 +459,7 @@ impl AgentRunner {
             agent,
             UserMessageContent::default(),
             turn_continuation_queue,
+            boundaries,
         )
         .await
     }
@@ -469,6 +469,7 @@ impl AgentRunner {
         agent: &mut Agent,
         mut prompt: UserMessageSubmission,
         turn_continuation_queue: Arc<Mutex<crate::agent::TurnContinuationQueue>>,
+        boundaries: Option<super::scheduler::TurnBoundaries>,
     ) -> Result<String> {
         resolve_input_skills(
             &mut prompt.content,
@@ -604,7 +605,7 @@ impl AgentRunner {
             });
         }
 
-        self.run_started_turn(agent, prompt_content, turn_continuation_queue)
+        self.run_started_turn(agent, prompt_content, turn_continuation_queue, boundaries)
             .await
     }
 
@@ -613,6 +614,7 @@ impl AgentRunner {
         agent: &mut Agent,
         prompt_content: UserMessageContent,
         turn_continuation_queue: Arc<Mutex<crate::agent::TurnContinuationQueue>>,
+        boundaries: Option<super::scheduler::TurnBoundaries>,
     ) -> Result<String> {
         let mut continuation_guard = agent.turn_continuation_provider_guard(Arc::new(move || {
             let mut queue = turn_continuation_queue
@@ -630,9 +632,30 @@ impl AgentRunner {
             Arc::new(tokio::sync::Mutex::new(ToolBatchReconciliation::default()));
         let child_live_text = self.child_live_text.clone();
         let delta_live_text = child_live_text.clone();
-        let response = agent
-            .run_prepared_stream_content_with_interactions_async(
+        let response = {
+            let mut questions = agent.question_handler_guard({
+                let sender = self.event_tx.clone();
+                let interactions = self.interactions.clone();
+                let child_session_id = self.child_session_id.clone();
+                move |request| {
+                    let sender = sender.clone();
+                    let interactions = interactions.clone();
+                    let child_session_id = child_session_id.clone();
+                    async move {
+                        if matches!(event_mode, SessionTransportEventMode::SilentDenyPermissions) {
+                            return Err(anyhow!(
+                                "question tool is unavailable while this runtime is auto-denying interactive requests"
+                            ));
+                        }
+
+                        interactions.question(sender, request, child_session_id).await
+                    }
+                }
+            });
+            super::scheduler::run_turn(
+                questions.agent(),
                 prompt_content,
+                boundaries,
                 move |delta| {
                     let sender = sender.clone();
                     let child_session_id = child_session_id.clone();
@@ -974,9 +997,6 @@ impl AgentRunner {
                                         SessionTransportEvent::TodoSnapshot(TodoSnapshotEvent::new(items)),
                                     )?;
                                 }
-                                AgentEvent::TurnContinuationBoundary => {
-                                    tokio::task::yield_now().await;
-                                }
                                 AgentEvent::ValidationAdvisory(_) => {}
                                 AgentEvent::ToolCallCancelled { call_id, name } => {
                                     send_scoped_event(
@@ -1102,27 +1122,10 @@ impl AgentRunner {
                         }
                     }
                 },
-                {
-                    let sender = self.event_tx.clone();
-                    let interactions = self.interactions.clone();
-                    let child_session_id = self.child_session_id.clone();
-                    move |request| {
-                        let sender = sender.clone();
-                        let interactions = interactions.clone();
-                        let child_session_id = child_session_id.clone();
-                        async move {
-                            if matches!(event_mode, SessionTransportEventMode::SilentDenyPermissions) {
-                                return Err(anyhow!(
-                                    "question tool is unavailable while this runtime is auto-denying interactive requests"
-                                ));
-                            }
-
-                            interactions.question(sender, request, child_session_id).await
-                        }
-                    }
-                },
+                |message, start| self.record_member_message(message, start),
             )
-            .await;
+            .await
+        };
         match response {
             Ok(message) => {
                 emit_context_projection_updates(
@@ -1226,47 +1229,44 @@ impl AgentRunner {
         })
     }
 
-    fn install_member_message_recorder(&self, agent: &mut Agent) {
-        let transcript = self.transcript.clone();
-        let sender = self.event_tx.clone();
-        let child = self.child_session_id.clone();
-        let origin = self.permission_origin.clone();
-        let parent_call = self.parent_tool_call_id.clone();
-        agent.set_member_message_recorder(Arc::new(move |message, start| {
-            let mut event = UserMessageEvent::from_submission(UserMessageSubmission::new(
-                crate::subagent::generate_message_id(),
-                message.clone(),
-            ));
-            record_transcript(&transcript, |recorder| {
-                let sequence = persist_turn_start(
-                    recorder,
-                    TranscriptEvent::UserMessage {
-                        content: message.clone(),
-                    },
-                    start,
-                )?;
-                event.message_id = Some(format!("seq-{sequence}"));
-                event.content = UserMessageContent::from(crate::redact::restore_session_text(
-                    recorder.session_id(),
-                    &message.text,
-                ));
-                Ok(())
-            })?;
-            send_scoped_event(
-                &sender,
-                child.as_deref(),
-                origin.as_deref(),
-                parent_call.as_deref(),
-                SessionTransportEvent::UserMessage(event),
+    fn record_member_message(
+        &self,
+        message: &UserMessageContent,
+        start: TurnStartedEvent,
+    ) -> Result<()> {
+        let mut event = UserMessageEvent::from_submission(UserMessageSubmission::new(
+            crate::subagent::generate_message_id(),
+            message.clone(),
+        ));
+        record_transcript(&self.transcript, |recorder| {
+            let sequence = persist_turn_start(
+                recorder,
+                TranscriptEvent::UserMessage {
+                    content: message.clone(),
+                },
+                start,
             )?;
-            emit_context_projection_updates(
-                &sender,
-                &transcript,
-                child.as_deref(),
-                origin.as_deref(),
-                parent_call.as_deref(),
-            )
-        }));
+            event.message_id = Some(format!("seq-{sequence}"));
+            event.content = UserMessageContent::from(crate::redact::restore_session_text(
+                recorder.session_id(),
+                &message.text,
+            ));
+            Ok(())
+        })?;
+        send_scoped_event(
+            &self.event_tx,
+            self.child_session_id.as_deref(),
+            self.permission_origin.as_deref(),
+            self.parent_tool_call_id.as_deref(),
+            SessionTransportEvent::UserMessage(event),
+        )?;
+        emit_context_projection_updates(
+            &self.event_tx,
+            &self.transcript,
+            self.child_session_id.as_deref(),
+            self.permission_origin.as_deref(),
+            self.parent_tool_call_id.as_deref(),
+        )
     }
 
     fn emit(&self, event: SessionTransportEvent) -> Result<()> {

@@ -179,7 +179,7 @@
         "enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Also toggled inside a session with /mcp; the choice is written back here."
+          "description": "The /mcp command and the Web UI queue changes. Once the main session and all its subagents are idle, changes are saved here and applied in order."
         },
         "timeout": {
           "type": "integer",

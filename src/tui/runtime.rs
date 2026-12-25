@@ -2363,12 +2363,6 @@ impl TuiRuntime {
         drawer.draw(&mut self.state)
     }
 
-    pub(super) fn clear_mcp_server_updating(&mut self, server_name: &str) {
-        self.state
-            .set_mcp_server_updating(server_name.to_string(), false);
-        self.refresh_open_mcp_dialog();
-    }
-
     pub(super) fn clear_unaccepted_queued_prompt(&mut self) {
         self.apply_queue(SessionQueue::default());
         self.queued_prompt_lifecycle.reset();

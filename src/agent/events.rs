@@ -307,7 +307,6 @@ pub enum AgentEvent {
     FastModeChanged {
         enabled: bool,
     },
-    TurnContinuationBoundary,
     ValidationAdvisory(ValidationAdvisory),
     ToolExecutionSummary(ToolExecutionSummaryEvent),
     #[cfg_attr(not(test), allow(dead_code))]

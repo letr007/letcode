@@ -32,7 +32,6 @@ pub(super) struct Mailbox {
 
 pub(super) enum SwarmStop<'a> {
     Run(&'a str),
-    Interrupt,
     Shutdown,
 }
 
@@ -48,21 +47,6 @@ impl SubagentPoolState {
                         && let Some(session) = slot.member_session_id()
                     {
                         pending.push(session.to_owned());
-                    }
-                }
-                SwarmStop::Interrupt => {
-                    for slot in self.active_by_run.values() {
-                        if slot.swarm_root.as_ref() == Some(root)
-                            && !slot.finalized.load(std::sync::atomic::Ordering::SeqCst)
-                            && let Some(session) = slot.member_session_id()
-                        {
-                            pending.push(session.to_owned());
-                        }
-                    }
-                    for (session, mailbox) in &authority.mailboxes {
-                        if mailbox.waking && !mailbox.pending.is_empty() {
-                            pending.push(session.clone());
-                        }
                     }
                 }
                 SwarmStop::Shutdown => pending.push(root.clone()),
@@ -275,7 +259,7 @@ impl SubagentPool {
             return;
         }
         let runtime = self.clone();
-        tokio::spawn(async move {
+        self.spawn_background(async move {
             let started = runtime.start_message_run(&root, &target, &host);
             match started {
                 Ok(started) => {

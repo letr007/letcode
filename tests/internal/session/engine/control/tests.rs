@@ -229,6 +229,47 @@ async fn queued_inputs_keep_fifo_order_across_flush_and_local_cancellation() {
     ));
 }
 
+#[tokio::test(start_paused = true)]
+async fn waiting_mcp_switch_keeps_shell_receipts_and_responds_to_stop() {
+    let pool = SubagentPool::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut queued = VecDeque::new();
+    tx.send(SessionEngineControl::Command(
+        SessionEngineCommand::ToggleMcpServer("docs".into()),
+    ))
+    .unwrap();
+    let (reply, received) = tokio::sync::oneshot::channel();
+    let shell = SessionEngineCommand::RunShell {
+        id: "s".into(),
+        command: "pwd".into(),
+        reply: Some(reply),
+    };
+    tx.send(SessionEngineControl::Command(shell)).unwrap();
+    let Some(IdleSessionOperation::Command(SessionEngineCommand::RunShell {
+        reply: Some(reply),
+        ..
+    })) = next_ready_session_operation(&mut rx, &mut queued, &pool, true).await
+    else {
+        panic!("shell must start during discovery");
+    };
+    reply.send(Ok(())).unwrap();
+    received.await.unwrap().unwrap();
+
+    let child = pool.starting_reservation_for_test();
+    let waiting = next_ready_session_operation(&mut rx, &mut queued, &pool, false);
+    let interrupt = async {
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        tx.send(SessionEngineControl::Interrupt).unwrap();
+    };
+    let (result, ()) = tokio::join!(waiting, interrupt);
+    assert!(matches!(result, Some(IdleSessionOperation::Interrupt)));
+    drop(child);
+    let waiting = next_ready_session_operation(&mut rx, &mut queued, &pool, true);
+    let shutdown = async { tx.send(SessionEngineControl::Shutdown).unwrap() };
+    let (result, ()) = tokio::join!(waiting, shutdown);
+    assert!(result.is_none());
+}
+
 #[test]
 fn active_turn_rejects_retry_from_history_without_parking() {
     let base_dir = std::env::temp_dir().join(format!(

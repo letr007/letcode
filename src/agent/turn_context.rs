@@ -13,7 +13,7 @@ pub(crate) struct AgentTurnContext {
 }
 
 impl AgentTurnContext {
-    pub(super) fn begin(agent: &mut Agent, user_content: UserMessageContent) -> Result<Self> {
+    pub(crate) fn begin(agent: &mut Agent, user_content: UserMessageContent) -> Result<Self> {
         let turn_prelude = agent.turn_prelude();
         let protected_start_index = agent.active_history_items().len();
         let previous_turn_start_index = agent.turn.current_turn_start_index;

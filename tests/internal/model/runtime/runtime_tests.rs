@@ -479,6 +479,7 @@ struct TestDriver {
     persisted: Vec<ModelMessage>,
     tool_batches: Vec<Vec<ModelToolCall>>,
     recoveries: Vec<ModelAttemptSnapshot>,
+    recovery_commits: Vec<usize>,
     attempts_started: Vec<(usize, usize)>,
     attempts_finished: Vec<(usize, usize, AttemptOutcome)>,
     retries: Vec<(usize, usize, usize, Duration)>,
@@ -580,14 +581,29 @@ impl AgentIterationDriver for TestDriver {
         &mut self,
         partial: &ModelAttemptSnapshot,
         _failure: &ModelFailure,
-    ) -> Result<(), ModelFailure> {
+    ) -> Result<String, ModelFailure> {
         self.recoveries.push(partial.clone());
+        Ok("resume the interrupted response".into())
+    }
+
+    async fn commit_recovery(&mut self, _continuation: String) -> Result<(), ModelFailure> {
+        self.recovery_commits.push(self.commits.len());
+        Ok(())
+    }
+
+    async fn finish_handoff(&mut self) -> Result<(), ModelFailure> {
+        self.finalized += 1;
+        Ok(())
+    }
+
+    async fn refresh_continuations(&mut self) -> Result<(), ModelFailure> {
         Ok(())
     }
 
     async fn after_assistant_persisted(
         &mut self,
-        _result: &ModelAttemptResult,
+        _terminal: TerminalStatus,
+        _allow_background: bool,
     ) -> Result<AgentContinuation, ModelFailure> {
         Ok(self
             .continuation_decisions
@@ -595,7 +611,7 @@ impl AgentIterationDriver for TestDriver {
             .unwrap_or(AgentContinuation::Finalize))
     }
 
-    async fn finalize(&mut self, _result: &ModelAttemptResult) -> Result<(), ModelFailure> {
+    async fn finalize(&mut self) -> Result<(), ModelFailure> {
         self.finalized += 1;
         Ok(())
     }
@@ -1585,6 +1601,8 @@ tools = true
             .unwrap();
         assert_eq!(result.iterations, 2);
         assert_eq!(result.recovery_attempts, 1);
+        assert_eq!(driver.commits, [0, 1]);
+        assert_eq!(driver.recovery_commits, [1]);
         assert_eq!(driver.recoveries.len(), 1);
         assert!(matches!(
             driver.recoveries[0].assistant.content.as_slice(),

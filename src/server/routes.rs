@@ -1669,7 +1669,7 @@ async fn update_worker_settings(
     Query(query): Query<SessionQuery>,
     Json(payload): Json<UpdateSettingsRequest>,
 ) -> Result<StatusCode, ApiError> {
-    if payload.redact_enabled.is_some() || payload.toggle_mcp_server.is_some() {
+    if payload.redact_enabled.is_some() {
         return Err(ApiError::bad_request(
             "global settings must be sent through the supervisor",
         ));

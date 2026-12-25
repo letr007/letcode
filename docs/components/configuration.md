@@ -185,7 +185,7 @@ mode = "default" # safe | default | auto | yolo
 
 ## MCP 外部服务配置 `[mcp.<name>]`
 
-接入基于 Model Context Protocol（MCP）协议的外部工具服务：
+letcode 在主会话启动时读取 MCP 服务配置。`enabled` 默认为 `true`。通过 `/mcp` 或 Web UI 提交的开关变更进入[会话队列](session.md#mcp-服务的启用与停用)。主会话及其各级子会话都空闲后，Session 按顺序保存并应用变更。
 
 ### 本地子进程服务
 
@@ -201,7 +201,6 @@ environment = { ENV_VAR = "value" }
 
 - `local.command`：可执行程序路径及参数列表。必填。
 - `local.environment`：传递给子进程的环境变量键值对。别名为 `env`。
-- `enabled`：是否启用该服务，默认为 `true`。也可在会话内使用 `/mcp` 快捷切换。
 - `timeout`：服务响应与方法调用的超时毫秒数，默认为 5000 毫秒。
 - `type` 与顶层 `command`/`environment` 是旧式扁平写法，仅用于兼容已有配置。
 
