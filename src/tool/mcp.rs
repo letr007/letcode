@@ -172,7 +172,11 @@ impl ToolHandler for McpTool {
     }
 
     fn permission_class(&self) -> ToolPermissionClass {
-        ToolPermissionClass::Read
+        if self.read_only {
+            ToolPermissionClass::Read
+        } else {
+            ToolPermissionClass::Unknown
+        }
     }
 
     fn declares_read_only(&self) -> bool {

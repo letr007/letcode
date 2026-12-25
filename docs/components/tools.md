@@ -51,7 +51,7 @@ Tool 按操作定义接口，Session 提供实现。每个处理器只取得执�
 
 ## 作用域、权限与并发控制
 
-调用作用域分为完全访问（`FullAccess`）与只读探索（`ReadOnlyExplorer`）。只读探索包含内置只读工具，以及服务器在 `tools/list` 中声明 `annotations.readOnlyHint: true` 的 MCP 工具；该声明由服务器自报，letcode 不做校验。执行时先验证调用方作用域，再查找匹配的处理函数。未授权调用返回权限错误，未注册名称返回未知工具错误。
+调用作用域分为完全访问（`FullAccess`）与只读探索（`ReadOnlyExplorer`）。只读探索包含内置只读工具，以及服务端在 `tools/list` 中声明 `annotations.readOnlyHint: true` 的 MCP 工具。Session 也依据这项声明确定[审批类别](permission.md#工具安全分类)。执行时先验证调用方作用域，再查找匹配的处理函数。未授权调用返回权限错误，未注册名称返回未知工具错误。
 
 工具权限划分为读取（`Read`）、预览（`Preview`）、写入（`Write`）、系统命令（`Command`）和未知（`Unknown`）五类。处理器默认排他执行（exclusive），声明支持重叠调用的处理器允许并行执行（parallel）。Agent 按授权结果调度批次并汇总执行结果。
 

@@ -36,7 +36,8 @@ async fn discovery_reports_the_server_startup_error() {
 }
 
 #[tokio::test]
-async fn read_only_scope_exposes_only_mcp_tools_declared_read_only() {
+async fn mcp_read_only_hint_controls_scope_and_permission_class() {
+    use crate::permission::{PermissionDecision, PermissionMode, PermissionPolicy};
     let server = McpLocalServerConfig {
         command: vec!["server".into()],
         environment: IndexMap::new(),
@@ -45,6 +46,7 @@ async fn read_only_scope_exposes_only_mcp_tools_declared_read_only() {
     for tool in [
         json!({"name": "lookup", "annotations": {"readOnlyHint": true}}),
         json!({"name": "click"}),
+        json!({"name": "submit", "annotations": {"readOnlyHint": false}}),
     ] {
         let discovered = discovered_tool_from_value("web", &tool).expect("tool parses");
         let tool = McpTool::from_discovered(
@@ -58,6 +60,32 @@ async fn read_only_scope_exposes_only_mcp_tools_declared_read_only() {
         )
         .expect("tool maps");
         registry.try_register(tool).expect("tool registers");
+    }
+
+    let mut policy = PermissionPolicy::default();
+    for mode in [PermissionMode::Default, PermissionMode::Auto] {
+        policy.set_mode(mode);
+        for (name, class, expected) in [
+            (
+                "web__lookup",
+                ToolPermissionClass::Read,
+                PermissionDecision::Allow,
+            ),
+            (
+                "web__click",
+                ToolPermissionClass::Unknown,
+                PermissionDecision::Ask,
+            ),
+            (
+                "web__submit",
+                ToolPermissionClass::Unknown,
+                PermissionDecision::Ask,
+            ),
+        ] {
+            let declared = registry.permission_class(name);
+            assert_eq!(declared, class);
+            assert_eq!(policy.check_class(name, &json!({}), declared), expected);
+        }
     }
 
     let read_only = registry.scoped(crate::permission::ToolScope::ReadOnlyExplorer);

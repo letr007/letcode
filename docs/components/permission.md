@@ -46,7 +46,9 @@ mode = "default" # safe | default | auto | yolo
 | `Preview`（只读预览） | `code__ast_replace_preview` | 放行 |
 | `Write`（写入修改） | `fs__write`、`fs__append`、`fs__mkdir` 和 `edit__apply_patch` | 审批 |
 | `Command`（命令执行） | `shell__exec` | 审批 |
-| `Unknown`（未知分类） | 未声明安全属性的 MCP 工具与扩展 | 审批 |
+| `Unknown`（未知分类） | 未声明只读的 MCP 工具与未分类的扩展 | 审批 |
+
+MCP 服务在 `tools/list` 中声明 `annotations.readOnlyHint: true` 时，Session 按 `Read` 处理该工具。其他 MCP 工具归为 `Unknown`，在 `default` 模式下请求人工审批，在 `auto` 模式下交给审查器。只读属性由服务端自报，letcode 无法据此验证远端操作的实际影响。
 
 系统内部工具（`question`、`workflow__todos`、`skill`、`peer__discover` 和 `peer__send`）直接放行执行。
 
