@@ -616,6 +616,27 @@ pub struct HistorianExchangeEvent {
     pub response: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BackgroundShellResult {
+    Exited {
+        code: Option<i32>,
+        duration_ms: u64,
+        output_bytes: u64,
+        preview: String,
+    },
+    Killed {
+        reason: String,
+        duration_ms: u64,
+        output_bytes: u64,
+        preview: String,
+    },
+    Failed {
+        reason: String,
+    },
+    Interrupted,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TranscriptEvent {
@@ -922,6 +943,14 @@ pub enum TranscriptEvent {
         call_id: String,
         name: String,
     },
+    BackgroundShellStarted {
+        task_id: String,
+        command: String,
+    },
+    BackgroundShellFinished {
+        task_id: String,
+        result: BackgroundShellResult,
+    },
     UserShellStarted {
         id: String,
         command: String,
@@ -1061,6 +1090,8 @@ impl TranscriptEvent {
                 | Self::ToolCallStarted { .. }
                 | Self::ToolCallFinished { .. }
                 | Self::ToolCallCancelled { .. }
+                | Self::BackgroundShellStarted { .. }
+                | Self::BackgroundShellFinished { .. }
                 | Self::UserShellStarted { .. }
                 | Self::UserShellFinished { .. }
                 | Self::PermissionDecision { .. }

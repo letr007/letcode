@@ -44,6 +44,7 @@ pub(super) struct Endpoint {
     pub control: mpsc::UnboundedSender<SessionEngineControl>,
     pub subagents: SubagentPool,
     pub children: super::child::ChildRegistry,
+    pub shells: super::tasks::SessionShellTasks,
 }
 
 #[derive(Clone)]
@@ -65,6 +66,10 @@ impl SessionHandle {
 
     pub(crate) fn id(&self) -> &str {
         &self.0.session_id
+    }
+
+    pub(crate) fn shell_tasks(&self) -> super::tasks::SessionShellTasks {
+        self.0.shells.clone()
     }
 
     pub(crate) fn instance_id(&self) -> SessionInstanceId {
@@ -111,7 +116,7 @@ impl SessionHandle {
                 }
             },
             SessionTaskKind::Shell => {
-                if crate::tool::background::cancel_for_session(id, self.id()) {
+                if self.0.shells.request_cancel(id) {
                     SessionTaskStopOutcome::Requested
                 } else {
                     SessionTaskStopOutcome::Finished
@@ -201,6 +206,12 @@ impl SessionEngineIngress {
         subagents: SubagentPool,
         transcript: std::sync::Weak<std::sync::Mutex<super::TranscriptRecorder>>,
     ) -> Self {
+        let shells = super::tasks::SessionShellTasks::new(
+            session_id.clone(),
+            transcript.clone(),
+            events.clone(),
+            control.clone(),
+        );
         let interactions = Interactions::new(manager.clone(), events);
         let selected = Arc::new_cyclic(|owner| {
             RwLock::new(manager.register(Endpoint {
@@ -213,6 +224,7 @@ impl SessionEngineIngress {
                 control,
                 subagents: subagents.with_owner(super::ChildOwner(owner.clone())),
                 children: Default::default(),
+                shells,
             }))
         });
         Self { manager, selected }
@@ -285,6 +297,10 @@ impl SessionEngineIngress {
 pub(super) struct Lease(pub(super) SessionEngineIngress);
 
 impl Lease {
+    pub(super) fn is_closed(&self) -> bool {
+        self.0.handle().0.publication.is_closed()
+    }
+
     pub(super) fn interactions(&self) -> Interactions {
         self.0.handle().0.interactions.clone()
     }
@@ -308,6 +324,6 @@ impl Drop for Lease {
     fn drop(&mut self) {
         let handle = self.0.handle();
         self.0.manager.release(&handle);
-        crate::tool::background::end_session(handle.id());
+        handle.0.shells.cancel_all();
     }
 }

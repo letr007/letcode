@@ -72,15 +72,17 @@ mod integration_tests {
         use crate::tool::ToolHandler;
 
         let mut emit = |_stream, _chunk| Ok(());
+        let (_engine, ingress, _) = crate::session::SessionEngine::new_published("background-test");
+        let tasks = ingress.handle().shell_tasks();
         let context = ToolExecutionContext {
-            can_background_shell: true,
+            shell_tasks: Some(Arc::new(tasks.clone())),
             session_id: Some("background-test".into()),
             ..ToolExecutionContext::default()
         };
         let result = RunCommandTool(crate::tool::test_workspace())
             .execute_streaming(
                 json!({"command": "echo hi", "background": true}),
-                context,
+                context.clone(),
                 &mut emit,
             )
             .await
@@ -98,9 +100,10 @@ mod integration_tests {
             .expect("task id");
         let registry = ToolRegistry::default_tools();
         let waited = registry
-            .call(
+            .call_with_context(
                 "shell__wait",
                 json!({"task_id": task_id, "timeout_secs": 10}),
+                context.clone(),
             )
             .await;
         assert!(waited.ok, "{waited:?}");
@@ -109,7 +112,7 @@ mod integration_tests {
         assert_eq!(output["exit_code"], 0);
         assert!(output["text"].as_str().unwrap().contains("hi"));
         let terminal = ShellWaitTool
-            .execute(json!({"task_id": task_id}))
+            .execute_with_context(json!({"task_id": task_id}), context)
             .await
             .expect("completed task remains readable");
         assert_eq!(terminal, output);
@@ -127,7 +130,7 @@ mod integration_tests {
         let error = RunCommandTool(crate::tool::test_workspace())
             .execute_streaming(
                 json!({"command": "echo hi", "background": true}),
-                context,
+                context.clone(),
                 &mut emit,
             )
             .await
@@ -142,8 +145,10 @@ mod integration_tests {
         use crate::tool::ToolHandler;
 
         let mut emit = |_stream, _chunk| Ok(());
+        let (_engine, ingress, _) = crate::session::SessionEngine::new_published("background-test");
+        let tasks = ingress.handle().shell_tasks();
         let context = ToolExecutionContext {
-            can_background_shell: true,
+            shell_tasks: Some(Arc::new(tasks.clone())),
             session_id: Some("background-test".into()),
             ..ToolExecutionContext::default()
         };
@@ -168,7 +173,8 @@ mod integration_tests {
             .expect("task id")
             .to_string();
         assert!(task_id.starts_with("bg-"));
-        crate::tool::background::cancel(&task_id);
+        assert!(tasks.cancel(&task_id));
+        tasks.shutdown().await;
     }
 
     #[cfg(unix)]
@@ -225,7 +231,6 @@ mod integration_tests {
                 crate::tool::test_workspace().root(),
                 "sleep 30 & printf '%s %s\\n' \"$$\" \"$!\"; wait",
                 30,
-                false,
                 false,
                 None,
                 None,

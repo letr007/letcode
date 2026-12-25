@@ -317,6 +317,8 @@ impl TranscriptTimelineProjection {
             }
             TranscriptEvent::SubagentActivated { .. }
             | TranscriptEvent::SubagentLifecycle { .. }
+            | TranscriptEvent::BackgroundShellStarted { .. }
+            | TranscriptEvent::BackgroundShellFinished { .. }
             | TranscriptEvent::LlmRequestTelemetry { .. }
             | TranscriptEvent::SessionStarted { .. }
             | TranscriptEvent::SessionWorkspace { .. }

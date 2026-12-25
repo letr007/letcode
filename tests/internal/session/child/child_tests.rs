@@ -164,9 +164,16 @@ async fn child_log_failure_stops_the_run_and_leaves_the_parent_available() {
 
 #[tokio::test]
 async fn nested_progress_and_questions_reach_the_direct_parent_and_root_once() {
-    let (_engine, ingress, _) = SessionEngine::new_published("root");
+    let (_engine, ingress, root_tx) = SessionEngine::new_published("root");
     let root = ingress.handle();
     let parent = register_test_child(&root, "member", "first");
+    root_tx
+        .send(SessionTransportEvent::ToolStarted(ToolStartedEvent::new(
+            "call",
+            "agent__explore",
+            "root task",
+        )))
+        .unwrap();
     parent
         .events()
         .send(SessionTransportEvent::ToolStarted(ToolStartedEvent::new(
@@ -215,6 +222,12 @@ async fn nested_progress_and_questions_reach_the_direct_parent_and_root_once() {
     let view = root.subscribe_child("member").unwrap().view;
     let [task] = view.tasks.items() else { panic!() };
     assert_eq!(task.stop_id.as_deref(), Some("second"));
+    assert_eq!(task.id, "second");
+    let root_view = root.subscribe().unwrap().view;
+    let [root_task] = root_view.tasks.items() else {
+        panic!()
+    };
+    assert!(root_task.child_session_id.is_none() && root_task.stop_id.is_none());
     let request = crate::tool::QuestionRequest {
         questions: vec![crate::tool::QuestionSpec {
             question: "Directory?".into(),

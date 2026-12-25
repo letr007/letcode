@@ -14,9 +14,9 @@ use crate::session::navigation::Fork;
 use crate::session::runner::SessionTransportEventSender;
 use crate::tool::command::{ShellProcess, ShellResult};
 
-use super::control::{SessionEngineCommand, SessionEngineControl};
+use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
 
-pub(super) struct UserShells {
+pub(in crate::session) struct UserShells {
     redactor: watch::Sender<Option<Arc<Redactor>>>,
     running: HashMap<String, RunningShell>,
 }
@@ -27,18 +27,18 @@ struct RunningShell {
 }
 
 impl UserShells {
-    pub(super) fn new(redactor: Option<Arc<Redactor>>) -> Self {
+    pub(in crate::session) fn new(redactor: Option<Arc<Redactor>>) -> Self {
         Self {
             redactor: watch::channel(redactor).0,
             running: HashMap::new(),
         }
     }
 
-    pub(super) fn set_redactor(&self, redactor: Option<Arc<Redactor>>) {
+    pub(in crate::session) fn set_redactor(&self, redactor: Option<Arc<Redactor>>) {
         self.redactor.send_replace(redactor);
     }
 
-    pub(super) fn accept(
+    pub(in crate::session) fn accept(
         &mut self,
         id: String,
         command: String,
@@ -120,19 +120,21 @@ impl UserShells {
                     .map(|(id, sequence)| (id.to_owned(), sequence)),
             )
         };
-        let process = ShellProcess::spawn(&command, root);
-        let _ = events.send(SessionTransportEvent::UserShellStarted {
-            id: id.clone(),
-            session_id: session_id.clone(),
-            command,
-            sequence,
-        });
+        let (start, process) = oneshot::channel::<Result<ShellProcess>>();
         let (cancel, receiver) = oneshot::channel();
         let transcript = Arc::clone(transcript);
-        let events = events.clone();
+        let started = SessionTransportEvent::UserShellStarted {
+            id: id.clone(),
+            session_id: session_id.clone(),
+            command: command.clone(),
+            sequence,
+        };
+        let output = events.clone();
         let controls = controls.clone();
         let task_id = id.clone();
         let task = tokio::spawn(async move {
+            let Ok(process) = process.await else { return };
+            let events = output;
             let mut emit = |stream, chunk| {
                 let _ = events.send(SessionTransportEvent::UserShellOutput {
                     id: task_id.clone(),
@@ -153,10 +155,6 @@ impl UserShells {
                     let mut recorder = transcript
                         .lock()
                         .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-                    ensure!(
-                        recorder.session_id() == session_id,
-                        "shell session changed before completion"
-                    );
                     recorder.record_user_shell_finished(
                         task_id.clone(),
                         stored_command,
@@ -190,10 +188,12 @@ impl UserShells {
                 task,
             },
         );
+        let _ = events.send(started);
+        let _ = start.send(ShellProcess::spawn(&command, root));
         Ok(checkout)
     }
 
-    pub(super) fn cancel(&mut self, id: &str) -> Result<()> {
+    pub(in crate::session) fn cancel(&mut self, id: &str) -> Result<()> {
         let running = self
             .running
             .get_mut(id)
@@ -204,14 +204,14 @@ impl UserShells {
         Ok(())
     }
 
-    pub(super) async fn finish(&mut self, id: &str) -> Result<()> {
+    pub(in crate::session) async fn finish(&mut self, id: &str) -> Result<()> {
         if let Some(mut running) = self.running.remove(id) {
             (&mut running.task).await?;
         }
         Ok(())
     }
 
-    pub(super) async fn shutdown(&mut self) -> Result<()> {
+    pub(in crate::session) async fn shutdown(&mut self) -> Result<()> {
         for running in self.running.values_mut() {
             if let Some(cancel) = running.cancel.take() {
                 let _ = cancel.send(());

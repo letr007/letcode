@@ -52,13 +52,14 @@ fn toml_path(path: &std::path::Path) -> String {
 
 #[cfg(unix)]
 async fn assert_background_shell_notifications(
+    ingress: &SessionEngineIngress,
     session_id: &str,
     events: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
 ) {
     let tools = crate::tool::ToolRegistry::default_tools();
     let mut context = crate::tool::ToolExecutionContext::default();
     context.session_id = Some(session_id.to_string());
-    context.can_background_shell = true;
+    context.shell_tasks = Some(Arc::new(ingress.handle().shell_tasks()));
     let result = tools
         .call_with_context(
             "shell__exec",
@@ -879,7 +880,7 @@ max_depth = 4
             #[cfg(unix)]
             {
                 let session_id = transcript.lock().unwrap().session_id().to_string();
-                assert_background_shell_notifications(&session_id, &mut events).await;
+                assert_background_shell_notifications(&ingress, &session_id, &mut events).await;
             }
             ingress.shutdown().unwrap();
             engine.join().await.unwrap();
@@ -1516,7 +1517,7 @@ base_url = "http://127.0.0.1:1"
             );
 
             #[cfg(unix)]
-            assert_background_shell_notifications(&resumed_session_id, &mut events).await;
+            assert_background_shell_notifications(&ingress, &resumed_session_id, &mut events).await;
             assert!(manager.get(&projection.session_id).is_none());
             let current = manager.get(&resumed_session_id).unwrap();
             assert_ne!(original.instance_id(), current.instance_id());
@@ -3437,19 +3438,22 @@ max_output_tokens = 4096
         .expect("background completion during an active turn timed out");
     }
 
-    fn shell_completion(session_id: String) -> SessionEngineCommand {
-        SessionEngineCommand::BackgroundShellCompleted {
-            outcome: crate::tool::background::TaskOutcome {
-                task_id: format!("background-{session_id}"),
-                session_id: Some(session_id),
-                command: "sleep 1".into(),
-                state: crate::tool::background::TaskState::Exited { code: Some(0) },
+    fn finish_background_shell(ingress: &SessionEngineIngress) {
+        use crate::tool::background::{ShellTerminal, ToolShellTasks};
+        let tasks = ingress.handle().shell_tasks();
+        let launch = tasks.reserve("sleep 1", None).unwrap();
+        tasks.promote(&launch.task_id).unwrap();
+        tasks.finished(
+            &launch.task_id,
+            ShellTerminal {
+                code: Some(0),
+                killed: None,
                 duration_ms: 1_000,
                 output_bytes: 12,
                 output_path: None,
                 preview: "shell output".into(),
             },
-        }
+        );
     }
 
     #[tokio::test]
@@ -3501,7 +3505,6 @@ max_output_tokens = 4096
             recorder.record_session_started("test/model").unwrap();
             recorder.record_user_message("earlier prompt").unwrap();
             recorder.record_assistant_message("earlier answer").unwrap();
-            let session_id = recorder.session_id().to_string();
             let transcript = Arc::new(StdMutex::new(recorder));
 
             let route = ModelRoute::new("test", "model");
@@ -3560,7 +3563,7 @@ max_output_tokens = 4096
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
 
-            ingress.submit_transitional(shell_completion(session_id)).unwrap();
+            finish_background_shell(&ingress);
             ingress.submit(SessionCommand::RenameSession("completion received".into())).unwrap();
             loop {
                 match events.recv().await.unwrap() {
@@ -3822,10 +3825,7 @@ max_output_tokens = 4096
                 SessionQueueItem::Prompt(next), SessionQueueItem::Setting(second),
                 SessionQueueItem::Configuration,
             ] if first.as_ref() == &SessionSetting::SetPermissionMode(PermissionMode::Auto) && next.id == "prompt-2" && second == first));
-            let session_id = transcript.lock().unwrap().session_id().to_owned();
-            ingress
-                .submit_transitional(shell_completion(session_id))
-                .unwrap();
+            finish_background_shell(&ingress);
             release.notify_one();
 
             let mut recorded_replies = Vec::new();
@@ -4376,8 +4376,7 @@ max_output_tokens = 4096
                 [queued("local input"), peer_input]
             };
             let [first, second] = commands;
-            let session_id = transcript.lock().unwrap().session_id().to_owned();
-            ingress.submit_transitional(shell_completion(session_id)).unwrap();
+            finish_background_shell(&ingress);
             ingress.submit_transitional(first).unwrap();
             ingress.submit_transitional(window_update(&config_path, 132_000)).unwrap();
             ingress.submit_transitional(second).unwrap();

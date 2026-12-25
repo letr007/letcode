@@ -372,6 +372,10 @@ impl Publication {
         }
     }
 
+    pub(super) fn is_closed(&self) -> bool {
+        self.0.lock().expect("session publication poisoned").closed
+    }
+
     pub(super) fn close(&self, reason: CloseReason<'_>) -> bool {
         let mut state = self.0.lock().expect("session publication poisoned");
         if matches!(reason, CloseReason::Delete) && (state.view.running || state.view.compacting) {

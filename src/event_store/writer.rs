@@ -392,6 +392,8 @@ pub(crate) fn requires_durable_commit(event: &TranscriptEvent) -> bool {
             | TranscriptEvent::TurnStarted(_)
             | TranscriptEvent::TurnFinalized(_)
             | TranscriptEvent::TurnInterrupted { .. }
+            | TranscriptEvent::BackgroundShellStarted { .. }
+            | TranscriptEvent::BackgroundShellFinished { .. }
             | TranscriptEvent::UserShellStarted { .. }
             | TranscriptEvent::UserShellFinished { .. }
             | TranscriptEvent::HistoryPublished(_)

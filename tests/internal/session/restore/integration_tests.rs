@@ -696,6 +696,9 @@ fn resume_commits_tasks_from_all_branches_after_the_launching_turn_ended() {
     recorder
         .record_subagent_started("run", &id, "turn-1", "child", "oracle", "inspect", 1)
         .unwrap();
+    recorder
+        .record_background_shell_started("bg-1".into(), "build".into())
+        .unwrap();
     recorder.record_turn_interrupted(Some(1)).unwrap();
     recorder
         .record_context_branch_created("other", "main", 2, None)
@@ -715,13 +718,16 @@ fn resume_commits_tasks_from_all_branches_after_the_launching_turn_ended() {
         &records[before..],
         [
             TranscriptRecord { event: TranscriptEvent::SubagentResult { run_id, status, .. }, context_branch_id: None, .. },
+            TranscriptRecord { event: TranscriptEvent::BackgroundShellFinished {
+                task_id, result: crate::event_store::BackgroundShellResult::Interrupted
+            }, context_branch_id: None, .. },
             TranscriptRecord { event: TranscriptEvent::UserShellFinished { id, command, result: Err(reason) }, context_branch_id: Some(branch), .. }
-        ] if run_id == "run" && status == "interrupted" && id == "shell" && command == "pwd"
+        ] if run_id == "run" && status == "interrupted" && task_id == "bg-1" && id == "shell" && command == "pwd"
             && reason.contains("Interrupted") && branch == "other"
     ));
     let journal = std::fs::read_to_string(path).unwrap();
     let commit: serde_json::Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
-    assert_eq!(commit["transaction_count"], 2);
+    assert_eq!(commit["transaction_count"], 3);
     drop(prepared);
 
     let reopened = prepare_resume_package(dir.path(), &id).unwrap();

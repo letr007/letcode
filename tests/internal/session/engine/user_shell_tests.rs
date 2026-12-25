@@ -374,6 +374,66 @@ async fn instruction_errors_preserve_input_and_each_turn_uses_one_snapshot() {
     .expect("instruction reload timed out");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn closing_a_session_stops_its_background_shell_and_preserves_the_outcome() {
+    use crate::event_store::BackgroundShellResult;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let harness = harness(FirstResponse::Text, None).await;
+        let handle = harness.ingress.handle();
+        let tasks = handle.shell_tasks();
+        let registry = crate::tool::ToolRegistry::default_tools();
+        let mut context = crate::tool::ToolExecutionContext::default();
+        context.session_id = Some(handle.id().to_owned());
+        context.shell_tasks = Some(Arc::new(tasks.clone()));
+        let result = registry.call_with_context(
+            "shell__exec",
+            json!({"command": r#"sleep 60 & echo "$$ $!""#, "background": true}),
+            context.clone(),
+        ).await;
+        let data = result.data.unwrap();
+        let id = data["task_id"].as_str().unwrap();
+        let log = PathBuf::from(data["output_path"].as_str().unwrap());
+        let exited = |pid: i32| {
+            (unsafe { libc::kill(pid, 0) != 0 })
+                && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        };
+        let descendant = loop {
+            let output = fs::read_to_string(&log).unwrap();
+            if let Some((leader, child)) = output.trim().split_once(' ')
+                && exited(leader.parse().unwrap())
+            {
+                break child.parse::<i32>().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        assert!(!exited(descendant));
+        harness.ingress.submit(SessionCommand::RunShell {
+            id: "queued".into(), command: "echo launched > queued".into(),
+        }).unwrap();
+        harness.ingress.shutdown().unwrap();
+        harness.engine.join().await.unwrap();
+        assert!(!harness.workspace.join("queued").exists());
+        assert!(!log.exists());
+        while !exited(descendant) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let records = read_records(harness.transcript.lock().unwrap().path()).unwrap();
+        let events = records.iter().filter_map(|record| match &record.event {
+            event @ (TranscriptEvent::BackgroundShellStarted { task_id, .. }
+                | TranscriptEvent::BackgroundShellFinished { task_id, .. }) if task_id == id => Some(event),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert!(matches!(events.as_slice(), [
+            TranscriptEvent::BackgroundShellStarted { .. },
+            TranscriptEvent::BackgroundShellFinished { result: BackgroundShellResult::Killed {reason, ..}, .. }
+        ] if reason == "cancelled"));
+        assert!(harness.requests.lock().unwrap().is_empty());
+        assert!(!registry.call_with_context("shell__output", json!({"task_id": id}), context).await.ok);
+        harness.stub.abort();
+    }).await.unwrap();
+}
+
 #[tokio::test]
 async fn closing_an_idle_session_cancels_background_experts_and_releases_the_transcript() {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -495,7 +555,7 @@ async fn check_earlier_background_results(interrupt: bool) {
         let tools = crate::tool::ToolRegistry::default_tools();
         let mut context = crate::tool::ToolExecutionContext::default();
         context.session_id = Some(session_id.clone());
-        context.can_background_shell = true;
+        context.shell_tasks = Some(Arc::new(harness.ingress.handle().shell_tasks()));
         let gate = harness.workspace.join("finish");
         let command = format!(
             "n=0; while [ ! -f '{}' ]; do n=$((n+1)); [ $n -le 100 ] || exit 1; sleep 0.05; done; printf ready",
@@ -605,7 +665,6 @@ async fn check_earlier_background_results(interrupt: bool) {
         harness.ingress.shutdown().unwrap();
         harness.engine.join().await.unwrap();
         harness.stub.abort();
-        crate::tool::background::end_session(&session_id);
     })
     .await
     .unwrap();

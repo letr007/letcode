@@ -38,7 +38,7 @@ pub(crate) enum SessionEngineCommand {
         result: Result<crate::subagent::SubagentRunSummary, String>,
     },
     BackgroundShellCompleted {
-        outcome: crate::tool::background::TaskOutcome,
+        outcome: crate::session::tasks::SessionShellOutcome,
     },
     SwarmMessageReady {
         root_session_id: String,
@@ -834,69 +834,6 @@ where
                 Some(SessionEngineControl::Shutdown) | None => return ManualCompactionOperation::Shutdown,
             },
             result = operation.as_mut() => return ManualCompactionOperation::Completed(result),
-        }
-    }
-}
-
-pub(crate) struct SubagentCancelSettle {
-    pub(crate) shutdown: bool,
-    pub(crate) settled: bool,
-    pub(crate) remaining_run_ids: Vec<String>,
-}
-
-pub(crate) async fn wait_for_subagent_cancel_settle<T, F>(
-    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
-    mut run: Pin<&mut F>,
-    subagent_runtime: &SubagentPool,
-    settle_timeout: Duration,
-) -> SubagentCancelSettle
-where
-    F: Future<Output = T> + ?Sized,
-{
-    let timeout = tokio::time::sleep(settle_timeout);
-    tokio::pin!(timeout);
-    let mut cancel_tick = tokio::time::interval(SUBAGENT_CANCEL_SETTLE_POLL_INTERVAL);
-    let mut shutdown = false;
-    let mut run_completed = false;
-    let mut control_open = true;
-
-    loop {
-        if !subagent_runtime.is_running() {
-            return SubagentCancelSettle {
-                shutdown,
-                settled: true,
-                remaining_run_ids: Vec::new(),
-            };
-        }
-
-        tokio::select! {
-            biased;
-            _ = &mut timeout => {
-                return SubagentCancelSettle {
-                    shutdown, settled: !subagent_runtime.is_running(),
-                    remaining_run_ids: subagent_runtime.active_jobs().into_iter().map(|job| job.run_id).collect(),
-                };
-            }
-            control = control_rx.recv(), if control_open => match control {
-                Some(SessionEngineControl::Interrupt) => {
-                    discard_queued_peer_messages(deferred_commands);
-                }
-                Some(SessionEngineControl::Shutdown) => shutdown = true,
-                None => {
-                    control_open = false;
-                    shutdown = true;
-                }
-                Some(SessionEngineControl::Command(command)) => {
-                    enqueue_deferred_command(deferred_commands, command);
-                }
-            },
-            _ = cancel_tick.tick() => {
-                // Re-signal in case the parent turn briefly recovered and
-                // attempted to start another subagent during cancellation.
-                subagent_runtime.cancel_active();
-            }
-            _ = run.as_mut(), if !run_completed => run_completed = true,
         }
     }
 }

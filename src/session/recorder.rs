@@ -3,11 +3,11 @@ use crate::context_tree::{
     ContextBlockRef, ContextNodeId, ContextNodeStatus, ContextSourceRef, ContextTreeOp,
 };
 use crate::event_store::{
-    ContextCompactionEvent, EventTransaction, EventWriter, HistorianExchangeEvent,
-    InternalContinuationSource, LlmRequestTelemetry, LlmRequestTelemetryPhase,
-    NormalizedSubagentInput, ProviderUsageCompleteness, ROOT_CONTEXT_BRANCH_ID,
-    StructuredSubagentResult, SwarmMember, ToolExecutionSummaryEvent, ToolResult,
-    TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord, TurnFinalizedEvent,
+    BackgroundShellResult, ContextCompactionEvent, EventTransaction, EventWriter,
+    HistorianExchangeEvent, InternalContinuationSource, LlmRequestTelemetry,
+    LlmRequestTelemetryPhase, NormalizedSubagentInput, ProviderUsageCompleteness,
+    ROOT_CONTEXT_BRANCH_ID, StructuredSubagentResult, SwarmMember, ToolExecutionSummaryEvent,
+    ToolResult, TranscriptAssistantTurn, TranscriptEvent, TranscriptRecord, TurnFinalizedEvent,
     ValidationAdvisory, read_records, truncate_text,
 };
 #[cfg(test)]
@@ -599,6 +599,31 @@ impl TranscriptRecorder {
             call_id: call_id.into(),
             name: name.into(),
         })
+    }
+
+    pub(crate) fn record_background_shell_started(
+        &mut self,
+        task_id: String,
+        command: String,
+    ) -> Result<Option<String>> {
+        let start = self.append_record(
+            TranscriptEvent::BackgroundShellStarted { task_id, command },
+            self.current_context_branch_id.clone(),
+        )?;
+        Ok(start.context_branch_id.clone())
+    }
+
+    pub(crate) fn record_background_shell_finished(
+        &mut self,
+        task_id: String,
+        result: BackgroundShellResult,
+        branch_id: Option<String>,
+    ) -> Result<()> {
+        self.append_record(
+            TranscriptEvent::BackgroundShellFinished { task_id, result },
+            branch_id,
+        )
+        .map(|_| ())
     }
 
     pub(crate) fn record_user_shell_started(

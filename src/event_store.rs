@@ -22,8 +22,8 @@ pub(crate) use record::{
     LogicalCheckpointRetainedItemV1,
 };
 pub use record::{
-    ContextCompactionEvent, ConversationMessage, ConversationRole, HistorianExchangeEvent,
-    HistoryNavigationOperation, LlmRequestErrorClass, LlmRequestTelemetry,
+    BackgroundShellResult, ContextCompactionEvent, ConversationMessage, ConversationRole,
+    HistorianExchangeEvent, HistoryNavigationOperation, LlmRequestErrorClass, LlmRequestTelemetry,
     LlmRequestTelemetryPhase, NormalizedSubagentInput, ProviderUsageCompleteness,
     StructuredSubagentResult, SubagentFailureKind, SubagentJob, SubagentRunSummary, SubagentStatus,
     SwarmMember, TokenUsageEstimate, ToolError, ToolExecutionSummaryEvent, ToolResult,

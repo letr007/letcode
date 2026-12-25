@@ -654,7 +654,7 @@ pub struct Agent {
     /// Run-local directory authorization for delegated children.
     subagent_path_scope: Option<Arc<SubagentPathScope>>,
     // Only the main session engine delivers background shell completions.
-    can_background_shell: bool,
+    pub(crate) shell_tasks: Option<Arc<dyn crate::tool::background::ToolShellTasks>>,
     compaction_config: CompactionConfig,
     pub(crate) historian_fallback_to_main: bool,
     inherited_main_route: Option<ModelRoute>,
@@ -920,7 +920,7 @@ impl AgentFactory {
                 .or_else(|| parent.primary_route.clone()),
             retry_config,
             tool_timeout_secs: parent.tool_timeout_secs,
-            can_background_shell: false,
+            shell_tasks: None,
             turn: TurnRuntimeState::default(),
             redaction_enabled: parent.redaction_enabled,
             next_turn_id: 0,
@@ -1488,7 +1488,7 @@ impl Agent {
             inherited_main_route: None,
             retry_config: RetryConfig::default(),
             tool_timeout_secs: Some(60),
-            can_background_shell: true,
+            shell_tasks: None,
             fake_client: None,
             fake_installation_id: crate::fake::synthetic_installation_id(),
             fake_config: crate::configuration::FakeConfig::default(),
@@ -2930,7 +2930,7 @@ impl Agent {
         let active_meta = self.active_model_metadata();
         context.allow_tool_result_images = active_meta.supports_input_images;
         context.allow_tool_result_pdf = active_meta.supports_input_pdf;
-        context.can_background_shell = self.can_background_shell;
+        context.shell_tasks = self.shell_tasks.clone();
         context.session_id = self.runtime_snapshot.session_id.clone();
         context.history_cursor = self.runtime_snapshot.session_id.as_ref().map(|session_id| {
             crate::context_history::HistoryCursor {
@@ -2979,7 +2979,7 @@ impl Agent {
             inherited_main_route: None,
             retry_config: self.retry_config.clone(),
             tool_timeout_secs: self.tool_timeout_secs,
-            can_background_shell: false,
+            shell_tasks: None,
             turn: TurnRuntimeState::default(),
             redaction_enabled: self.redaction_enabled,
             next_turn_id: 0,

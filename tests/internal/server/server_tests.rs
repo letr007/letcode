@@ -241,45 +241,25 @@ impl Drop for TestHarness {
 #[cfg(unix)]
 #[tokio::test]
 async fn cancelling_a_task_via_http_keeps_the_turn_and_returns_shell_wait_output() {
-    use crate::tool::background::{self, BackgroundEvent};
     use crate::tool::{ToolExecutionContext, ToolRegistry};
 
     let harness = TestHarness::start(Vec::new(), false, 5).await;
     let session = "sess-test-1";
-    let tx = harness.event_tx.clone();
-    background::set_notifier(
-        Some(session),
-        Arc::new(move |event| {
-            let _ = tx.send(match event {
-                BackgroundEvent::Started {
-                    task_id,
-                    session_id,
-                    command,
-                    title,
-                } => SessionTransportEvent::BackgroundShellStarted {
-                    task_id,
-                    session_id,
-                    command,
-                    title,
-                },
-                BackgroundEvent::Completed(result) => {
-                    SessionTransportEvent::BackgroundShellCompleted {
-                        task_id: result.task_id,
-                        session_id: result.session_id,
-                    }
-                }
-            });
-        }),
-    );
+    let tasks = harness
+        .bridge
+        .session_manager()
+        .get(session)
+        .unwrap()
+        .shell_tasks();
+    let mut context = ToolExecutionContext::default();
+    context.shell_tasks = Some(Arc::new(tasks.clone()));
+    context.session_id = Some(session.into());
     let registry = ToolRegistry::default_tools();
     let start = |command: &'static str| {
-        let mut context = ToolExecutionContext::default();
-        context.can_background_shell = true;
-        context.session_id = Some(session.into());
         registry.call_with_context(
             crate::tool_names::TOOL_SHELL_EXEC,
             json!({ "command": command, "background": true }),
-            context,
+            context.clone(),
         )
     };
     harness
@@ -323,9 +303,10 @@ async fn cancelling_a_task_via_http_keeps_the_turn_and_returns_shell_wait_output
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let result = registry
-                .call(
+                .call_with_context(
                     crate::tool_names::TOOL_SHELL_OUTPUT,
                     json!({"task_id": target}),
+                    context.clone(),
                 )
                 .await;
             if result.data.is_some_and(|data| {
@@ -356,9 +337,10 @@ async fn cancelling_a_task_via_http_keeps_the_turn_and_returns_shell_wait_output
         .unwrap();
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     let result = registry
-        .call(
+        .call_with_context(
             crate::tool_names::TOOL_SHELL_WAIT,
             json!({"task_id": target, "timeout_secs": 5}),
+            context,
         )
         .await;
     assert!(result.ok, "{result:?}");
@@ -367,7 +349,7 @@ async fn cancelling_a_task_via_http_keeps_the_turn_and_returns_shell_wait_output
     assert_eq!(output["reason"], "cancelled");
     assert_eq!(output["text"], "kept-output");
     wait_for_target(false).await;
-    background::end_session(session);
+    tasks.shutdown().await;
 }
 
 #[tokio::test]

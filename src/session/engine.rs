@@ -8,7 +8,6 @@ use std::sync::{
     Arc, Mutex as StdMutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 #[cfg(test)]
@@ -37,10 +36,10 @@ use super::handle::Lease;
 pub use super::handle::SessionEngineIngress;
 use super::navigation::Navigation;
 use super::subscription::{Publication, SessionTransportEventSender, SessionView};
+use super::tasks::{SessionShellOutcome, SessionShellTasks, UserShells, shutdown_shells};
 
 mod config_reload;
 mod control;
-mod shell;
 
 use crate::event_store::{
     ChildSessionSummary, TranscriptEvent, read_records, remove_empty_session_file,
@@ -48,17 +47,6 @@ use crate::event_store::{
 use crate::session::{TranscriptRecorder, sync_recorder_branch};
 pub(crate) use config_reload::*;
 pub(crate) use control::*;
-
-/// Maximum time to keep polling the parent run after signalling subagent
-/// cancellation so the subagent's completion teardown (cancelled terminal
-/// record, guard release) can run to completion. Bounded so a stuck subagent
-/// cannot block the engine forever.
-const SUBAGENT_CANCEL_SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// Poll interval while waiting for subagent cancellation to settle. Keeps the
-/// parent run polled (so the in-flight subagent future can settle) without
-/// busy-spinning.
-const SUBAGENT_CANCEL_SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Frontend-owned event stream emitted by the session engine.
 pub(crate) struct SessionEngineEventEgress {
@@ -325,7 +313,6 @@ impl SessionEngine {
                 })
             })
             .transpose()?;
-        register_background_shell_notifier(Some(ingress.handle().id()), &control_tx, &event_tx);
         let task = tokio::spawn(run_engine_loop(
             agent,
             Arc::clone(&transcript),
@@ -1385,6 +1372,9 @@ async fn run_engine_loop(
 ) {
     let mut interactions = lease.interactions();
     let mut agent = agent;
+    let mut model_shells = lease.0.handle().shell_tasks();
+    model_shells.set_redactor(agent.redactor());
+    agent.shell_tasks = Some(Arc::new(model_shells.clone()));
     let workspace = Arc::clone(agent.workspace());
     let peer_ingress = lease.0.clone();
     let peer_runtime = match async {
@@ -1461,7 +1451,7 @@ async fn run_engine_loop(
     let mut background_deliveries: HashMap<String, BackgroundDelivery> = HashMap::new();
     let mut pending_completions = VecDeque::new();
     let mut interrupted_revision = None;
-    let mut user_shells = shell::UserShells::new(agent.redactor());
+    let mut user_shells = UserShells::new(agent.redactor());
     let mut visible_child_session_id = None;
     let mut visible_child_view_state = None;
     let mut visible_child_view_cache = None;
@@ -1472,7 +1462,7 @@ async fn run_engine_loop(
         if deferred_commands.is_empty()
             && let Some(completion) = next_completion(
                 &mut pending_completions,
-                &transcript,
+                &model_shells,
                 &subagent_runtime,
                 &background_deliveries,
             )
@@ -1502,6 +1492,9 @@ async fn run_engine_loop(
                 let Some(idle_operation) = idle_operation else {
                     break;
                 };
+                if lease.is_closed() {
+                    break;
+                }
                 let command = match idle_operation {
                     IdleSessionOperation::Withdrawal(event) => {
                         let _ = session_transport_tx.send(event);
@@ -1547,6 +1540,7 @@ async fn run_engine_loop(
                         )));
                     } else {
                         user_shells.set_redactor(agent.redactor());
+                        model_shells.set_redactor(agent.redactor());
                         if reviewer_policy_changed(
                             &previous_expert_default_routes,
                             &config.expert_default_routes,
@@ -1813,7 +1807,7 @@ async fn run_engine_loop(
                     );
                     if result.is_ok() {
                         pending_completions.clear();
-                        close_shell_deliveries(&mut background_deliveries, &session_id);
+                        model_shells.close_deliveries();
                     }
                     let _ = reply.send(result);
                     continue;
@@ -1843,7 +1837,7 @@ async fn run_engine_loop(
                         match dispatch_result {
                             Ok(crate::session::coordinator::IdleDispatch::HistoryNavigated) => {
                                 pending_completions.clear();
-                                close_shell_deliveries(&mut background_deliveries, &peer_client.info().address.session_id);
+                                model_shells.close_deliveries();
                             }
                             Ok(_) => {}
                             Err(error) => {
@@ -1862,11 +1856,7 @@ async fn run_engine_loop(
                 }
 
                 if let SessionEngineCommand::BackgroundShellCompleted { outcome } = command {
-                    if observe_background_shell_completion(
-                        &transcript,
-                        &background_deliveries,
-                        &outcome,
-                    ) {
+                    if model_shells.should_deliver(&outcome) {
                         deferred_commands.push_front(SessionEngineCommand::ContinueSession(
                             BackgroundCompletion::Shell(outcome),
                         ));
@@ -2067,7 +2057,7 @@ async fn run_engine_loop(
                             continue;
                         }
                         pending_completions.clear();
-                        close_shell_deliveries(&mut background_deliveries, &session_id);
+                        model_shells.close_deliveries();
                         if let Some(tx) = reply {
                             let _ = tx.send(Ok(()));
                         }
@@ -2328,18 +2318,12 @@ async fn run_engine_loop(
                         );
                         let resumed_event_records = prepared_install.session().snapshot.records.clone();
                         let fast_mode_auto_disabled = prepared_install.fast_mode_auto_disabled();
-                        if let Err(error) = user_shells.shutdown().await {
+                        subagent_runtime.close_swarm_sessions();
+                        if let Err(error) = shutdown_shells(&mut user_shells, &model_shells).await {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
                             continue;
                         }
                         let token_usage = {
-                            if let Ok(old_session_id) = transcript
-                                .lock()
-                                .map(|recorder| recorder.session_id().to_string())
-                            {
-                                crate::tool::background::end_session(&old_session_id);
-                            }
-                            subagent_runtime.close_swarm_sessions();
                             if !subagent_runtime.wait_until_idle().await {
                                 let _ = session_transport_tx.send(SessionTransportEvent::Error(
                                     ErrorEvent::new("failed to cancel active subagents before resuming session"),
@@ -2370,11 +2354,9 @@ async fn run_engine_loop(
                             Ok(next) => next,
                             Err(_) => break,
                         };
-                        register_background_shell_notifier(
-                            agent.session_id(),
-                            &control_tx,
-                            &session_transport_tx,
-                        );
+                        model_shells = lease.0.handle().shell_tasks();
+                        model_shells.set_redactor(agent.redactor());
+                        agent.shell_tasks = Some(Arc::new(model_shells.clone()));
                         if agent.subagents_policy().mode == crate::configuration::SubagentMode::Swarm {
                             if let Err(error) = subagent_runtime.resume_swarm(&config.sessions_dir, &resumed_event_records) {
                                 let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("failed to open resumed swarm: {error}"))));
@@ -2515,17 +2497,11 @@ async fn run_engine_loop(
                                 .map(|(name, route)| (name.clone(), route.display_name()))
                                 .collect(),
                         };
-                        if let Err(error) = user_shells.shutdown().await {
+                        subagent_runtime.close_swarm_sessions();
+                        if let Err(error) = shutdown_shells(&mut user_shells, &model_shells).await {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
                             continue;
                         }
-                        if let Ok(old_session_id) = transcript
-                            .lock()
-                            .map(|recorder| recorder.session_id().to_string())
-                        {
-                            crate::tool::background::end_session(&old_session_id);
-                        }
-                        subagent_runtime.close_swarm_sessions();
                         if !subagent_runtime.wait_until_idle().await {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(
                                 ErrorEvent::new("failed to cancel active subagents before starting new session"),
@@ -2555,11 +2531,9 @@ async fn run_engine_loop(
                             Ok(next) => next,
                             Err(_) => break,
                         };
-                        register_background_shell_notifier(
-                            agent.session_id(),
-                            &control_tx,
-                            &session_transport_tx,
-                        );
+                        model_shells = lease.0.handle().shell_tasks();
+                        model_shells.set_redactor(agent.redactor());
+                        agent.shell_tasks = Some(Arc::new(model_shells.clone()));
                         let inherited_reasoning_effort = agent.reasoning_effort();
                         if let Err(error) = transcript
                             .lock()
@@ -2760,11 +2734,6 @@ async fn run_engine_loop(
                                 let is_shutdown =
                                     matches!(outcome, ActiveSessionOperation::Shutdown);
                                 if let Some(historian) = &historian_control { historian.cancel(); }
-                                // Capture the interrupt request while the subagent is
-                                // still active so the visible child session can be
-                                // reported. Then signal cancellation and poll the run
-                                // until the in-flight subagent's completion teardown
-                                // (cancelled terminal record, guard release) settles.
                                 let interrupt = match derive_interrupt_request(
                                     &transcript,
                                     &subagent_runtime,
@@ -2782,24 +2751,10 @@ async fn run_engine_loop(
                                     discard_queued_peer_messages(&mut parked_commands);
                                 }
                                 interrupted = Some(interrupt);
-                                if is_shutdown { subagent_runtime.cancel_active(); }
-                                if is_shutdown && subagent_runtime.is_running() {
-                                    let settlement = wait_for_subagent_cancel_settle(
-                                        &mut control_rx,
-                                        &mut deferred_commands,
-                                        run.as_mut(),
-                                        &subagent_runtime,
-                                        SUBAGENT_CANCEL_SETTLE_TIMEOUT,
-                                    )
-                                    .await;
-                                    shutdown = is_shutdown || settlement.shutdown;
-                                    if !settlement.settled {
-                                        let residual_runs = settlement.remaining_run_ids;
-                                        let detail = if residual_runs.is_empty() { "pending member recovery owners".to_string() } else { format!("run_ids: {}", residual_runs.join(", ")) };
-                                        let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(format!("subagent cancellation did not settle within the bounded wait; remaining {detail}"))));
-                                    }
-                                } else {
-                                    shutdown = is_shutdown;
+                                shutdown = is_shutdown;
+                                if shutdown {
+                                    subagent_runtime.close_swarm_sessions();
+                                    model_shells.cancel_all();
                                 }
                                 break;
                             }
@@ -2818,7 +2773,7 @@ async fn run_engine_loop(
                                     Ok(Next::SwitchInput)
                                 } else if request.can_continue && request.kind != Boundary::Recovery {
                                     deliver_completions(
-                                        &mut pending_completions, &transcript, &subagent_runtime,
+                                        &mut pending_completions, &model_shells, &transcript, &subagent_runtime,
                                         &mut background_deliveries, turn_redactor.as_deref(),
                                         &turn_continuation_queue,
                                     ).map(|()| Next::Continue)
@@ -2899,6 +2854,7 @@ async fn run_engine_loop(
                                     result,
                                 }) => {
                                     if generation != subagent_runtime.swarm_generation(&parent_session_id) { continue; }
+                                    forward_queued_runner_events(&mut runner_event_rx, &session_transport_tx);
                                     if !observe_background_subagent_completion(
                                         &transcript,
                                         &subagent_runtime,
@@ -2942,7 +2898,7 @@ async fn run_engine_loop(
                 if let Some(interrupt) = &interrupted {
                     pending_completions.clear();
                     interrupted_revision = Some(interrupt.transcript_revision);
-                    close_shell_deliveries(&mut background_deliveries, &peer_client.info().address.session_id);
+                    model_shells.close_deliveries();
                 }
                 if let Some(error) = &interrupt_failure {
                     let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.clone())));
@@ -3188,7 +3144,7 @@ async fn run_engine_loop(
         historian.cancel();
     }
     subagent_runtime.close_swarm_sessions();
-    if let Err(error) = user_shells.shutdown().await {
+    if let Err(error) = shutdown_shells(&mut user_shells, &model_shells).await {
         tracing::warn!(%error, "user shell shutdown failed");
     }
     if let Some(mut receiver) = mcp_tools_rx {
@@ -3206,7 +3162,7 @@ async fn run_engine_loop(
 
 #[derive(Debug)]
 pub(crate) enum BackgroundCompletion {
-    Shell(crate::tool::background::TaskOutcome),
+    Shell(SessionShellOutcome),
     Subagent(Result<crate::subagent::SubagentRunSummary, String>),
 }
 
@@ -3255,15 +3211,13 @@ impl BackgroundCompletion {
 
 fn next_completion(
     pending: &mut VecDeque<BackgroundCompletion>,
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
+    model_shells: &SessionShellTasks,
     subagents: &SubagentPool,
     deliveries: &HashMap<String, BackgroundDelivery>,
 ) -> Option<BackgroundCompletion> {
     while let Some(completion) = pending.pop_front() {
         match &completion {
-            BackgroundCompletion::Shell(outcome)
-                if !observe_background_shell_completion(transcript, deliveries, outcome) =>
-            {
+            BackgroundCompletion::Shell(outcome) if !model_shells.should_deliver(outcome) => {
                 continue;
             }
             BackgroundCompletion::Subagent(Ok(result))
@@ -3282,13 +3236,14 @@ fn next_completion(
 
 fn deliver_completions(
     pending: &mut VecDeque<BackgroundCompletion>,
+    model_shells: &SessionShellTasks,
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
     subagents: &SubagentPool,
     deliveries: &mut HashMap<String, BackgroundDelivery>,
     redactor: Option<&crate::redact::Redactor>,
     queue: &StdMutex<crate::agent::TurnContinuationQueue>,
 ) -> Result<()> {
-    while let Some(completion) = next_completion(pending, transcript, subagents, deliveries) {
+    while let Some(completion) = next_completion(pending, model_shells, subagents, deliveries) {
         let (mut text, source) = completion.message();
         if let Some(redactor) = redactor {
             let session_id = transcript
@@ -3337,12 +3292,6 @@ impl BackgroundDelivery {
 
     fn close_delivery(&mut self) {
         self.delivery_closed = true;
-    }
-}
-
-fn close_shell_deliveries(deliveries: &mut HashMap<String, BackgroundDelivery>, session_id: &str) {
-    for task_id in crate::tool::background::session_task_ids(session_id) {
-        deliveries.entry(task_id).or_default().close_delivery();
     }
 }
 
@@ -3418,72 +3367,16 @@ pub(crate) fn observe_background_subagent_completion(
     true
 }
 
-fn register_background_shell_notifier(
-    session_id: Option<&str>,
-    control_tx: &mpsc::UnboundedSender<SessionEngineControl>,
-    event_tx: &SessionTransportEventSender,
-) {
-    let control_tx = control_tx.clone();
-    let event_tx = event_tx.clone();
-    crate::tool::background::set_notifier(
-        session_id,
-        Arc::new(move |event| match event {
-            crate::tool::background::BackgroundEvent::Started {
-                task_id,
-                session_id,
-                command,
-                title,
-            } => {
-                let _ = event_tx.send(SessionTransportEvent::BackgroundShellStarted {
-                    task_id,
-                    session_id,
-                    command,
-                    title,
-                });
-            }
-            crate::tool::background::BackgroundEvent::Completed(outcome) => {
-                let _ = event_tx.send(SessionTransportEvent::BackgroundShellCompleted {
-                    task_id: outcome.task_id.clone(),
-                    session_id: outcome.session_id.clone(),
-                });
-                let _ = control_tx.send(SessionEngineControl::Command(
-                    SessionEngineCommand::BackgroundShellCompleted { outcome },
-                ));
-            }
-        }),
-    );
-}
-
-pub(crate) fn observe_background_shell_completion(
-    transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    background_deliveries: &HashMap<String, BackgroundDelivery>,
-    outcome: &crate::tool::background::TaskOutcome,
-) -> bool {
-    let current_session_id = transcript
-        .lock()
-        .map(|recorder| recorder.session_id().to_string())
-        .unwrap_or_default();
-    if outcome.session_id.as_deref() != Some(current_session_id.as_str()) {
-        return false;
-    }
-    background_deliveries
-        .get(&outcome.task_id)
-        .is_none_or(|delivery| !delivery.delivery_closed)
-        && crate::tool::background::should_deliver_completion(outcome)
-}
-
-pub(crate) fn format_background_shell_completion(
-    outcome: &crate::tool::background::TaskOutcome,
-) -> String {
-    use crate::tool::background::TaskState;
+pub(crate) fn format_background_shell_completion(outcome: &SessionShellOutcome) -> String {
+    use crate::tool::background::ShellTaskState;
     let state = match &outcome.state {
-        TaskState::Running => "running".to_string(),
-        TaskState::Exited { code } => format!(
+        ShellTaskState::Running => "running".to_string(),
+        ShellTaskState::Exited { code } => format!(
             "exited (code {})",
             code.map(|code| code.to_string())
                 .unwrap_or_else(|| "none".to_string())
         ),
-        TaskState::Killed { reason } => format!("killed ({reason})"),
+        ShellTaskState::Killed { reason } => format!("killed ({reason})"),
     };
     format!(
         "A background shell command reached a terminal state.\n\ntask_id: {}\ncommand: {}\nstate: {}\nduration_ms: {}\noutput_bytes: {}\noutput_path: {}\n\n{}\n\nContinue the user's task using this result. Do not repeat work already completed.",

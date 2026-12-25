@@ -20,7 +20,6 @@ use crate::session::engine::{
     manual_compaction_session_token_usage, next_idle_session_operation, park_active_turn_command,
     record_interrupt_transcript, rehydrate_agent_from_transcript, run_manual_compaction,
     select_active_session_operation, select_manual_compaction_operation,
-    wait_for_subagent_cancel_settle,
 };
 use crate::session::restore::restored_session_token_usage;
 use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning, ModelCatalogUpdatedEvent};

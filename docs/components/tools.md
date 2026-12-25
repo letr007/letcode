@@ -113,7 +113,8 @@ Tool 报告操作的执行状态。已执行（`Executed`）表示处理器运�
 - `src/tool/subagent.rs` 生成当前会话可用的委派和任务控制工具定义，解析调用参数。
 - `src/tool/delegation.rs` 规范化委派输入，检查操作路径的作用域。
 - `src/tool/fs.rs`、`src/tool/apply_patch.rs`：提供文件系统操作与代码补丁处理器。
-- `src/tool/command.rs`：负责系统命令执行、输出流式捕获、超时监控与进程清理。
+- `src/tool/command.rs` 执行命令，捕获输出，处理超时和进程清理。
+- `src/tool/background.rs` 提供 Shell 执行句柄，保存后台命令的输出窗口。
 - `src/tool/workflow.rs`、`src/tool/memory.rs`、`src/tool/config_validate.rs`：实现待办事项、项目记忆与配置校验工具。
 - `src/tool/code_analysis.rs`、`src/tool/search.rs`：提供代码语法树分析与文本搜索工具。
 - `src/tool/git.rs`、`src/tool/web_fetch.rs`、`src/tool/question.rs`：实现版本控制、网页拉取与交互提问工具。

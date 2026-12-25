@@ -14,8 +14,11 @@ export function TaskTray(props: TaskTrayProps) {
   const [open, setOpen] = createSignal(true);
   const [expandedIds, setExpandedIds] = createSignal<Record<string, boolean>>({});
   const tasks = () => store.snapshot?.tasks ?? [];
-  const taskKey = (task: RunningTaskView) => `${task.kind}:${task.id}`;
+  const taskKey = (task: RunningTaskView) => JSON.stringify([task.kind, task.id, task.stop_id]);
   const rendered = useLeavingList(tasks, taskKey);
+  const rows = () => rendered().filter((task) =>
+    task.kind !== "subagent" || task.stop_id || !rendered.isLeaving(task),
+  );
   const [requests, setRequests] = createSignal<Record<string, "pending" | "failed">>({});
   const instanceId = () => store.snapshot?.instance_id;
   const requestKey = (id: string | undefined, task: RunningTaskView) => JSON.stringify([id, task.kind, task.stop_id]);
@@ -47,7 +50,7 @@ export function TaskTray(props: TaskTrayProps) {
   }
 
   return (
-    <Show when={rendered().length > 0}>
+    <Show when={rows().length > 0}>
       <div class="text-xs">
         <button
           type="button"
@@ -88,7 +91,7 @@ export function TaskTray(props: TaskTrayProps) {
         <div class="accordion-grid" data-open={open() ? "true" : "false"}>
           <div class="accordion-inner">
             <div class="max-h-44 divide-y divide-[var(--border-subtle)] overflow-y-auto border-t border-[var(--border-subtle)]">
-              <For each={rendered()}>
+              <For each={rows()}>
                 {(task) => {
                   const isExpanded = () => Boolean(expandedIds()[taskKey(task)]);
                   const request = () => requests()[requestKey(instanceId(), task)];

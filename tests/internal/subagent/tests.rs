@@ -752,11 +752,6 @@ mod integration_tests {
 
     #[tokio::test]
     async fn cancel_active_covers_starting_reservations() {
-        use crate::session::engine::{
-            SessionEngineCommand, SessionEngineControl, wait_for_subagent_cancel_settle,
-        };
-        use std::collections::VecDeque;
-        use std::time::Duration;
         let runtime = SubagentPool::new();
         let reservation = runtime.starting_reservation_for_test();
         let run_id = reservation.run_id().to_string();
@@ -764,72 +759,14 @@ mod integration_tests {
         let cancel_rx = reservation.activate();
         assert!(cancel_rx.await.is_ok());
 
-        for (settles, requests_shutdown) in
-            [(true, false), (true, true), (false, false), (false, true)]
-        {
-            let runtime = SubagentPool::new();
-            let reservation = runtime.starting_reservation_for_test();
-            let run_id = reservation.run_id().to_string();
-            runtime.cancel_active();
-            let (control, mut control_rx) = tokio::sync::mpsc::unbounded_channel();
-            control
-                .send(SessionEngineControl::Command(
-                    SessionEngineCommand::SetModel("queued".into()),
-                ))
-                .unwrap();
-            if requests_shutdown {
-                control.send(SessionEngineControl::Shutdown).unwrap();
-            }
-            let (parent_done, parent_done_rx) = oneshot::channel();
-            let (release, release_rx) = oneshot::channel();
-            let worker = tokio::spawn(async move {
-                parent_done_rx.await.unwrap();
-                if !settles {
-                    release_rx.await.unwrap();
-                }
-                drop(reservation);
-            });
-            let parent = async move {
-                parent_done.send(()).unwrap();
-            };
-            tokio::pin!(parent);
-            let mut deferred = VecDeque::new();
-            let result = wait_for_subagent_cancel_settle(
-                &mut control_rx,
-                &mut deferred,
-                parent.as_mut(),
-                &runtime,
-                Duration::from_millis(200),
-            )
-            .await;
-            assert_eq!(result.shutdown, requests_shutdown);
-            assert_eq!(result.settled, settles);
-            assert_eq!(
-                result.remaining_run_ids,
-                if settles {
-                    Vec::new()
-                } else {
-                    vec![run_id.clone()]
-                }
-            );
-            assert!(
-                matches!(deferred.pop_front(), Some(SessionEngineCommand::SetModel(model)) if model == "queued")
-            );
-            assert!(deferred.is_empty());
-            if !settles {
-                assert_eq!(
-                    runtime
-                        .active_jobs()
-                        .into_iter()
-                        .map(|job| job.run_id)
-                        .collect::<Vec<_>>(),
-                    [run_id]
-                );
-                release.send(()).unwrap();
-            }
-            worker.await.unwrap();
-            assert!(!runtime.is_running());
-        }
+        let runtime = SubagentPool::new();
+        let reservation = runtime.starting_reservation_for_test();
+        runtime.cancel_active();
+        let mut idle = Box::pin(runtime.idle());
+        assert!(futures_util::poll!(idle.as_mut()).is_pending());
+        drop(reservation);
+        idle.await;
+        assert!(!runtime.is_running());
     }
 
     #[tokio::test]

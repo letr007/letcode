@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -17,7 +17,10 @@ use tracing::{debug, warn};
 use super::process_tree::ManagedChild;
 
 use super::args::{optional_bool, optional_string, optional_usize, required_string};
-use super::background::{self, OutputSink, TERMINAL_PREVIEW_BYTES};
+use super::background::{
+    OutputSink, ShellLaunch, ShellOutputChunk, ShellPromotion, ShellRun, ShellTaskState,
+    ShellTerminal, TERMINAL_PREVIEW_BYTES, ToolShellHandle, ToolShellTasks,
+};
 use super::delegation::optional_u64;
 use super::fold_artifact::{
     COMMAND_ARTIFACT_DIR, FOLD_PREVIEW_CHARS, FOLD_THRESHOLD_BYTES, fold_preview, write_artifact,
@@ -99,8 +102,7 @@ impl ToolHandler for RunCommandTool {
         let timeout_secs = command_timeout_secs(&args)?;
         let background = optional_bool(&args, "background").unwrap_or(false);
         let title = command_title(&args);
-        let can_background = context.can_background_shell && context.session_id.is_some();
-        if background && !can_background {
+        if background && context.shell_tasks.is_none() {
             return Err(anyhow!(
                 "background shell requires a session that receives completions"
             ));
@@ -110,9 +112,8 @@ impl ToolHandler for RunCommandTool {
             command,
             timeout_secs,
             background,
-            can_background,
             title.as_deref(),
-            context.session_id.as_deref(),
+            context.shell_tasks,
             emit,
         )
         .await
@@ -282,8 +283,6 @@ struct ProcessExit {
 // Dropping the guard aborts the driver, which terminates the process group.
 struct ForegroundGuard {
     handle: Option<tokio::task::JoinHandle<()>>,
-    task_id: String,
-    promotable: Arc<AtomicBool>,
 }
 
 impl ForegroundGuard {
@@ -294,8 +293,6 @@ impl ForegroundGuard {
 
 impl Drop for ForegroundGuard {
     fn drop(&mut self) {
-        self.promotable.store(false, Ordering::Relaxed);
-        background::discard_pending(&self.task_id);
         if let Some(handle) = self.handle.take() {
             handle.abort();
         }
@@ -311,52 +308,62 @@ async fn run_shell(
     command: &str,
     timeout_secs: u64,
     background: bool,
-    can_background: bool,
     title: Option<&str>,
-    session_id: Option<&str>,
+    tasks: Option<Arc<dyn ToolShellTasks>>,
     emit: ToolOutputEmitter<'_>,
 ) -> Result<ToolResult> {
-    let (shell, mut child) = spawn_workspace_shell(command, root)
-        .with_context(|| format!("failed to spawn shell command: {command}"))?;
-    debug!(command = %command, shell = %shell, "running streaming workspace shell command");
-    let stdout = child
-        .take_stdout()
-        .ok_or_else(|| anyhow!("failed to capture command stdout"))?;
-    let stderr = child
-        .take_stderr()
-        .ok_or_else(|| anyhow!("failed to capture command stderr"))?;
-
-    let task_id = background::allocate_id();
-    let sink = Arc::new(Mutex::new(OutputSink::new(task_id.clone())));
+    let (mut local, launch) = match &tasks {
+        Some(tasks) => (None, tasks.reserve(command, title)?),
+        None => {
+            let id = format!("fg-{}", getrandom::u64().expect("shell output identifier"));
+            let (handle, launch) = ToolShellHandle::prepare(id);
+            (Some(handle), launch)
+        }
+    };
+    let ShellLaunch {
+        task_id,
+        sink,
+        cancel,
+        finished,
+    } = launch;
+    let mut execution = ShellRun {
+        tasks: tasks.clone(),
+        task_id: task_id.clone(),
+        finished: Some(finished),
+    };
+    let promoted = if let Some(tasks) = tasks.as_deref().filter(|_| background) {
+        promote(tasks, &task_id, &sink)? == ShellPromotion::Registered
+    } else {
+        false
+    };
+    let (shell, child, stdout, stderr) = (|| -> Result<_> {
+        let (shell, mut child) = spawn_workspace_shell(command, root)
+            .with_context(|| format!("failed to spawn shell command: {command}"))?;
+        let stdout = child
+            .take_stdout()
+            .ok_or_else(|| anyhow!("failed to capture command stdout"))?;
+        let stderr = child
+            .take_stderr()
+            .ok_or_else(|| anyhow!("failed to capture command stderr"))?;
+        Ok((shell, child, stdout, stderr))
+    })()
+    .inspect_err(|error| execution.failed(error))?;
+    debug!(shell = %shell, "running streaming workspace shell command");
     let (delta_tx, mut delta_rx) = mpsc::unbounded_channel();
     let (done_tx, mut done_rx) = oneshot::channel();
-    let (cancel_tx, cancel_rx) = oneshot::channel();
-    let started = Instant::now();
-
-    let mut cancel_tx = Some(cancel_tx);
-    let promoted = background
-        && can_background
-        && promote(&task_id, session_id, command, title, &sink, &mut cancel_tx)
-            == background::RegisterOutcome::Registered;
-    let promotable = Arc::new(AtomicBool::new(can_background && !promoted));
-
     let mut run = ForegroundGuard {
         handle: Some(tokio::spawn(drive_process(
-            task_id.clone(),
+            execution,
             child,
             stdout,
             stderr,
             Arc::clone(&sink),
             delta_tx,
             done_tx,
-            cancel_rx,
-            started,
-            Arc::clone(&promotable),
+            cancel,
+            Instant::now(),
         ))),
-        task_id: task_id.clone(),
-        promotable: Arc::clone(&promotable),
     };
-
     let mut stdout_acc = StreamAccumulator::new();
     let mut stderr_acc = StreamAccumulator::new();
 
@@ -383,16 +390,13 @@ async fn run_shell(
                 return Ok(exited_result(command, shell, exit, &stdout_acc, &stderr_acc));
             }
             _ = &mut deadline => {
-                if can_background {
-                    match promote(&task_id, session_id, command, title, &sink, &mut cancel_tx) {
-                        background::RegisterOutcome::Registered => {
+                if let Some(tasks) = tasks.as_deref() {
+                    match promote(tasks, &task_id, &sink)? {
+                        ShellPromotion::Registered => {
                             run.disarm();
                             return Ok(background_result(&task_id, command, shell, &sink));
                         }
-                        background::RegisterOutcome::AlreadyCompleted => {
-                            if let Some(path) = lock_sink(&sink).output_path() {
-                                let _ = std::fs::remove_file(path);
-                            }
+                        ShellPromotion::AlreadyCompleted => {
                             let exit = done_rx.await.ok();
                             drain_delta(&mut delta_rx, &mut stdout_acc, &mut stderr_acc);
                             return Ok(exited_result(
@@ -403,13 +407,13 @@ async fn run_shell(
                                 &stderr_acc,
                             ));
                         }
-                        background::RegisterOutcome::Rejected => {}
+                        ShellPromotion::Rejected => {}
                     }
                 }
-                if let Some(tx) = cancel_tx.take() {
-                    let _ = tx.send(());
+                if let Some(handle) = &mut local {
+                    handle.cancel();
                 }
-                let reason = if can_background {
+                let reason = if tasks.is_some() {
                     "background_capacity_exceeded"
                 } else {
                     "background_unavailable"
@@ -427,7 +431,7 @@ async fn run_shell(
 }
 
 async fn drive_process(
-    task_id: String,
+    execution: ShellRun,
     mut child: ManagedChild,
     stdout: tokio::process::ChildStdout,
     stderr: tokio::process::ChildStderr,
@@ -436,50 +440,38 @@ async fn drive_process(
     done_tx: oneshot::Sender<ProcessExit>,
     cancel_rx: oneshot::Receiver<()>,
     started: Instant,
-    promotable: Arc<AtomicBool>,
 ) {
-    let stdout_task = tokio::spawn(read_command_stream(
+    let stdout = read_command_stream(
         ToolOutputStream::Stdout,
         stdout,
         Arc::clone(&sink),
         delta_tx.clone(),
-    ));
-    let stderr_task = tokio::spawn(read_command_stream(
+    );
+    let stderr = read_command_stream(
         ToolOutputStream::Stderr,
         stderr,
         Arc::clone(&sink),
-        delta_tx.clone(),
-    ));
-    drop(delta_tx);
-
-    let mut cancelled = false;
-    let waited = tokio::select! {
-        status = child.wait() => Some(status),
-        _ = cancel_rx => {
-            cancelled = true;
-            None
-        }
+        delta_tx,
+    );
+    let completed = tokio::select! {
+        (status, (), ()) = async { tokio::join!(child.wait(), stdout, stderr) } => Some(status),
+        _ = cancel_rx => None,
     };
-    let exit = if cancelled {
-        ProcessExit {
+    let exit = match completed {
+        Some(Ok(status)) => ProcessExit {
+            status: Some(status),
+            killed: None,
+        },
+        Some(Err(_)) => ProcessExit {
+            status: None,
+            killed: Some("wait_failed".into()),
+        },
+        None => ProcessExit {
             status: child.terminate_and_wait().await.ok(),
-            killed: Some("cancelled".to_string()),
-        }
-    } else {
-        match waited {
-            Some(Ok(status)) => ProcessExit {
-                status: Some(status),
-                killed: None,
-            },
-            _ => ProcessExit {
-                status: None,
-                killed: Some("wait_failed".to_string()),
-            },
-        }
+            killed: Some("cancelled".into()),
+        },
     };
     child.disarm();
-    let _ = stdout_task.await;
-    let _ = stderr_task.await;
 
     let (preview, total, path) = {
         let mut guard = lock_sink(&sink);
@@ -489,32 +481,15 @@ async fn drive_process(
             guard.output_path(),
         )
     };
-    let state = match (exit.killed.as_deref(), exit.status) {
-        (Some(reason), _) => background::TaskState::Killed {
-            reason: reason.to_string(),
-        },
-        (None, Some(status)) => background::TaskState::Exited {
-            code: status.code(),
-        },
-        (None, None) => background::TaskState::Killed {
-            reason: "unknown".to_string(),
-        },
-    };
-    let duration_ms = started.elapsed().as_millis() as u64;
-    if background::complete(
-        &task_id,
-        state,
-        duration_ms,
-        total,
-        path.clone(),
+    drop(sink);
+    execution.finish(ShellTerminal {
+        code: exit.status.and_then(|status| status.code()),
+        killed: exit.killed.clone(),
+        duration_ms: started.elapsed().as_millis() as u64,
+        output_bytes: total,
+        output_path: path,
         preview,
-        &promotable,
-    )
-    .is_none()
-        && let Some(path) = path
-    {
-        let _ = std::fs::remove_file(path);
-    }
+    });
     let _ = done_tx.send(exit);
 }
 
@@ -532,24 +507,12 @@ fn drain_delta(
 }
 
 fn promote(
+    tasks: &dyn ToolShellTasks,
     task_id: &str,
-    session_id: Option<&str>,
-    command: &str,
-    title: Option<&str>,
     sink: &Arc<Mutex<OutputSink>>,
-    cancel_tx: &mut Option<oneshot::Sender<()>>,
-) -> background::RegisterOutcome {
-    if cancel_tx.is_none() || !background::has_capacity(session_id) {
-        return background::RegisterOutcome::Rejected;
-    }
-    let log = {
-        let mut guard = lock_sink(sink);
-        if guard.persist().is_err() {
-            return background::RegisterOutcome::Rejected;
-        }
-        guard.state()
-    };
-    background::register(task_id, session_id, command, title, log, cancel_tx)
+) -> Result<ShellPromotion> {
+    lock_sink(sink).persist()?;
+    tasks.promote(task_id)
 }
 
 fn background_result(
@@ -560,7 +523,6 @@ fn background_result(
 ) -> ToolResult {
     let (path, preview, total) = {
         let mut guard = lock_sink(sink);
-        let _ = guard.persist();
         (
             guard.output_path(),
             guard.tail(FOLD_PREVIEW_CHARS),
@@ -683,11 +645,11 @@ async fn read_command_stream<R>(
     }
 }
 
-fn chunk_result(task_id: &str, chunk: &background::OutputChunk) -> Value {
+fn chunk_result(task_id: &str, chunk: &ShellOutputChunk) -> Value {
     let (exit_code, reason) = match &chunk.state {
-        background::TaskState::Exited { code } => (*code, None),
-        background::TaskState::Killed { reason } => (None, Some(reason.clone())),
-        background::TaskState::Running => (None, None),
+        ShellTaskState::Exited { code } => (*code, None),
+        ShellTaskState::Killed { reason } => (None, Some(reason.clone())),
+        ShellTaskState::Running => (None, None),
     };
     json!({
         "task_id": task_id,
@@ -734,9 +696,21 @@ impl ToolHandler for ShellOutputTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
+        self.execute_with_context(args, ToolExecutionContext::default())
+            .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        args: Value,
+        context: ToolExecutionContext,
+    ) -> Result<Value> {
         let task_id = required_string(&args, "task_id")?;
+        let tasks = context
+            .shell_tasks
+            .ok_or_else(|| anyhow!("unknown background task: {task_id}"))?;
         let offset = optional_usize(&args, "offset").unwrap_or(0) as u64;
-        let chunk = background::read_output(task_id, offset, MAX_OUTPUT_CHUNK_BYTES)?;
+        let chunk = tasks.output(task_id, offset, MAX_OUTPUT_CHUNK_BYTES)?;
         Ok(chunk_result(task_id, &chunk))
     }
 }
@@ -774,14 +748,27 @@ impl ToolHandler for ShellWaitTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
+        self.execute_with_context(args, ToolExecutionContext::default())
+            .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        args: Value,
+        context: ToolExecutionContext,
+    ) -> Result<Value> {
         let task_id = required_string(&args, "task_id")?;
+        let tasks = context
+            .shell_tasks
+            .ok_or_else(|| anyhow!("unknown background task: {task_id}"))?;
         let timeout_secs = command_timeout_secs(&args)?;
-        let chunk = background::wait_for_output(
-            task_id,
-            Duration::from_secs(timeout_secs),
-            MAX_OUTPUT_CHUNK_BYTES,
-        )
-        .await?;
+        let chunk = tasks
+            .wait(
+                task_id,
+                Duration::from_secs(timeout_secs),
+                MAX_OUTPUT_CHUNK_BYTES,
+            )
+            .await?;
         Ok(chunk_result(task_id, &chunk))
     }
 }
@@ -813,8 +800,20 @@ impl ToolHandler for ShellCancelTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
+        self.execute_with_context(args, ToolExecutionContext::default())
+            .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        args: Value,
+        context: ToolExecutionContext,
+    ) -> Result<Value> {
         let task_id = required_string(&args, "task_id")?;
-        let cancelled = background::cancel(task_id);
+        let tasks = context
+            .shell_tasks
+            .ok_or_else(|| anyhow!("unknown background task: {task_id}"))?;
+        let cancelled = tasks.cancel(task_id);
         Ok(json!({ "task_id": task_id, "cancelled": cancelled }))
     }
 }

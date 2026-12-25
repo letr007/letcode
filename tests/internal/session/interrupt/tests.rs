@@ -95,6 +95,45 @@ fn only_unfinished_delegations_owned_by_this_session_are_interrupted() {
 }
 
 #[test]
+fn background_shell_completion_stays_on_the_launch_branch_after_checkout() {
+    use crate::projection::{project_session_history_tree, restore_session_history_projection};
+    let dir = tempfile::tempdir().unwrap();
+    let mut recorder = TranscriptRecorder::create(dir.path()).unwrap();
+    recorder.record_session_started("test").unwrap();
+    recorder.record_user_message("base").unwrap();
+    let tree = project_session_history_tree(recorder.records());
+    let history = restore_session_history_projection(recorder.records());
+    recorder
+        .record_context_branch_created("build", "main", 2, None)
+        .unwrap();
+    recorder.record_context_checkout("build", 2).unwrap();
+    recorder.set_current_context_branch_id(Some("build".into()));
+    let branch = recorder
+        .record_background_shell_started("bg-1".into(), "build".into())
+        .unwrap();
+    recorder.record_context_checkout("main", 2).unwrap();
+    recorder.set_current_context_branch_id(None);
+    let result = BackgroundShellResult::Exited {
+        code: Some(0),
+        duration_ms: 35,
+        output_bytes: 123,
+        preview: "done".into(),
+    };
+    recorder
+        .record_background_shell_finished("bg-1".into(), result.clone(), branch)
+        .unwrap();
+    let records = crate::event_store::read_records(recorder.path()).unwrap();
+    assert!(matches!(records.last().unwrap(), TranscriptRecord {
+        event: TranscriptEvent::BackgroundShellFinished { task_id, result: stored },
+        context_branch_id: Some(branch),
+        ..
+    } if branch == "build" && task_id == "bg-1" && stored == &result));
+    assert_eq!(project_session_history_tree(&records), tree);
+    assert_eq!(restore_session_history_projection(&records), history);
+    assert!(recovery_events(&recorder).is_empty());
+}
+
+#[test]
 fn forked_turn_recovers_only_calls_pending_at_the_fork_point() {
     let dir = tempfile::tempdir().unwrap();
     let mut recorder = TranscriptRecorder::create(dir.path()).unwrap();

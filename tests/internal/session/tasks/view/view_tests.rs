@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::{SessionEngine, SessionEvent, ToolCancelledEvent, ToolOutcome, TurnOutcome};
+use crate::session::{SessionEngine, ToolCancelledEvent, ToolOutcome, TurnOutcome};
 
 fn start_agent() -> SessionTransportEvent {
     SessionTransportEvent::ToolStarted(ToolStartedEvent {
@@ -125,4 +125,76 @@ fn stopping_survives_turn_end_and_unrelated_child_events_until_the_task_finishes
         handle.subscribe().unwrap().view.tasks.items(),
         std::slice::from_ref(shell)
     );
+}
+
+#[test]
+fn reused_call_ids_keep_background_runs_independent() {
+    let (_engine, ingress, events) = SessionEngine::new_published("parent");
+    let handle = ingress.handle();
+    let send_result = |name: &str, data: Value| {
+        let call_id = if name == "agent__explore" {
+            "shared"
+        } else {
+            name
+        };
+        let mut event = ToolFinishedEvent::new(call_id, name, "result", ToolOutcome::Success);
+        event.output = Some(serde_json::json!({ "data": data }).to_string());
+        events
+            .send(SessionTransportEvent::ToolFinished(event))
+            .unwrap();
+    };
+    for run in ["first", "second"] {
+        events.send(start_agent()).unwrap();
+        events
+            .send(SessionTransportEvent::SubagentRunReady {
+                parent_session_id: "parent".into(),
+                call_id: "shared".into(),
+                run_id: run.into(),
+                child_session_id: format!("child-{run}"),
+            })
+            .unwrap();
+        send_result(
+            "agent__explore",
+            serde_json::json!({"active": true, "run_id": run}),
+        );
+        events
+            .send(SessionTransportEvent::TurnFinished {
+                outcome: TurnOutcome::Completed,
+            })
+            .unwrap();
+    }
+    send_result(
+        TOOL_AGENT_CANCEL,
+        serde_json::json!({"run_id": "first", "cancellation_requested": true}),
+    );
+    events.send(start_agent()).unwrap();
+    events
+        .send(SessionTransportEvent::ToolCancelled(
+            ToolCancelledEvent::new("shared", "agent__explore"),
+        ))
+        .unwrap();
+
+    let view = handle.subscribe().unwrap().view;
+    let [first, second] = view.tasks.items() else {
+        panic!("both background runs should remain")
+    };
+    assert_eq!(first.id, "first");
+    assert_eq!(first.status, SessionTaskStatus::Stopping);
+    assert_eq!(second.id, "second");
+    assert_eq!(second.status, SessionTaskStatus::Running);
+    assert!(
+        handle
+            .cancel_task(SessionTaskKind::Subagent, "second")
+            .unwrap()
+    );
+    assert_eq!(
+        handle.subscribe().unwrap().view.tasks.items(),
+        std::slice::from_ref(first)
+    );
+
+    send_result(
+        TOOL_AGENT_WAIT,
+        serde_json::json!({"run_id":"first", "active":false}),
+    );
+    assert!(handle.subscribe().unwrap().view.tasks.items().is_empty());
 }

@@ -108,6 +108,14 @@ impl SessionManager {
         let endpoint = Arc::new(Endpoint {
             manager: self.clone(),
             transcript: current.0.transcript.clone(),
+            shells: super::tasks::SessionShellTasks::new(
+                id.clone(),
+                current.0.transcript.clone(),
+                super::subscription::SessionTransportEventSender::Live(
+                    current.0.publication.clone(),
+                ),
+                current.0.control.clone(),
+            ),
             session_id: id,
             instance_id: SessionInstanceId::new(),
             publication: current.0.publication.clone(),

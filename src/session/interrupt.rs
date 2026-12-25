@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord};
+use crate::event_store::{
+    BackgroundShellResult, ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord,
+};
 use crate::session::TranscriptRecorder;
 
 pub(super) fn recovery_events(
@@ -36,10 +38,26 @@ pub(super) fn recovery_events(
 
 fn interrupted_tasks(records: &[TranscriptRecord]) -> Vec<(TranscriptEvent, Option<String>)> {
     let mut finished_shells = HashSet::new();
+    let mut finished_background_shells = HashSet::new();
     let mut seen_runs = HashSet::new();
     let mut events = Vec::new();
     for record in records.iter().rev() {
         let event = match &record.event {
+            TranscriptEvent::BackgroundShellFinished { task_id, .. } => {
+                finished_background_shells.insert((record.context_branch_id.as_deref(), task_id));
+                continue;
+            }
+            TranscriptEvent::BackgroundShellStarted { task_id, .. } => {
+                if finished_background_shells
+                    .remove(&(record.context_branch_id.as_deref(), task_id))
+                {
+                    continue;
+                }
+                TranscriptEvent::BackgroundShellFinished {
+                    task_id: task_id.clone(),
+                    result: BackgroundShellResult::Interrupted,
+                }
+            }
             TranscriptEvent::UserShellFinished { id, .. } => {
                 finished_shells.insert(id);
                 continue;
