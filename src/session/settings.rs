@@ -94,12 +94,12 @@ pub fn apply_permission_mode(
     mode: PermissionMode,
 ) -> Result<()> {
     let previous = agent.permission_mode();
-    agent.set_permission_mode(mode);
     if previous != mode {
         transcript
             .lock()
             .map_err(|_| anyhow!("transcript recorder poisoned"))?
             .record_permission_mode_changed(previous.to_string(), mode.to_string())?;
+        agent.set_permission_mode(mode);
     }
     Ok(())
 }

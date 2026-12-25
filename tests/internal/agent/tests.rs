@@ -2545,21 +2545,11 @@ fn child_permission_session_inherits_mode_without_grants() {
     };
     let mut parent = test_agent();
     parent.set_permission_mode(PermissionMode::Auto);
-    parent
-        .permission_session
-        .lock()
-        .expect("permission session")
-        .grant(resource.clone());
+    parent.authorization.grant(resource.clone());
 
     let child = AgentFactory::create_child(&parent, &AgentTemplate::fixer());
     assert_eq!(child.permission_mode(), PermissionMode::Auto);
-    assert!(
-        !child
-            .permission_session
-            .lock()
-            .expect("child permission session")
-            .allows_grant(&resource)
-    );
+    assert!(!child.authorization.allows_grant(&resource));
     assert!(child.subagent_path_scope.is_none());
 }
 
@@ -2738,17 +2728,14 @@ mod integration_tests {
             active: Arc::clone(&active),
             max_active: Arc::clone(&max_active),
         });
-        let permission_session = Arc::clone(&agent.permission_session);
+        let authorization = agent.authorization.clone();
         let mut events = Vec::new();
         let call = test_tool_call("test__permission_race", "{}");
         let task =
             crate::agent::tool_execution::start_parallel_tool_call(&agent, &call, &mut |event| {
                 events.push(event);
                 if matches!(events.last(), Some(AgentEvent::ToolCallStarted { .. })) {
-                    permission_session
-                        .lock()
-                        .expect("permission lock")
-                        .clear_grants();
+                    authorization.reset();
                 }
                 std::future::ready(Ok(()))
             })
@@ -2955,7 +2942,7 @@ mod integration_tests {
         agent
             .append_assistant_tool_calls("", &calls)
             .expect("append tool calls");
-        let permission_session = Arc::clone(&agent.permission_session);
+        let authorization = agent.authorization.clone();
         let events = Arc::new(Mutex::new(Vec::new()));
         let changed = Arc::new(AtomicUsize::new(0));
 
@@ -2967,10 +2954,7 @@ mod integration_tests {
                     if matches!(event, AgentEvent::ToolCallStarted { .. })
                         && changed.fetch_add(1, Ordering::SeqCst) == 0
                     {
-                        permission_session
-                            .lock()
-                            .expect("permission lock")
-                            .clear_grants();
+                        authorization.reset();
                     }
                     std::future::ready(Ok(()))
                 },
@@ -4285,9 +4269,7 @@ mod integration_tests {
         let mut agent = test_agent();
         let command = "curl --version";
         agent
-            .permission_session
-            .lock()
-            .expect("permission session")
+            .authorization
             .grant(crate::permission::PermissionResource::Exact {
                 tool: "shell__exec".into(),
                 value: command.into(),
@@ -4420,11 +4402,7 @@ mod integration_tests {
 
         let mut parent = test_agent();
         parent.set_permission_mode(PermissionMode::Default);
-        parent
-            .permission_session
-            .lock()
-            .expect("permission session")
-            .grant(resource.clone());
+        parent.authorization.grant(resource.clone());
 
         let mut child = AgentFactory::create_child(&parent, &AgentTemplate::fixer());
         let mut sibling = AgentFactory::create_child(&parent, &AgentTemplate::fixer());

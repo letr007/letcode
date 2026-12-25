@@ -10,6 +10,10 @@ use tracing::Instrument;
 use super::*;
 use crate::langfuse_trace;
 
+use crate::permission::{PermissionResource, ToolPermissionClass};
+use crate::session::authorization::{SessionAuthorizationDenial, SessionAuthorizationRequest};
+use crate::tool::ExternalWorkspaceAccess;
+
 pub(super) async fn execute_tool_call<E, A, Efut, Afut>(
     agent: &mut Agent,
     call: &HistoryToolCall,
@@ -112,6 +116,45 @@ impl ParallelToolCall {
     }
 }
 
+pub(super) fn direct_request<'a>(
+    agent: &Agent,
+    call: &'a HistoryToolCall,
+    args: &'a Value,
+    class: ToolPermissionClass,
+) -> SessionAuthorizationRequest<'a> {
+    let resource =
+        crate::tool::permission_resource_for_tool(agent.workspace().root(), &call.name, args);
+    authorization_request(agent, call, args, class, resource, None, false)
+}
+
+fn authorization_request<'a>(
+    agent: &Agent,
+    call: &'a HistoryToolCall,
+    args: &'a Value,
+    class: ToolPermissionClass,
+    resource: Option<PermissionResource>,
+    external: Option<&'a ExternalWorkspaceAccess>,
+    delegated: bool,
+) -> SessionAuthorizationRequest<'a> {
+    let trusted_artifacts = external.is_some_and(|access| {
+        access.paths.iter().all(|path| {
+            agent
+                .tools
+                .is_trusted_artifact_path(std::path::Path::new(path))
+        })
+    });
+    SessionAuthorizationRequest {
+        call_id: &call.call_id,
+        tool: &call.name,
+        args,
+        class,
+        resource,
+        external,
+        trusted_artifacts,
+        delegated,
+    }
+}
+
 fn prepare_parallel_tool_call(
     agent: &Agent,
     call: &HistoryToolCall,
@@ -131,30 +174,13 @@ fn prepare_parallel_tool_call(
         ));
     }
     let context = agent.tool_execution_context_for(&call.name, false)?;
-    let state = agent
-        .permission_session
-        .lock()
-        .map_err(|_| anyhow::anyhow!("permission session poisoned"))?;
-    let (mode, permission_generation, decision, grant_allowed) = state.approval_snapshot(
-        crate::tool::permission_resource_for_tool(agent.workspace().root(), &call.name, &args)
-            .as_ref(),
-        &call.name,
-        &args,
-        permission_class,
-        false,
-        crate::permission::is_internal_tool(&call.name),
-    );
-    let decision = if mode.supports_session_grants() && grant_allowed {
-        PermissionDecision::Allow
-    } else {
-        decision
-    };
-    if decision != PermissionDecision::Allow {
+    let request = direct_request(agent, &call, &args, permission_class);
+    let Some(permission_generation) = agent.authorization.direct_generation(&request)? else {
         return Err(anyhow::anyhow!(
             "parallel tool '{}' unexpectedly requires approval",
             call.name
         ));
-    }
+    };
     Ok(PreparedParallelToolCall {
         call,
         args,
@@ -187,29 +213,13 @@ fn parallel_tool_call_permission_is_current(
     agent: &Agent,
     prepared: &PreparedParallelToolCall,
 ) -> Result<bool> {
-    let state = agent
-        .permission_session
-        .lock()
-        .map_err(|_| anyhow::anyhow!("permission session poisoned"))?;
-    let (mode, generation, decision, grant_allowed) = state.approval_snapshot(
-        crate::tool::permission_resource_for_tool(
-            agent.workspace().root(),
-            &prepared.call.name,
-            &prepared.args,
-        )
-        .as_ref(),
-        &prepared.call.name,
+    let request = direct_request(
+        agent,
+        &prepared.call,
         &prepared.args,
         prepared.permission_class,
-        false,
-        crate::permission::is_internal_tool(&prepared.call.name),
     );
-    let decision = if mode.supports_session_grants() && grant_allowed {
-        PermissionDecision::Allow
-    } else {
-        decision
-    };
-    Ok(generation == prepared.permission_generation && decision == PermissionDecision::Allow)
+    Ok(agent.authorization.direct_generation(&request)? == Some(prepared.permission_generation))
 }
 
 fn spawn_prepared_parallel_tool_call(
@@ -357,35 +367,12 @@ where
         }
     }
 
-    let changed_permission_call = {
-        let state = agent
-            .permission_session
-            .lock()
-            .map_err(|_| anyhow::anyhow!("permission session poisoned"))?;
-        prepared.iter().find_map(|call| {
-            let (mode, generation, decision, grant_allowed) = state.approval_snapshot(
-                crate::tool::permission_resource_for_tool(
-                    agent.workspace().root(),
-                    &call.call.name,
-                    &call.args,
-                )
-                .as_ref(),
-                &call.call.name,
-                &call.args,
-                call.permission_class,
-                false,
-                crate::permission::is_internal_tool(&call.call.name),
-            );
-            let decision = if mode.supports_session_grants() && grant_allowed {
-                PermissionDecision::Allow
-            } else {
-                decision
-            };
-            (Some(generation) != Some(permission_generation)
-                || decision != PermissionDecision::Allow)
-                .then(|| call.call.name.clone())
-        })
-    };
+    let changed_permission_call = agent.authorization.first_revoked(
+        permission_generation,
+        prepared
+            .iter()
+            .map(|item| direct_request(agent, &item.call, &item.args, item.permission_class)),
+    )?;
     if let Some(call_name) = changed_permission_call {
         cancel_parallel_calls_best_effort(
             prepared
@@ -781,98 +768,30 @@ where
     }
     let external_workspace_access =
         external_workspace_access_for_tool(agent.workspace().root(), &call.name, &args);
-    let needs_external_approval =
-        requires_external_approval(&agent.tools, external_workspace_access.as_ref());
-    let (mode, _generation, decision, grant_allowed) = {
-        let state = agent
-            .permission_session
-            .lock()
-            .map_err(|_| anyhow::anyhow!("permission session poisoned"))?;
-        state.approval_snapshot(
-            None,
-            &call.name,
-            &args,
-            permission_class,
-            needs_external_approval,
-            crate::permission::is_internal_tool(&call.name),
+    let request = authorization_request(
+        agent,
+        call,
+        &args,
+        permission_class,
+        None,
+        external_workspace_access.as_ref(),
+        false,
+    );
+    if let Some(denial) = agent
+        .authorization
+        .authorize(
+            request,
+            |request| agent.resolve_auto_permission(request, None),
+            approve,
         )
-    };
-    let decision = if mode.supports_session_grants() && grant_allowed {
-        PermissionDecision::Allow
-    } else {
-        decision
-    };
-    let mut auto_deny_reason = None;
-    let mut auto_return_reason = None;
-    let allowed = match decision {
-        PermissionDecision::Allow => true,
-        PermissionDecision::Ask => {
-            let request = PermissionRequest {
-                call_id: Some(call.call_id.clone()),
-                tool: call.name.clone(),
-                args: args.clone(),
-                class: permission_class,
-                summary: format_tool_call(&call.name, &args),
-                preview: external_workspace_access
-                    .as_ref()
-                    .map(|access| access.preview()),
-                can_allow_always: false,
-                grant_summary: None,
-            };
-            let approval = if mode == PermissionMode::Auto {
-                let resolution = agent.resolve_auto_permission(request.clone(), None).await?;
-                match resolution.outcome.approval() {
-                    Some(approval) => {
-                        if !approval.allowed() {
-                            auto_deny_reason = Some(resolution.reason);
-                        }
-                        approval
-                    }
-                    // The reviewer asked the requester to explain the call. The
-                    // requester's round hands it back, so that explanation is in
-                    // its narration before the next review; the ask that survives
-                    // that round is the user's to answer, as in `default` mode.
-                    None => match agent.auto_review_round(&call.name, &args)? {
-                        AutoReviewRound::Requester => {
-                            auto_return_reason = Some(resolution.reason);
-                            PermissionApproval::Deny
-                        }
-                        AutoReviewRound::User => approve(request).await?,
-                    },
-                }
-            } else {
-                approve(request).await?
-            };
-            approval.allowed()
-        }
-        PermissionDecision::Deny => false,
-    };
-    if !allowed {
-        let returned_to_the_requester = auto_return_reason.is_some();
-        let message = if matches!(decision, PermissionDecision::Deny) {
-            "permission denied by current mode".to_string()
-        } else if let Some(reason) = auto_return_reason {
-            auto_review_return_message(&reason)
-        } else if let Some(reason) = auto_deny_reason {
-            format!("auto-review denied permission: {reason}")
-        } else {
-            "user denied permission".to_string()
-        };
-        let record = ToolExecutionRecord::new(
+        .await?
+    {
+        return Ok(SubagentPreflight::Rejected(denied_record(
             call,
-            Some(args),
+            args,
             permission_class,
-            ToolExecutionStatus::Rejected,
-            Some(if matches!(decision, PermissionDecision::Deny) {
-                ToolExecutionRejection::PermissionDeniedByPolicy
-            } else if returned_to_the_requester {
-                ToolExecutionRejection::ReturnedToRequester
-            } else {
-                ToolExecutionRejection::PermissionDeniedByUser
-            }),
-            ToolResult::err(&call.name, message),
-        );
-        return Ok(SubagentPreflight::Rejected(record));
+            denial,
+        )));
     }
     Ok(SubagentPreflight::Admitted(args))
 }
@@ -1037,93 +956,28 @@ where
                 }),
         )
     };
-    let needs_external_approval =
-        requires_external_approval(&agent.tools, external_workspace_access.as_ref());
-    let (mode, permission_generation, permission_decision, grant_allowed) = {
-        let state = agent
-            .permission_session
-            .lock()
-            .map_err(|_| anyhow::anyhow!("permission session poisoned"))?;
-        state.approval_snapshot(
-            resource.as_ref(),
-            &call.name,
-            &args,
-            permission_class,
-            needs_external_approval,
-            crate::permission::is_internal_tool(&call.name),
+    let request = authorization_request(
+        agent,
+        call,
+        &args,
+        permission_class,
+        resource,
+        external_workspace_access.as_ref(),
+        delegation_scope_authorized,
+    );
+    if let Some(denial) = agent
+        .authorization
+        .authorize(
+            request,
+            |request| agent.resolve_auto_permission(request, None),
+            approve,
         )
-    };
-    let permission_decision = match permission_decision {
-        PermissionDecision::Deny => PermissionDecision::Deny,
-        PermissionDecision::Allow => PermissionDecision::Allow,
-        PermissionDecision::Ask
-            if delegation_scope_authorized || (mode.supports_session_grants() && grant_allowed) =>
-        {
-            PermissionDecision::Allow
-        }
-        other => other,
-    };
-    let mut approval = None;
-    let mut auto_deny_reason = None;
-    let mut auto_return_reason = None;
-    let should_execute = match permission_decision {
-        PermissionDecision::Allow => true,
-        PermissionDecision::Ask => {
-            let can_allow_always = mode.supports_session_grants() && resource.is_some();
-            let request = PermissionRequest {
-                call_id: Some(call.call_id.clone()),
-                tool: call.name.clone(),
-                args: args.clone(),
-                class: permission_class,
-                summary: format_tool_call(&call.name, &args),
-                preview: external_workspace_access
-                    .as_ref()
-                    .map(|access| access.preview()),
-                can_allow_always,
-                grant_summary: can_allow_always
-                    .then(|| resource.as_ref().expect("resource checked").summary()),
-            };
-            let result = if mode == PermissionMode::Auto {
-                let resolution = agent.resolve_auto_permission(request.clone(), None).await?;
-                match resolution.outcome.approval() {
-                    Some(approval) => {
-                        if !approval.allowed() {
-                            auto_deny_reason = Some(resolution.reason);
-                        }
-                        approval
-                    }
-                    // The reviewer asked the requester to explain the call. The
-                    // requester's round hands it back, so that explanation is in
-                    // its narration before the next review; the ask that survives
-                    // that round is the user's to answer, as in `default` mode.
-                    None => match agent.auto_review_round(&call.name, &args)? {
-                        AutoReviewRound::Requester => {
-                            auto_return_reason = Some(resolution.reason);
-                            PermissionApproval::Deny
-                        }
-                        AutoReviewRound::User => approve(request).await?,
-                    },
-                }
-            } else {
-                approve(request).await?
-            };
-            approval = Some(result);
-            result.allowed()
-        }
-        PermissionDecision::Deny => false,
-    };
-
-    if matches!(approval, Some(PermissionApproval::AllowAlways))
-        && let Some(resource) = resource
+        .await?
     {
-        agent
-            .permission_session
-            .lock()
-            .map_err(|_| anyhow::anyhow!("permission session poisoned"))?
-            .grant_if_current_session(permission_generation, resource);
-    }
-
-    if should_execute {
+        let mut record = denied_record(call, args, permission_class, denial);
+        emit_finished(agent, on_event, call, &mut record).await?;
+        Ok(record)
+    } else {
         let mut masked_args = args.clone();
         agent.mask_value_at_creation(&mut masked_args).await?;
         on_event(AgentEvent::ToolCallStarted {
@@ -1268,38 +1122,42 @@ where
         );
         emit_finished(agent, on_event, call, &mut record).await?;
         Ok(record)
-    } else {
-        let returned_to_the_requester = auto_return_reason.is_some();
-        let output = if matches!(permission_decision, PermissionDecision::Deny) {
-            ToolResult::err(&call.name, "permission denied by current mode")
-        } else if let Some(reason) = auto_return_reason {
-            ToolResult::err(&call.name, auto_review_return_message(&reason))
-        } else if let Some(reason) = auto_deny_reason {
-            ToolResult::err(
-                &call.name,
-                format!("auto-review denied permission: {reason}"),
-            )
-        } else {
-            ToolResult::err(&call.name, "user denied permission")
-        };
-        let rejection = if matches!(permission_decision, PermissionDecision::Deny) {
-            ToolExecutionRejection::PermissionDeniedByPolicy
-        } else if returned_to_the_requester {
-            ToolExecutionRejection::ReturnedToRequester
-        } else {
-            ToolExecutionRejection::PermissionDeniedByUser
-        };
-        let mut record = ToolExecutionRecord::new(
-            call,
-            Some(args),
-            permission_class,
-            ToolExecutionStatus::Rejected,
-            Some(rejection),
-            output,
-        );
-        emit_finished(agent, on_event, call, &mut record).await?;
-        Ok(record)
     }
+}
+
+fn denied_record(
+    call: &HistoryToolCall,
+    args: Value,
+    class: ToolPermissionClass,
+    denial: SessionAuthorizationDenial,
+) -> ToolExecutionRecord {
+    use ToolExecutionRejection as Rejection;
+    let (rejection, message) = match denial {
+        SessionAuthorizationDenial::Policy => (
+            Rejection::PermissionDeniedByPolicy,
+            "permission denied by current mode".to_owned(),
+        ),
+        SessionAuthorizationDenial::User => (
+            Rejection::PermissionDeniedByUser,
+            "user denied permission".to_owned(),
+        ),
+        SessionAuthorizationDenial::Reviewer(reason) => (
+            Rejection::PermissionDeniedByUser,
+            format!("auto-review denied permission: {reason}"),
+        ),
+        SessionAuthorizationDenial::ReturnedToRequester(reason) => (
+            Rejection::ReturnedToRequester,
+            auto_review_return_message(&reason),
+        ),
+    };
+    ToolExecutionRecord::new(
+        call,
+        Some(args),
+        class,
+        ToolExecutionStatus::Rejected,
+        Some(rejection),
+        ToolResult::err(&call.name, message),
+    )
 }
 
 /// The output handed to the requester when an auto-reviewer's `ask_user` returns
@@ -1366,22 +1224,6 @@ where
     );
     emit_finished(agent, on_event, call, &mut record).await?;
     Ok(record)
-}
-
-// Reads of letcode's own fold-artifact dirs (folded tool output) are trusted
-// read-only access: they reach workspace-external temp paths but should not
-// prompt. Anything else external still needs approval.
-fn requires_external_approval(
-    tools: &ToolRegistry,
-    access: Option<&crate::tool::ExternalWorkspaceAccess>,
-) -> bool {
-    access.is_some_and(|access| {
-        !access.paths.is_empty()
-            && !access
-                .paths
-                .iter()
-                .all(|path| tools.is_trusted_artifact_path(std::path::Path::new(path)))
-    })
 }
 
 async fn emit_finished<E, Efut>(

@@ -27,6 +27,7 @@
 //! ```
 
 pub(crate) mod archive;
+pub(crate) mod authorization;
 pub mod auto_review;
 pub mod child_view;
 pub mod command;

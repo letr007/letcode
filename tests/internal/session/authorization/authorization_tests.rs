@@ -1,5 +1,7 @@
 use super::*;
+use crate::permission::classify_tool;
 use serde_json::json;
+use std::path::PathBuf;
 
 #[test]
 fn subagent_control_tools_are_internal_preview_operations() {
@@ -40,6 +42,46 @@ fn default_mode_asks_for_every_command() {
             PermissionDecision::Ask,
             "{command}"
         );
+    }
+}
+
+#[tokio::test]
+async fn unclassified_tools_request_a_user_or_reviewer_decision() {
+    let auth = SessionAuthorization::default();
+    for mode in [PermissionMode::Default, PermissionMode::Auto] {
+        auth.set_mode(mode);
+        let denied = auth
+            .authorize(
+                SessionAuthorizationRequest {
+                    call_id: "c1",
+                    tool: "extension__invoke",
+                    args: &json!({}),
+                    class: ToolPermissionClass::Unknown,
+                    resource: None,
+                    external: None,
+                    trusted_artifacts: false,
+                    delegated: false,
+                },
+                |_| async {
+                    Ok(AutoReviewResolution {
+                        outcome: crate::permission::AutoReviewOutcome::Deny,
+                        reason: "review".into(),
+                    })
+                },
+                |_| async { Ok(PermissionApproval::Deny) },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            (mode, denied),
+            (
+                PermissionMode::Default,
+                Some(SessionAuthorizationDenial::User)
+            ) | (
+                PermissionMode::Auto,
+                Some(SessionAuthorizationDenial::Reviewer(_))
+            )
+        ));
     }
 }
 
@@ -115,9 +157,6 @@ fn auto_mode_reviews_only_calls_that_need_approval() {
 
 #[test]
 fn trusted_reads_do_not_escalate_to_ask_but_other_external_reads_do() {
-    // Default mode: reads inside the workspace, or at trusted fold-artifact
-    // paths (which the agent folds into external=false before this call),
-    // stay on the read-only default Allow and do not prompt.
     let state = PermissionSessionState::default();
     assert_eq!(
         state

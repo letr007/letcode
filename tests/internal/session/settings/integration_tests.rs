@@ -30,6 +30,17 @@ fn prepared_route(route: ModelRoute) -> crate::agent::PreparedPrimaryRoute {
 }
 
 #[test]
+fn permission_mode_changes_only_after_the_audit_record_commits() {
+    let mut agent = test_agent();
+    let previous = agent.permission_mode();
+    let transcript = Arc::new(Mutex::new(TranscriptRecorder::with_sink_for_test(
+        crate::event_store::sync_failing_sink(Arc::default()),
+    )));
+    assert!(apply_permission_mode(&mut agent, &transcript, PermissionMode::Yolo).is_err());
+    assert_eq!(agent.permission_mode(), previous);
+}
+
+#[test]
 fn reasoning_effort_change_is_session_local() {
     let base_dir = std::env::temp_dir().join(format!(
         "letcode-session-reasoning-config-{}",

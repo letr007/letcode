@@ -17,10 +17,7 @@ use crate::guidance::skills::{SkillCard, SkillRegistry};
 use crate::model::{ResolvedModelRoute, ResolvedRuntimeCatalog};
 #[cfg(test)]
 use crate::permission::ToolScope;
-use crate::permission::{
-    AutoReviewRound, PermissionApproval, PermissionDecision, PermissionMode, PermissionRequest,
-    PermissionSessionState,
-};
+use crate::permission::{PermissionApproval, PermissionMode, PermissionRequest};
 use crate::request_builder::{
     HistoryItem, HistoryToolCall, ModelReasoningEffort, ModelRequestMetadata, PromptMessage,
     PromptMessageOrigin, ProtectedContextPolicy, RequestBuilderInput, SelectedPromptRequestInput,
@@ -32,6 +29,7 @@ use crate::runtime_context::{
     RuntimeSnapshot, RuntimeSource, SourceSpan,
 };
 use crate::session::ContextScopeState;
+use crate::session::authorization::SessionAuthorization;
 use crate::tool::skill::{SkillResourceListTool, SkillResourceReadTool, SkillTool};
 use crate::tool::{
     NormalizedSubagentInput, QuestionCallback, QuestionRequest, QuestionResponse,
@@ -39,7 +37,6 @@ use crate::tool::{
     ToolResult, external_workspace_access_for_tool, is_delegation_path_scoped_tool,
     normalize_subagent_input, subagent_parameters_schema,
 };
-use crate::tool_format::format_tool_call;
 use crate::tool_names;
 use crate::user_content::UserMessageContent;
 use indexmap::IndexMap;
@@ -664,7 +661,7 @@ pub struct Agent {
     pub(crate) historian_runtime: Option<Arc<dyn HistoryCoordinator>>,
     last_historian_work: Option<String>,
     history_budget_limit: Option<u64>,
-    permission_session: Arc<Mutex<PermissionSessionState>>,
+    authorization: SessionAuthorization,
     /// Run-local directory authorization for delegated children.
     subagent_path_scope: Option<Arc<SubagentPathScope>>,
     // Only the main session engine delivers background shell completions.
@@ -889,15 +886,6 @@ impl AgentFactory {
         let mut expert_prompts = parent.expert_prompts.clone();
         expert_prompts.push(PromptMessage::system(template.system_prompt.clone()));
 
-        let mut permission_session = parent
-            .permission_session
-            .lock()
-            .expect("permission session poisoned")
-            .fork_without_grants();
-        if template.permission_mode != PermissionMode::Default {
-            permission_session.set_mode(template.permission_mode);
-        }
-
         Agent {
             model: model.clone(),
             subagents_policy: parent.subagents_policy.clone(),
@@ -932,7 +920,7 @@ impl AgentFactory {
             } else {
                 parent.auto_review_service.clone()
             },
-            permission_session: Arc::new(Mutex::new(permission_session)),
+            authorization: parent.authorization.fork(template.permission_mode),
             // Scope is installed per invocation by SubagentPool::start_run.
             subagent_path_scope: None,
             compaction_config: parent.compaction_config.clone(),
@@ -1504,7 +1492,7 @@ impl Agent {
             historian_runtime: None,
             last_historian_work: None,
             history_budget_limit: None,
-            permission_session: Arc::new(Mutex::new(PermissionSessionState::default())),
+            authorization: SessionAuthorization::default(),
             subagent_path_scope: None,
             compaction_config: CompactionConfig::default(),
             historian_fallback_to_main: false,
@@ -1867,22 +1855,16 @@ impl Agent {
     }
 
     pub fn permission_mode(&self) -> PermissionMode {
-        self.permission_session
-            .lock()
-            .expect("permission session poisoned")
-            .mode()
+        self.authorization.mode()
     }
 
     pub(crate) fn permission_mode_reader(&self) -> Arc<dyn Fn() -> PermissionMode + Send + Sync> {
-        let session = Arc::clone(&self.permission_session);
-        Arc::new(move || session.lock().expect("permission session poisoned").mode())
+        let authorization = self.authorization.clone();
+        Arc::new(move || authorization.mode())
     }
 
     pub fn set_permission_mode(&mut self, mode: PermissionMode) {
-        self.permission_session
-            .lock()
-            .expect("permission session poisoned")
-            .set_mode(mode);
+        self.authorization.set_mode(mode);
     }
 
     pub(crate) fn set_subagent_path_scope(&mut self, scope: Option<Arc<SubagentPathScope>>) {
@@ -2303,9 +2285,7 @@ impl Agent {
         self.turn = TurnRuntimeState::default();
         self.next_turn_id = 0;
         self.clear_resume_proc_local();
-        if let Ok(mut permissions) = self.permission_session.lock() {
-            permissions.clear_grants();
-        }
+        self.authorization.reset();
     }
 
     /// Validate and normalize a restore package without mutating the live agent.
@@ -2381,12 +2361,7 @@ impl Agent {
     }
 
     pub(crate) fn prepare_new_session_permission_reset(&self) -> Result<()> {
-        drop(
-            self.permission_session
-                .lock()
-                .map_err(|_| anyhow!("permission session poisoned"))?,
-        );
-        Ok(())
+        self.authorization.prepare_reset()
     }
 
     pub(crate) fn install_new_session_runtime_snapshot(
@@ -2396,10 +2371,7 @@ impl Agent {
     ) {
         self.install_validated_runtime_snapshot(runtime_snapshot);
         self.install_instructions(&[]);
-        self.permission_session
-            .lock()
-            .expect("permission session was validated before new-session install")
-            .clear_grants();
+        self.authorization.reset();
         self.next_turn_id = max_turn_id;
     }
 
@@ -2514,16 +2486,6 @@ impl Agent {
             bail!("auto permission mode requires a reviewer service");
         };
         service.review(self, request, user_goal).await
-    }
-
-    /// Accounts for one auto-reviewer `ask_user` on this call and reports the
-    /// ladder round it lands on.
-    pub(crate) fn auto_review_round(&self, tool: &str, args: &Value) -> Result<AutoReviewRound> {
-        Ok(self
-            .permission_session
-            .lock()
-            .map_err(|_| anyhow!("permission session poisoned"))?
-            .auto_review_round(tool, args))
     }
 
     pub fn set_subagent_child_factory(&mut self, factory: Arc<dyn SubagentChildFactory>) {
@@ -3030,7 +2992,7 @@ impl Agent {
             historian_runtime: None,
             last_historian_work: None,
             history_budget_limit: None,
-            permission_session: Arc::new(Mutex::new(PermissionSessionState::default())),
+            authorization: SessionAuthorization::default(),
             subagent_path_scope: None,
             compaction_config: CompactionConfig::default(),
             historian_fallback_to_main: false,
@@ -3421,24 +3383,8 @@ impl Agent {
         {
             return false;
         }
-        let Ok(state) = self.permission_session.lock() else {
-            return false;
-        };
-        let (mode, _, decision, grant_allowed) = state.approval_snapshot(
-            crate::tool::permission_resource_for_tool(self.workspace().root(), &call.name, &args)
-                .as_ref(),
-            &call.name,
-            &args,
-            permission_class,
-            false,
-            crate::permission::is_internal_tool(&call.name),
-        );
-        let decision = if mode.supports_session_grants() && grant_allowed {
-            PermissionDecision::Allow
-        } else {
-            decision
-        };
-        decision == PermissionDecision::Allow
+        let request = tool_execution::direct_request(self, call, &args, permission_class);
+        matches!(self.authorization.direct_generation(&request), Ok(Some(_)))
     }
 
     /// Executes model-issued calls in order. Contiguous ordinary tools that
