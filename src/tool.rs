@@ -29,6 +29,7 @@ pub use crate::configuration::ToolParallelism;
 mod apply_patch;
 mod args;
 pub(crate) mod background;
+mod bound_path;
 mod classification;
 mod code_analysis;
 pub(crate) mod command;
@@ -354,6 +355,7 @@ pub struct ToolExecutionContext {
     pub(crate) shell_tasks: Option<Arc<dyn background::ToolShellTasks>>,
     pub session_id: Option<String>,
     pub question_handler: Option<QuestionCallback>,
+    bound_path: Option<bound_path::BoundPath>,
     prepared_writable_leaf: Option<PreparedWritableLeaf>,
     prepared_apply_patch: Option<PreparedApplyPatch>,
 }
@@ -397,6 +399,7 @@ impl ToolExecutionContext {
             history_query: None,
             session_id: None,
             question_handler: None,
+            bound_path: None,
             prepared_writable_leaf: None,
             prepared_apply_patch: None,
         }
@@ -1018,15 +1021,11 @@ fn writable_leaf_for_execution(
 }
 
 #[cfg(unix)]
-async fn secure_write_writable_leaf(
-    prepared: &PreparedWritableLeaf,
-    content: &[u8],
-    append: bool,
-) -> Result<()> {
+fn open_bound_directory(path: &Path, dev: u64, ino: u64) -> Result<File> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
 
-    let parent_c = std::ffi::CString::new(prepared.parent.as_os_str().as_bytes())?;
+    let parent_c = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     let parent_fd = unsafe {
         libc::open(
             parent_c.as_ptr(),
@@ -1038,9 +1037,22 @@ async fn secure_write_writable_leaf(
     }
     let parent_file = unsafe { File::from_raw_fd(parent_fd) };
     let metadata = parent_file.metadata()?;
-    if metadata.dev() != prepared.parent_dev || metadata.ino() != prepared.parent_ino {
+    if metadata.dev() != dev || metadata.ino() != ino {
         bail!(WRITABLE_DESTINATION_CHANGED);
     }
+    Ok(parent_file)
+}
+
+#[cfg(unix)]
+async fn secure_write_writable_leaf(
+    prepared: &PreparedWritableLeaf,
+    content: &[u8],
+    append: bool,
+) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let parent_file =
+        open_bound_directory(&prepared.parent, prepared.parent_dev, prepared.parent_ino)?;
     let leaf_c = std::ffi::CString::new(prepared.leaf.as_bytes())?;
     let flags = libc::O_WRONLY
         | libc::O_CREAT

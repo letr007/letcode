@@ -1,3 +1,4 @@
+use super::bound_path::BoundPath;
 use super::subagent::{is_subagent_control_tool_name, is_subagent_tool_name};
 use super::{
     ExternalWorkspaceAccess, PermissionResource, PreparedApplyPatch, PreparedWritableLeaf,
@@ -29,6 +30,7 @@ pub(crate) struct PreparedToolCall {
     pub trusted_artifacts: bool,
     pub delegated: bool,
     target: ToolTarget,
+    path: Option<BoundPath>,
     writable: Option<PreparedWritableLeaf>,
     patch: Option<PreparedApplyPatch>,
 }
@@ -38,6 +40,7 @@ impl PreparedToolCall {
         self,
         mut context: ToolExecutionContext,
     ) -> (ToolTarget, Value, ToolExecutionContext) {
+        context.bound_path = self.path;
         if let Some(leaf) = self.writable {
             context.attach_prepared_writable_leaf(leaf);
         }
@@ -148,9 +151,23 @@ impl ToolRegistry {
         } else {
             (None, args)
         };
+        let path = match BoundPath::prepare(root, name, &args) {
+            Ok(path) => path,
+            Err(error) if path_scope.is_some() && name == tool_names::TOOL_FS_MKDIR => {
+                let reason =
+                    format!("delegated path scope denied: cannot resolve mkdir path: {error}");
+                return Ok(reject(args, ToolPreparationError::Delegation(reason)));
+            }
+            Err(error) => return Ok(reject(args, ToolPreparationError::Target(error))),
+        };
         if let Some(scope) = path_scope
-            && let Some(reason) =
-                delegation_scope_denial(root, scope, name, &args, writable.as_ref(), patch.as_ref())
+            && let Some(reason) = delegation_scope_denial(
+                scope,
+                name,
+                writable.as_ref(),
+                patch.as_ref(),
+                path.as_ref().and_then(BoundPath::destination),
+            )
         {
             return Ok(reject(args, ToolPreparationError::Delegation(reason)));
         }
@@ -165,6 +182,8 @@ impl ToolRegistry {
                 leaf.external_workspace_access(),
                 Some(leaf.permission_resource(name)),
             )
+        } else if let Some(path) = &path {
+            (path.external(root, &args), path.resource(name))
         } else {
             let resource = if delegation {
                 None
@@ -177,6 +196,11 @@ impl ToolRegistry {
             )
         };
         let trusted_artifacts = external.as_ref().is_some_and(|access| {
+            if let Some(path) = &path {
+                return path
+                    .destination()
+                    .is_some_and(|target| self.is_trusted_artifact_path(target));
+            }
             access
                 .paths
                 .iter()
@@ -184,6 +208,7 @@ impl ToolRegistry {
         });
         Ok(ToolPreparation::Ready(PreparedToolCall {
             target,
+            path,
             args,
             class,
             resource,

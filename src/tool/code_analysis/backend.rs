@@ -1,3 +1,5 @@
+use crate::tool::bound_path::BoundPath;
+use crate::tool::paths::selected_path_arg;
 use crate::workspace::Workspace;
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
@@ -25,6 +27,7 @@ pub struct AstSearchRequest {
     pub pattern: String,
     pub max_results: usize,
     pub allow_outside_workspace: bool,
+    pub(super) bound_path: Option<BoundPath>,
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +37,7 @@ pub struct AstReplacePreviewRequest {
     pub pattern: String,
     pub rewrite: String,
     pub allow_outside_workspace: bool,
+    pub(super) bound_path: Option<BoundPath>,
 }
 
 #[async_trait]
@@ -115,7 +119,12 @@ impl CodeAnalysisBackend for AstGrepCliBackend {
 
     async fn ast_search(&self, request: AstSearchRequest) -> Result<Value> {
         let root = self.0.root();
-        let path = analysis_path(root, &request.path, request.allow_outside_workspace)?;
+        let path = analysis_path(
+            root,
+            &request.path,
+            request.allow_outside_workspace,
+            request.bound_path.as_ref(),
+        )?;
         let max_results = request.max_results.clamp(1, 1000);
 
         let mut args = vec![
@@ -166,7 +175,12 @@ impl CodeAnalysisBackend for AstGrepCliBackend {
 
     async fn ast_replace_preview(&self, request: AstReplacePreviewRequest) -> Result<Value> {
         let root = self.0.root();
-        let path = analysis_path(root, &request.path, request.allow_outside_workspace)?;
+        let path = analysis_path(
+            root,
+            &request.path,
+            request.allow_outside_workspace,
+            request.bound_path.as_ref(),
+        )?;
 
         let mut args = vec![
             "run".to_string(),
@@ -261,35 +275,38 @@ fn normalized_language(language: Option<&str>) -> String {
         .to_string()
 }
 
-fn workspace_relative_path(root: &Path, path: &str) -> Result<String> {
-    let path = safe_relative_path(path)?;
-    let absolute = root.join(&path);
-    if absolute.exists() {
-        let canonical = absolute.canonicalize()?;
-        if !canonical.starts_with(root) {
-            bail!("path is outside workspace: {}", canonical.display());
+fn analysis_path(
+    root: &Path,
+    raw: &str,
+    allow_outside_workspace: bool,
+    bound: Option<&BoundPath>,
+) -> Result<String> {
+    let path = if allow_outside_workspace {
+        PathBuf::from(raw)
+    } else {
+        safe_relative_path(raw)?
+    };
+    let candidate = root.join(&path);
+    let current = candidate
+        .exists()
+        .then(|| candidate.canonicalize())
+        .transpose()?;
+    if let Some(bound) = bound {
+        bound.verify(current.as_deref())?;
+    }
+    if let Some(current) = current {
+        if !allow_outside_workspace && !current.starts_with(root) {
+            bail!("path is outside workspace: {}", current.display());
         }
+        return Ok(selected_path_arg(root, &current, raw).to_owned());
     }
-    Ok(path.to_string_lossy().to_string())
-}
-
-fn analysis_path(root: &Path, path: &str, allow_outside_workspace: bool) -> Result<String> {
-    if !allow_outside_workspace {
-        return workspace_relative_path(root, path);
-    }
-
-    let path = Path::new(path);
-    let candidate = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    };
-    let absolute = if candidate.exists() {
-        candidate.canonicalize()?
-    } else {
+    Ok(if allow_outside_workspace {
         candidate
-    };
-    Ok(absolute.to_string_lossy().to_string())
+    } else {
+        path
+    }
+    .to_string_lossy()
+    .into_owned())
 }
 
 fn safe_relative_path(path: &str) -> Result<PathBuf> {

@@ -54,6 +54,7 @@ fn permission_request() -> PermissionRequest {
         class: crate::tool::ToolPermissionClass::Command,
         summary: "Run a read-only command".into(),
         preview: Some("pwd".into()),
+        external: None,
         can_allow_always: false,
         grant_summary: None,
     }

@@ -599,9 +599,18 @@ async fn mkdir(root: &Path, args: Value, context: ToolExecutionContext) -> Resul
     let raw_path = required_string(&args, "path")?;
     let path = new_workspace_path(root, raw_path, &context)?;
 
-    fs::create_dir_all(&path)
-        .await
-        .with_context(|| format!("failed to create directory {}", path.display()))?;
+    if let Some(super::bound_path::BoundPath::Directory(directory)) = context.bound_path {
+        let target = path.clone();
+        tokio::task::spawn_blocking(move || directory.create(&target))
+            .await?
+            .map_err(|error| {
+                anyhow::anyhow!("failed to create directory {}: {error}", path.display())
+            })?;
+    } else {
+        fs::create_dir_all(&path)
+            .await
+            .with_context(|| format!("failed to create directory {}", path.display()))?;
+    }
 
     Ok(json!({
         "path": display_workspace_relative(root, &path)?,

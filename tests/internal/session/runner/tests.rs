@@ -169,6 +169,7 @@ fn permission_request_event_carries_subagent_origin() {
         class: crate::tool::ToolPermissionClass::Command,
         summary: "shell__exec cargo test".into(),
         preview: None,
+        external: None,
         can_allow_always: false,
         grant_summary: None,
     };

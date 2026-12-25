@@ -37,15 +37,8 @@ fn subagent_path_scope_authorizes_missing_roots() {
         let path = path.to_str().unwrap();
         let prepared = super::prepare_writable_leaf(&root, path).unwrap();
         assert_eq!(
-            super::delegation_scope_denial(
-                &root,
-                &scope,
-                "fs__write",
-                &json!({"path": path}),
-                Some(&prepared),
-                None,
-            )
-            .is_none(),
+            super::delegation_scope_denial(&scope, "fs__write", Some(&prepared), None, None)
+                .is_none(),
             permitted
         );
     }
@@ -53,16 +46,13 @@ fn subagent_path_scope_authorizes_missing_roots() {
         (tree.join("child"), true),
         (root.join("neighbor-tree"), false),
     ] {
+        let prepared =
+            super::bound_path::BoundPath::prepare(&root, "fs__mkdir", &json!({"path": path}))
+                .unwrap()
+                .unwrap();
         assert_eq!(
-            super::delegation_scope_denial(
-                &root,
-                &scope,
-                "fs__mkdir",
-                &json!({"path": path}),
-                None,
-                None,
-            )
-            .is_none(),
+            super::delegation_scope_denial(&scope, "fs__mkdir", None, None, prepared.destination())
+                .is_none(),
             permitted
         );
     }

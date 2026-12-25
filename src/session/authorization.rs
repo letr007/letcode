@@ -122,6 +122,7 @@ impl SessionAuthorization {
             class: call.class,
             summary: format_tool_call(call.tool, call.args),
             preview: call.external.map(ExternalWorkspaceAccess::preview),
+            external: call.external.cloned(),
             can_allow_always: grant_summary.is_some(),
             grant_summary,
         };

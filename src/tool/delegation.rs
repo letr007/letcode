@@ -127,12 +127,11 @@ pub(crate) fn is_delegation_path_scoped_tool(name: &str) -> bool {
 /// Returns an error message when a structured tool target is outside the
 /// delegated path scope. `None` means either no check applied or permitted.
 pub(crate) fn delegation_scope_denial(
-    root: &Path,
     scope: &SubagentPathScope,
     tool: &str,
-    args: &Value,
     prepared_writable: Option<&PreparedWritableLeaf>,
     prepared_patch: Option<&PreparedApplyPatch>,
+    directory: Option<&Path>,
 ) -> Option<String> {
     if !is_delegation_path_scoped_tool(tool) {
         return None;
@@ -179,21 +178,13 @@ pub(crate) fn delegation_scope_denial(
         return None;
     }
 
-    let Some(path) = args.get("path").and_then(Value::as_str) else {
+    let Some(destination) = directory else {
         return Some("delegated path scope denied: fs__mkdir missing path".into());
     };
-    let destination = match resolve_scope_destination(root, path) {
-        Ok(path) => path,
-        Err(error) => {
-            return Some(format!(
-                "delegated path scope denied: cannot resolve mkdir path: {error}"
-            ));
-        }
-    };
-    if !mkdir_creates_only_within_owned(&destination, scope) {
+    if !mkdir_creates_only_within_owned(destination, scope) {
         return Some(format!(
             "delegated path scope denied: fs__mkdir target {}, which is outside owned_paths or would create parents outside owned_paths",
-            path_preview(&destination)
+            path_preview(destination)
         ));
     }
     None

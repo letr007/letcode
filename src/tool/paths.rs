@@ -87,6 +87,9 @@ pub(crate) fn existing_workspace_path(
     let canonical = candidate
         .canonicalize()
         .with_context(|| format!("path does not exist: {}", candidate.display()))?;
+    if let Some(bound) = &context.bound_path {
+        bound.verify(Some(&canonical))?;
+    }
     if !context.allow_outside_workspace {
         ensure_inside_workspace(root, &canonical)?;
     }
@@ -155,6 +158,18 @@ pub(crate) fn ensure_inside_workspace(root: &Path, path: &Path) -> Result<()> {
         );
     }
     Ok(())
+}
+
+pub(super) fn selected_path_arg<'a>(
+    root: &Path,
+    canonical: &'a Path,
+    spelling: &'a str,
+) -> &'a str {
+    match canonical.strip_prefix(root).unwrap_or(canonical).to_str() {
+        Some("") => ".",
+        Some(path) => path,
+        None => spelling,
+    }
 }
 
 pub(crate) fn display_workspace_relative(root: &Path, path: &Path) -> Result<String> {

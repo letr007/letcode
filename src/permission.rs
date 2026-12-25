@@ -64,6 +64,7 @@ pub struct PermissionRequest {
     pub class: ToolPermissionClass,
     pub summary: String,
     pub preview: Option<String>,
+    pub(crate) external: Option<crate::tool::ExternalWorkspaceAccess>,
     pub can_allow_always: bool,
     pub grant_summary: Option<String>,
 }

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::args::{optional_bool, optional_string, optional_usize, required_string};
 use super::fold_artifact::{SEARCH_ARTIFACT_DIR, write_artifact};
-use super::paths::{display_workspace_relative, existing_workspace_path};
+use super::paths::{existing_workspace_path, selected_path_arg};
 use super::{
     COMMAND_TIMEOUT_SECS, ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry,
 };
@@ -147,12 +147,8 @@ async fn rg(root: &Path, args: Value, context: ToolExecutionContext) -> Result<V
         command_args.push(format!("--glob={include}"));
     }
 
-    let mut target_path = display_workspace_relative(root, &path)?;
-    if target_path.is_empty() {
-        target_path = ".".to_string();
-    }
-
-    command_args.extend(pattern_arguments(pattern, &target_path));
+    let target_path = selected_path_arg(root, &path, raw_path);
+    command_args.extend(pattern_arguments(pattern, target_path));
 
     let output =
         super::command::run_workspace_command(root, "rg", &command_args, COMMAND_TIMEOUT_SECS)

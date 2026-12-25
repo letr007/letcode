@@ -4317,7 +4317,103 @@ mod integration_tests {
             Some(ToolExecutionRejection::PermissionDeniedByUser)
         );
 
+        let missing = first_directory.join("missing.txt");
+        let absent = agent
+            .execute_tool_call(
+                &test_tool_call("fs__read", &json!({"path": missing}).to_string()),
+                &mut |_| std::future::ready(Ok(())),
+                &mut |_| std::future::ready(Ok(PermissionApproval::AllowOnce)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(absent.status, ToolExecutionStatus::Executed);
+        assert!(
+            absent
+                .output
+                .error
+                .unwrap()
+                .message
+                .contains("path does not exist")
+        );
+
+        let nested = first_directory.join("new/child");
+        let created = agent
+            .execute_tool_call(
+                &test_tool_call("fs__mkdir", &json!({"path": nested}).to_string()),
+                &mut |_| std::future::ready(Ok(())),
+                &mut |request| {
+                    assert!(!request.can_allow_always);
+                    let target = first_directory
+                        .canonicalize()
+                        .unwrap()
+                        .join("new")
+                        .join("child");
+                    assert!(request.preview.unwrap().contains(target.to_str().unwrap()));
+                    std::future::ready(Ok(PermissionApproval::AllowOnce))
+                },
+            )
+            .await
+            .unwrap();
+        assert!(created.output.ok, "{created:?}");
+        assert!(nested.is_dir());
+
         let _ = std::fs::remove_dir_all(fixture_root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn external_reads_keep_the_path_presented_for_approval() {
+        use std::os::unix::fs::symlink;
+        let fixture = UnixWritableFixture::new("read-binding");
+        let first = fixture.external.join("first");
+        let second = fixture.external.join("second");
+        for directory in [&first, &second] {
+            fs::create_dir(directory).unwrap();
+            fs::write(directory.join("read.rs"), "fn example() {}").unwrap();
+        }
+        let mut agent = test_agent();
+        for name in [
+            "fs__read",
+            "fs__list",
+            "search__rg",
+            "code__ast_search",
+            "code__ast_replace_preview",
+        ] {
+            let link = fixture.workspace.join(name);
+            symlink(&first, &link).unwrap();
+            let path = if name == "fs__read" {
+                link.join("read.rs")
+            } else {
+                link.clone()
+            };
+            let destination = path.canonicalize().unwrap();
+            let args = json!({"path": path, "pattern": "example", "language": "rust", "rewrite": "new_name"});
+            let call = test_tool_call(name, &args.to_string());
+            let record = agent
+                .execute_tool_call(&call, &mut |_| std::future::ready(Ok(())), &mut |request| {
+                    assert!(
+                        request
+                            .preview
+                            .unwrap()
+                            .contains(destination.to_str().unwrap())
+                    );
+                    fs::remove_file(&link).unwrap();
+                    symlink(&second, &link).unwrap();
+                    std::future::ready(Ok(PermissionApproval::AllowOnce))
+                })
+                .await
+                .unwrap();
+            assert_eq!(record.status, ToolExecutionStatus::Executed);
+            assert!(
+                record
+                    .output
+                    .error
+                    .unwrap()
+                    .message
+                    .contains("path changed after authorization"),
+                "{name}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -4549,6 +4645,30 @@ mod integration_tests {
             assert_eq!(approvals, 0, "owned_paths must pre-authorize writes");
             assert_eq!(allowed.status, ToolExecutionStatus::Executed);
             assert_eq!(fs::read_to_string(&owned_file).expect("read"), "ok");
+
+            let link = fixture.workspace.join("mkdir-link");
+            std::os::unix::fs::symlink(&owned, &link).unwrap();
+            let args = json!({"path": link.join("new/child")});
+            let mkdir = child
+                .execute_tool_call(
+                    &test_tool_call("fs__mkdir", &args.to_string()),
+                    &mut |event| {
+                        if matches!(event, AgentEvent::ToolCallStarted { .. }) {
+                            fs::remove_file(&link).unwrap();
+                            std::os::unix::fs::symlink(&outside, &link).unwrap();
+                        }
+                        std::future::ready(Ok(()))
+                    },
+                    &mut |_| {
+                        approvals += 1;
+                        std::future::ready(Ok(PermissionApproval::Deny))
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(mkdir.status, ToolExecutionStatus::Executed);
+            assert!(!mkdir.output.ok);
+            assert!(!owned.join("new").exists() && !outside.join("new").exists());
 
             let denied = child
                 .execute_tool_call(

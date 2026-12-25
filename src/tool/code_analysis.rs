@@ -73,6 +73,7 @@ impl ToolHandler for AstSearchTool {
                 pattern: required_string(&args, "pattern")?.to_string(),
                 max_results: optional_usize(&args, "max_results").unwrap_or(100),
                 allow_outside_workspace: context.allow_outside_workspace,
+                bound_path: context.bound_path,
             })
             .await
     }
@@ -133,6 +134,7 @@ impl ToolHandler for AstReplacePreviewTool {
                 pattern: required_string(&args, "pattern")?.to_string(),
                 rewrite: required_string(&args, "rewrite")?.to_string(),
                 allow_outside_workspace: context.allow_outside_workspace,
+                bound_path: context.bound_path,
             })
             .await
     }

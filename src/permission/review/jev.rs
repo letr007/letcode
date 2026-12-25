@@ -119,7 +119,7 @@ impl JevReviewer {
         if !user_messages.is_empty() {
             state.insert("user_messages".into(), json!(user_messages));
         }
-        state.insert("facts".into(), facts(parent.workspace().root(), request));
+        state.insert("facts".into(), facts(request));
         state.insert("session_history".into(), session_history(&records, request));
         if let Some(text) = parent.last_visible_assistant_text() {
             let text = truncate(text.trim(), EXECUTOR_CONTEXT_LIMIT);
@@ -379,11 +379,9 @@ pub(crate) fn criteria_object() -> Value {
 ///
 /// Fields are omitted rather than sent as `false`: a missing key means "not
 /// determined", while `false` would claim a certainty this code does not have.
-pub(crate) fn facts(root: &std::path::Path, request: &PermissionRequest) -> Value {
+fn facts(request: &PermissionRequest) -> Value {
     let mut facts = Map::new();
-    if let Some(access) =
-        crate::tool::external_workspace_access_for_tool(root, &request.tool, &request.args)
-    {
+    if let Some(access) = &request.external {
         facts.insert("outside_workspace_paths".into(), json!(access.paths));
     }
     if let Some(text) = command_text(&request.args)

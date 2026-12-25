@@ -100,6 +100,7 @@ fn permission_request() -> PermissionRequest {
         class: crate::tool::ToolPermissionClass::Command,
         summary: "Run a read-only command".into(),
         preview: Some("pwd".into()),
+        external: None,
         can_allow_always: false,
         grant_summary: None,
     }
@@ -347,8 +348,22 @@ base_url = "http://127.0.0.1:1"
             assert_eq!(decision.0.as_deref(), Some("auto"));
             assert_eq!(decision.1.as_deref(), Some(child_session_id.as_str()));
 
+            let external = crate::tool::ExternalWorkspaceAccess {
+                paths: vec!["/selected/read.txt".into()],
+            };
+            let request = PermissionRequest {
+                call_id: Some("read".into()),
+                tool: "fs__read".into(),
+                args: json!({"path": "alias/read.txt"}),
+                class: crate::tool::ToolPermissionClass::Read,
+                summary: "Read a file".into(),
+                preview: Some(external.preview()),
+                external: Some(external),
+                can_allow_always: false,
+                grant_summary: None,
+            };
             let second = reviewer
-                .review(&parent, permission_request(), None)
+                .review(&parent, request, None)
                 .await
                 .expect("second review");
             assert_eq!(second.outcome, AutoReviewOutcome::AllowOnce);
@@ -371,7 +386,11 @@ base_url = "http://127.0.0.1:1"
             );
 
             server.await.expect("server");
-            assert_eq!(seen.lock().expect("capture lock").len(), 2);
+            let requests = seen.lock().expect("capture lock");
+            assert_eq!(requests.len(), 2);
+            let (_, body) = requests[1].split_once("\r\n\r\n").unwrap();
+            let body: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(body["state"]["facts"]["outside_workspace_paths"], json!(["/selected/read.txt"]));
         })
         .await
         .expect("review flow timed out");
