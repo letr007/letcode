@@ -32,13 +32,8 @@ async fn dropping_parallel_join_future_aborts_the_tool_task() {
             ToolResult::ok(&task_call.name, serde_json::json!({})),
         )
     });
-    let parallel = ParallelToolCall {
-        call,
-        args: serde_json::json!({}),
-        permission_class: crate::tool::ToolPermissionClass::Read,
-        task: Some(task),
-        record: None,
-    };
+    let parallel =
+        PendingToolCall::running(call, serde_json::json!({}), ToolPermissionClass::Read, task);
     started.notified().await;
 
     let mut join = Box::pin(parallel.join());

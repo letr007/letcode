@@ -33,6 +33,7 @@ enum FirstResponse {
     ToolCall,
     Parallel {
         streaming: bool,
+        calls: [(&'static str, serde_json::Value); 2],
     },
     Held {
         body: Option<String>,
@@ -84,16 +85,16 @@ async fn serve_recorded_responses(
             match &first_response {
                 FirstResponse::Text => Some(stub_text_sse()),
                 FirstResponse::ToolCall => Some(stub_tool_call_sse()),
-                FirstResponse::Parallel { streaming } => {
+                FirstResponse::Parallel { streaming, calls } => {
                     let mut events =
                         vec![json!({"type":"response.output_text.delta","delta":"checking"})];
-                    for id in ["a", "b"] {
+                    for (id, (name, args)) in ["a", "b"].into_iter().zip(calls) {
                         let item = json!({
                             "type": "function_call", "id": format!("item-{id}"),
-                            "call_id": id, "name": "test__parallel",
-                            "arguments": json!({"hold": id == "a"}).to_string()
+                            "call_id": id, "name": name,
+                            "arguments": args.to_string()
                         });
-                        events.push(json!({"type":"response.output_item.added","item":{"type":"function_call","id":item["id"],"call_id":id,"name":"test__parallel"}}));
+                        events.push(json!({"type":"response.output_item.added","item":{"type":"function_call","id":item["id"],"call_id":id,"name":name}}));
                         events.push(json!({"type":"response.function_call_arguments.done","item_id":item["id"],"arguments":item["arguments"]}));
                         events.push(json!({"type":"response.output_item.done","item":item}));
                     }
@@ -173,7 +174,13 @@ async fn configured_harness(
     let address: SocketAddr = listener.local_addr().expect("stub address");
     let requests = Arc::new(StdMutex::new(Vec::new()));
     let parallel = matches!(first_response, FirstResponse::Parallel { .. });
-    let async_tools = if matches!(first_response, FirstResponse::Parallel { streaming: true }) {
+    let async_tools = if matches!(
+        first_response,
+        FirstResponse::Parallel {
+            streaming: true,
+            ..
+        }
+    ) {
         r#"["test__parallel"]"#
     } else {
         "[]"
@@ -335,8 +342,14 @@ async fn interrupt_commits_completed_parallel_results_before_cancelling_pending_
         tokio::time::timeout(Duration::from_secs(10), async {
             let (waiting, mut held) = tokio::sync::mpsc::unbounded_channel();
             let finished = Arc::new(tokio::sync::Notify::new());
-            let mut h =
-                configured_harness(FirstResponse::Parallel { streaming }, None, |_, agent| {
+            let calls = [
+                ("test__parallel", json!({"hold": true})),
+                ("test__parallel", json!({"hold": false})),
+            ];
+            let mut h = configured_harness(
+                FirstResponse::Parallel { streaming, calls },
+                None,
+                |_, agent| {
                     agent.set_tool_timeout_secs(None);
                     agent
                         .try_register_tool(ParallelRead {
@@ -344,8 +357,9 @@ async fn interrupt_commits_completed_parallel_results_before_cancelling_pending_
                             finished: finished.clone(),
                         })
                         .unwrap();
-                })
-                .await;
+                },
+            )
+            .await;
             let before = h.transcript.lock().unwrap().records().len();
             h.ingress
                 .submit(SessionCommand::SubmitPrompt(UserMessageSubmission::from(
@@ -420,24 +434,131 @@ async fn interrupt_commits_completed_parallel_results_before_cancelling_pending_
                 "streaming={streaming}: {events:?}"
             );
 
-            let rows = fs::read_to_string(path)
-                .unwrap()
-                .lines()
-                .map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap())
-                .collect::<Vec<_>>();
-            let terminal = rows
-                .windows(3)
-                .find(|rows| rows[0]["kind"] == "tool_call_cancelled")
-                .unwrap();
-            assert_eq!(terminal[1]["kind"], "turn_interrupted");
-            assert_eq!(terminal[2]["journal_entry"], "transaction_commit");
-            assert_eq!(terminal[2]["transaction_count"], 2);
-            assert_eq!(terminal[0]["transaction_id"], terminal[2]["transaction_id"]);
-            assert_eq!(terminal[1]["transaction_id"], terminal[2]["transaction_id"]);
+            assert_interrupt_transaction(&path);
         })
         .await
         .unwrap_or_else(|_| panic!("interrupt timed out, streaming={streaming}"));
     }
+}
+
+#[tokio::test]
+async fn interrupt_during_delegation_approval_keeps_the_previous_denial() {
+    use crate::session::{PermissionResponse, SessionTransportEvent as Event};
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let calls = [
+            ("agent__explore", json!({"task": "inspect"})),
+            ("agent__oracle", json!({"task": "review"})),
+        ];
+        let mut h = configured_harness(
+            FirstResponse::Parallel {
+                streaming: false,
+                calls,
+            },
+            None,
+            |_, agent| agent.set_permission_mode(crate::configuration::PermissionMode::Safe),
+        )
+        .await;
+        h.ingress
+            .submit(SessionCommand::SubmitPrompt(UserMessageSubmission::from(
+                "delegate both",
+            )))
+            .unwrap();
+        let mut approvals = Vec::new();
+        loop {
+            match h.events.recv().await.unwrap() {
+                Event::PermissionRequested { id, event } => {
+                    approvals.push(event.call_id);
+                    match approvals.len() {
+                        1 => h
+                            .ingress
+                            .manager()
+                            .respond_permission(id, PermissionResponse::Deny)
+                            .unwrap(),
+                        2 => h.ingress.request_interrupt().unwrap(),
+                        _ => panic!("unexpected approval: {approvals:?}"),
+                    }
+                }
+                Event::TurnFinished { outcome } => {
+                    assert_eq!(outcome, TurnOutcome::Interrupted);
+                    break;
+                }
+                Event::Error(event) => panic!("{}", observed_error(&event)),
+                _ => {}
+            }
+        }
+        assert_eq!(approvals, ["a", "b"]);
+        h.ingress.shutdown().unwrap();
+        h.engine.join().await.unwrap();
+        h.stub.abort();
+        assert_eq!(h.requests.lock().unwrap().len(), 1);
+
+        let path = h.transcript.lock().unwrap().path().to_owned();
+        let records = read_records(&path).unwrap();
+        let events = records
+            .iter()
+            .map(|record| &record.event)
+            .filter(|event| {
+                matches!(
+                    event,
+                    TranscriptEvent::PermissionDecision { .. }
+                        | TranscriptEvent::ToolCallStarted { .. }
+                        | TranscriptEvent::ToolCallFinished { .. }
+                        | TranscriptEvent::ToolCallCancelled { .. }
+                        | TranscriptEvent::SubagentStarted { .. }
+                        | TranscriptEvent::TurnInterrupted { .. }
+                        | TranscriptEvent::TurnFinalized(_)
+                )
+            })
+            .collect::<Vec<_>>();
+        let [
+            TranscriptEvent::PermissionDecision {
+                call_id: Some(denied),
+                allowed: false,
+                ..
+            },
+            TranscriptEvent::ToolCallFinished {
+                call_id,
+                ok: false,
+                output,
+                ..
+            },
+            TranscriptEvent::ToolCallCancelled {
+                call_id: cancelled, ..
+            },
+            TranscriptEvent::TurnInterrupted { turn_id: Some(1) },
+        ] = events.as_slice()
+        else {
+            panic!("unexpected delegation results: {events:?}");
+        };
+        assert_eq!(denied, "a");
+        assert_eq!(call_id, "a");
+        assert_eq!(cancelled, "b");
+        assert_eq!(
+            output.error.as_ref().unwrap().message,
+            "user denied permission"
+        );
+        assert_interrupt_transaction(&path);
+    })
+    .await
+    .expect("interrupt during delegation approval");
+}
+
+fn assert_interrupt_transaction(path: &std::path::Path) {
+    let rows = fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap())
+        .collect::<Vec<_>>();
+    let terminal = rows
+        .windows(3)
+        .find(|rows| rows[0]["kind"] == "tool_call_cancelled")
+        .unwrap();
+    assert_eq!(terminal[1]["kind"], "turn_interrupted");
+    assert_eq!(terminal[2]["journal_entry"], "transaction_commit");
+    assert_eq!(terminal[2]["transaction_count"], 2);
+    assert_eq!(terminal[0]["transaction_id"], terminal[2]["transaction_id"]);
+    assert_eq!(terminal[1]["transaction_id"], terminal[2]["transaction_id"]);
 }
 
 #[cfg(unix)]

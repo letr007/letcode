@@ -315,37 +315,44 @@ impl Agent {
         Ok(())
     }
 
-    pub(crate) async fn mask_tool_result_at_creation(
+    pub(super) fn mask_tool_result_at_creation(
         &self,
         output: &ToolResult,
-    ) -> Result<ToolResult> {
+    ) -> Option<tokio::task::JoinHandle<Result<ToolResult>>> {
+        let redactor = self.redactor()?;
+        let session_id = self.runtime_snapshot.session_id.clone();
         let mut output = output.clone();
-        if let Some(data) = output.data.as_mut() {
-            let skill = if output.ok && output.tool == names::TOOL_SKILL {
-                data.as_object_mut()
-                    .and_then(|fields| fields.remove("content"))
-            } else {
-                None
+        Some(tokio::task::spawn_blocking(move || {
+            let mask = |value: &mut serde_json::Value| {
+                crate::session::redact::mask_json(&redactor, session_id.as_deref(), value)
             };
-            self.mask_value_at_creation(data).await?;
-            if let Some(body) = skill {
-                data["content"] = body;
+            if let Some(data) = output.data.as_mut() {
+                let skill = if output.ok && output.tool == names::TOOL_SKILL {
+                    data.as_object_mut()
+                        .and_then(|fields| fields.remove("content"))
+                } else {
+                    None
+                };
+                mask(data)?;
+                if let Some(body) = skill {
+                    data["content"] = body;
+                }
             }
-        }
-        if let Some(text) = output.model_text.take() {
-            let mut value = serde_json::Value::String(text);
-            self.mask_value_at_creation(&mut value).await?;
-            output.model_text = value.as_str().map(str::to_string);
-        }
-        if let Some(error) = output.error.as_mut() {
-            let mut message = serde_json::Value::String(std::mem::take(&mut error.message));
-            self.mask_value_at_creation(&mut message).await?;
-            error.message = match message {
-                serde_json::Value::String(text) => text,
-                _ => unreachable!("a string stays a string"),
-            };
-        }
-        Ok(output)
+            if let Some(text) = output.model_text.take() {
+                let mut value = serde_json::Value::String(text);
+                mask(&mut value)?;
+                output.model_text = value.as_str().map(str::to_string);
+            }
+            if let Some(error) = output.error.as_mut() {
+                let mut message = serde_json::Value::String(std::mem::take(&mut error.message));
+                mask(&mut message)?;
+                error.message = match message {
+                    serde_json::Value::String(text) => text,
+                    _ => unreachable!("a string stays a string"),
+                };
+            }
+            Ok(output)
+        }))
     }
 
     #[cfg(test)]

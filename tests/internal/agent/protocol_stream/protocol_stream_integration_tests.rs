@@ -609,6 +609,70 @@ async fn each_iteration_records_its_early_read_once_when_the_call_id_is_reused()
 }
 
 #[tokio::test]
+async fn interrupt_preserves_an_exclusive_tool_result_awaiting_commit() {
+    let mut agent = Agent::new("model", 4, 4);
+    let route = recovery_route();
+    agent.set_model_route_authority(ModelRoute::new("test", "model"), route.clone());
+    agent.begin_turn(|_| Ok(())).unwrap();
+    let mut delta = |_: &str| std::future::ready(Ok(()));
+    let mut approve = |_: PermissionRequest| std::future::ready(Ok(PermissionApproval::AllowOnce));
+    let (ready, received) = tokio::sync::oneshot::channel();
+    let mut ready = Some(ready);
+    let events = Mutex::new(Vec::new());
+    let mut report = |event: AgentEvent| {
+        let barrier = matches!(event, AgentEvent::ToolCallFinished { .. })
+            .then(|| ready.take())
+            .flatten();
+        let events = &events;
+        async move {
+            if let Some(barrier) = barrier {
+                barrier.send(()).unwrap();
+                tokio::task::yield_now().await;
+            }
+            events.lock().unwrap().push(event);
+            Ok(())
+        }
+    };
+    let mut driver = resolved_driver(&mut agent, route, &mut delta, &mut report, &mut approve);
+    let partial = ModelAttemptSnapshot {
+        assistant: ModelMessage {
+            role: MessageRole::Assistant,
+            content: vec![ContentPart::ToolCall {
+                id: "todo".into(),
+                name: "workflow__todos".into(),
+                arguments: plain_tool_arguments(),
+            }],
+        },
+        tools: vec![completed_tool(
+            "todo",
+            "workflow__todos",
+            plain_tool_arguments(),
+        )],
+        ..ModelAttemptSnapshot::default()
+    };
+    driver.persist_assistant(&partial.assistant).await.unwrap();
+    tokio::select! {
+        biased;
+        result = driver.execute_tools(&partial.tools) => panic!("unexpected batch end: {result:?}"),
+        result = received => result.unwrap(),
+    }
+    driver.interrupt_iteration(&partial).await.unwrap();
+    let events = events.lock().unwrap();
+    let lifecycle = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolCallStarted { .. } => Some("started"),
+            AgentEvent::TodoSnapshotUpdated { .. } => Some("updated"),
+            AgentEvent::ToolCallFinished {
+                call_id, ok: true, ..
+            } if call_id == "todo" => Some("finished"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(lifecycle, ["started", "updated", "finished"]);
+}
+
+#[tokio::test]
 async fn ordinary_recovery_completed_call_is_cancelled_before_continuation() {
     let mut agent = Agent::new("model", 4, 4);
     agent.runtime_snapshot.current_turn_id = Some(1);

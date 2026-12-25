@@ -3458,6 +3458,7 @@ mod integration_tests {
 
         agent
             .execute_tool_call_and_record(
+                &mut Vec::new(),
                 None,
                 &call,
                 &mut |event| {
@@ -3513,6 +3514,7 @@ mod integration_tests {
 
         let error = agent
             .execute_tool_call_and_record(
+                &mut Vec::new(),
                 None,
                 &call,
                 &mut |event| {

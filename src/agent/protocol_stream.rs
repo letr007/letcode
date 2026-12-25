@@ -227,7 +227,7 @@ pub(crate) struct ResolvedTurnDriver<'a, F, E, A> {
     scheduled_retry: Option<LlmRetryLifecycle>,
     reasoning_summary_items: BTreeSet<String>,
     reasoning_text: BTreeMap<String, String>,
-    pending_async_tools: Vec<tool_execution::ParallelToolCall>,
+    pending_tools: Vec<tool_execution::PendingToolCall>,
     deferred_tool: Option<(HistoryToolCall, ToolPreparation)>,
     async_tool_gate_open: bool,
     model_tool_order: Vec<String>,
@@ -269,7 +269,7 @@ impl<'a, F, E, A> ResolvedTurnDriver<'a, F, E, A> {
             scheduled_retry: None,
             reasoning_summary_items: BTreeSet::new(),
             reasoning_text: BTreeMap::new(),
-            pending_async_tools: Vec::new(),
+            pending_tools: Vec::new(),
             deferred_tool: None,
             async_tool_gate_open: true,
             model_tool_order: Vec::new(),
@@ -349,7 +349,7 @@ where
             };
             let within_limit = self.agent.max_tool_calls_limit().is_none_or(|limit| {
                 self.tool_call_count
-                    .saturating_add(self.pending_async_tools.len())
+                    .saturating_add(self.pending_tools.len())
                     .saturating_add(1)
                     <= limit
             });
@@ -367,7 +367,7 @@ where
             )
             .await?
             {
-                Some(task) => self.pending_async_tools.push(task),
+                Some(task) => self.pending_tools.push(task),
                 None => {
                     self.deferred_tool = deferred.map(|prepared| (call, prepared));
                     self.async_tool_gate_open = false;
@@ -377,15 +377,15 @@ where
         Ok(())
     }
 
-    async fn commit_parallel(&mut self, index: usize) -> Result<ToolCallRecordOutcome> {
-        let result = self.pending_async_tools[index]
+    async fn commit_pending(&mut self, index: usize) -> Result<ToolCallRecordOutcome> {
+        let result = self.pending_tools[index]
             .commit(self.agent, self.on_event)
             .await;
-        self.pending_async_tools.remove(index);
+        self.pending_tools.remove(index);
         result
     }
 
-    async fn drain_pending_async_tools(&mut self) -> std::result::Result<(), ModelFailure>
+    async fn drain_pending_tools(&mut self) -> std::result::Result<(), ModelFailure>
     where
         F: FnMut(&str) -> Dfut,
         E: FnMut(AgentEvent) -> Efut,
@@ -394,8 +394,8 @@ where
         Efut: Future<Output = Result<()>>,
         Afut: Future<Output = Result<PermissionApproval>>,
     {
-        while !self.pending_async_tools.is_empty() {
-            let task = self.pending_async_tools.remove(0);
+        while !self.pending_tools.is_empty() {
+            let task = self.pending_tools.remove(0);
             let call_id = task.call_id().to_owned();
             task.join()
                 .await
@@ -405,7 +405,7 @@ where
         Ok(())
     }
 
-    async fn reconcile_pending_async_tools(&mut self) -> std::result::Result<(), ModelFailure>
+    async fn reconcile_pending_tools(&mut self) -> std::result::Result<(), ModelFailure>
     where
         F: FnMut(&str) -> Dfut,
         E: FnMut(AgentEvent) -> Efut,
@@ -415,9 +415,9 @@ where
         Afut: Future<Output = Result<PermissionApproval>>,
     {
         let mut first_error = None;
-        while !self.pending_async_tools.is_empty() {
-            let call_id = self.pending_async_tools[0].call_id().to_owned();
-            let result = self.commit_parallel(0).await;
+        while !self.pending_tools.is_empty() {
+            let call_id = self.pending_tools[0].call_id().to_owned();
+            let result = self.commit_pending(0).await;
             self.reconciled_async_tool_ids.insert(call_id);
             if self.count_recovered_tool_calls {
                 self.recovered_tool_calls = self.recovered_tool_calls.saturating_add(1);
@@ -444,7 +444,7 @@ where
     fn async_call_ids(&self) -> BTreeSet<String> {
         let mut ids = self.reconciled_async_tool_ids.clone();
         ids.extend(
-            self.pending_async_tools
+            self.pending_tools
                 .iter()
                 .map(|tool| tool.call_id().to_owned()),
         );
@@ -564,9 +564,9 @@ where
             .await;
         let reconcile_error = if persist_error.is_ok() || self.attempt_assistant_persisted {
             self.count_recovered_tool_calls = false;
-            self.reconcile_pending_async_tools().await.err()
+            self.reconcile_pending_tools().await.err()
         } else {
-            self.drain_pending_async_tools().await.err()
+            self.drain_pending_tools().await.err()
         };
         let pending_ordered = self.unexecuted_tool_calls(partial, &executed);
         let cancel_error = emit_pending_tool_call_cancellations(&pending_ordered, self.on_event)
@@ -972,7 +972,7 @@ where
     }
 
     async fn reconcile_pending_tools(&mut self) -> std::result::Result<(), ModelFailure> {
-        self.reconcile_pending_async_tools().await
+        self.reconcile_pending_tools().await
     }
 
     fn take_recovered_tool_calls(&mut self) -> usize {
@@ -1001,7 +1001,7 @@ where
         &mut self,
         partial: &ModelAttemptSnapshot,
     ) -> std::result::Result<(), ModelFailure> {
-        for task in &self.pending_async_tools {
+        for task in &self.pending_tools {
             task.cancel();
         }
         if self.attempt_started_at.take().is_some()
@@ -1016,7 +1016,7 @@ where
         let executed = self.async_call_ids();
         self.persist_partial_assistant_filtered(&partial.assistant, Some(&executed))
             .await?;
-        self.reconcile_pending_async_tools().await
+        self.reconcile_pending_tools().await
     }
 
     async fn abort_iteration(
@@ -1025,9 +1025,9 @@ where
     ) -> std::result::Result<(), ModelFailure> {
         let persist_error = self.persist_partial_assistant(&partial.assistant).await;
         let reconcile_error = if persist_error.is_ok() || self.attempt_assistant_persisted {
-            self.reconcile_pending_async_tools().await
+            self.reconcile_pending_tools().await
         } else {
-            self.drain_pending_async_tools().await
+            self.drain_pending_tools().await
         };
         let pending_ordered = self.unexecuted_tool_calls(partial, &self.reconciled_async_tool_ids);
         emit_pending_tool_call_cancellations(&pending_ordered, self.on_event)
@@ -1126,14 +1126,14 @@ where
         let mut index = 0;
         while index < calls.len() {
             let Some(pending_index) = self
-                .pending_async_tools
+                .pending_tools
                 .iter()
                 .position(|pending| pending.call_id() == calls[index].call_id)
             else {
                 let start = index;
                 while index < calls.len()
                     && !self
-                        .pending_async_tools
+                        .pending_tools
                         .iter()
                         .any(|pending| pending.call_id() == calls[index].call_id)
                 {
@@ -1145,7 +1145,7 @@ where
                     .map(|(_, prepared)| prepared);
                 self.agent
                     .execute_tool_calls_and_record(
-                        &mut self.pending_async_tools,
+                        &mut self.pending_tools,
                         deferred,
                         &calls[start..index],
                         self.on_event,
@@ -1157,7 +1157,7 @@ where
             };
             let call = &calls[index];
             let outcome = self
-                .commit_parallel(pending_index)
+                .commit_pending(pending_index)
                 .await
                 .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
             if outcome == ToolCallRecordOutcome::Cancelled {
@@ -1169,7 +1169,7 @@ where
             self.reconciled_async_tool_ids.insert(call.call_id.clone());
             index += 1;
         }
-        self.reconcile_pending_async_tools().await?;
+        self.reconcile_pending_tools().await?;
         (self.on_event)(AgentEvent::ToolCallBatchFinished)
             .await
             .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
@@ -1202,14 +1202,14 @@ where
             .persist_partial_assistant_filtered(&partial.assistant, Some(&allowed_async))
             .await;
         if let Err(persist_error) = persist_result {
-            if let Err(cleanup) = self.drain_pending_async_tools().await {
+            if let Err(cleanup) = self.drain_pending_tools().await {
                 return Err(failure_with_cleanup(persist_error, cleanup));
             }
             return Err(persist_error);
         }
 
         self.count_recovered_tool_calls = true;
-        if let Err(error) = self.reconcile_pending_async_tools().await {
+        if let Err(error) = self.reconcile_pending_tools().await {
             self.count_recovered_tool_calls = false;
             return Err(failure_with_cleanup(failure.clone(), error));
         }
