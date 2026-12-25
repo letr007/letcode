@@ -297,6 +297,55 @@ max_output_tokens = 4096
     }
 }
 
+#[tokio::test]
+async fn a_timed_out_tool_has_one_result_after_resume() {
+    let mut h = configured_harness(
+        FirstResponse::ToolCall,
+        Some(Arc::new(tokio::sync::Notify::new())),
+        |_, agent| agent.set_tool_timeout_secs(Some(1)),
+    )
+    .await;
+    h.ingress
+        .submit(SessionCommand::SubmitPrompt("hold".into()))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match h.events.recv().await.unwrap() {
+                SessionTransportEvent::TurnFinished { outcome } => {
+                    assert_eq!(outcome, TurnOutcome::Completed);
+                    break;
+                }
+                SessionTransportEvent::Error(error) => panic!("{}", observed_error(&error)),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let (id, path) = {
+        let recorder = h.transcript.lock().unwrap();
+        (recorder.session_id().to_owned(), recorder.path().to_owned())
+    };
+    h.ingress.shutdown().unwrap();
+    h.engine.join().await.unwrap();
+    h.stub.abort();
+    drop(h.transcript);
+
+    let resumed = crate::session::prepare_resume_package(path.parent().unwrap(), id).unwrap();
+    let history = resumed.snapshot.snapshot.active_history_items();
+    let mut outputs = history.iter().filter_map(|item| match item {
+        HistoryItem::ToolOutput {
+            call_id,
+            output_json,
+            ..
+        } if call_id == "call-1" => Some(output_json),
+        _ => None,
+    });
+    let output: serde_json::Value = serde_json::from_str(outputs.next().unwrap()).unwrap();
+    assert_eq!(output["data"]["status"], "timed_out");
+    assert!(outputs.next().is_none());
+}
+
 struct ParallelRead {
     waiting: tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
     finished: Arc<tokio::sync::Notify>,

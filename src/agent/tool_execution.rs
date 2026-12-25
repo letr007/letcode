@@ -87,25 +87,13 @@ impl PendingToolCall {
     }
 
     fn completed(call: &HistoryToolCall, record: ToolExecutionRecord) -> Self {
-        let mut pending = Self {
+        Self {
             call: call.clone(),
             running: None,
-            record: None,
+            record: Some(record),
             events: VecDeque::new(),
             masking: None,
-        };
-        pending.receive(record);
-        pending
-    }
-
-    fn receive(&mut self, record: ToolExecutionRecord) {
-        if record.status == ToolExecutionStatus::TimedOut {
-            self.events.push_back(AgentEvent::ToolCallCancelled {
-                call_id: record.call_id.clone(),
-                name: record.tool_name.clone(),
-            });
         }
-        self.record = Some(record);
     }
 
     pub(super) fn call_id(&self) -> &str {
@@ -124,24 +112,24 @@ impl PendingToolCall {
         };
         let result = (&mut running.task).await;
         let running = self.running.take().expect("polled running tool");
-        match result {
-            Ok(record) => self.receive(record),
-            Err(error) if error.is_cancelled() => {}
+        self.record = match result {
+            Ok(record) => Some(record),
+            Err(error) if error.is_cancelled() => None,
             Err(error) => {
                 let output = ToolResult::err(
                     &self.call.name,
                     format!("parallel tool task failed: {error}"),
                 );
-                self.receive(ToolExecutionRecord::new(
+                Some(ToolExecutionRecord::new(
                     &self.call,
                     Some(running.args),
                     running.permission_class,
                     ToolExecutionStatus::Executed,
                     None,
                     output,
-                ));
+                ))
             }
-        }
+        };
     }
 
     pub(super) async fn join(mut self) -> Result<ToolExecutionRecord> {
