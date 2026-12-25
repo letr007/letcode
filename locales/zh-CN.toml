@@ -806,7 +806,7 @@ memory = "主 Agent 使用的用户级与项目级 MEMORY.md。进程启动时�
 "providers/*/models/*/protocol_settings/qwen/preserve_thinking" = "Qwen 是否保留历史轮次的 reasoning_content。"
 "providers/*/models/*/protocol_settings/qwen/thinking_budget" = "思考 token 预算，与推理强度互斥。Gemini 最低 -1；Qwen 非负，qwen4-max 须大于 0。"
 "providers/*/models/*/protocol_settings/responses" = "responses 接口的可选设置。"
-"providers/*/models/*/protocol_settings/responses/async_tools" = "Responses 协议异步派发的工具名。需要启用工具调用。"
+"providers/*/models/*/protocol_settings/responses/async_tools" = "Responses 流式响应期间可提前执行的工具名。需启用并行工具调用。"
 "providers/*/models/*/protocol_settings/responses/include" = "Responses 额外返回的字段，与原生状态回传所需字段合并。"
 "providers/*/models/*/protocol_settings/responses/store" = "Responses 服务端是否保存响应。"
 "providers/*/protocol_settings/anthropic" = "anthropic 接口的可选设置。"
@@ -828,7 +828,7 @@ memory = "主 Agent 使用的用户级与项目级 MEMORY.md。进程启动时�
 "providers/*/protocol_settings/qwen/preserve_thinking" = "Qwen 是否保留历史轮次的 reasoning_content。"
 "providers/*/protocol_settings/qwen/thinking_budget" = "思考 token 预算，与推理强度互斥。Gemini 最低 -1；Qwen 非负，qwen4-max 须大于 0。"
 "providers/*/protocol_settings/responses" = "responses 接口的可选设置。"
-"providers/*/protocol_settings/responses/async_tools" = "Responses 协议异步派发的工具名。需要启用工具调用。"
+"providers/*/protocol_settings/responses/async_tools" = "Responses 流式响应期间可提前执行的工具名。需启用并行工具调用。"
 "providers/*/protocol_settings/responses/include" = "Responses 额外返回的字段，与原生状态回传所需字段合并。"
 "providers/*/protocol_settings/responses/store" = "Responses 服务端是否保存响应。"
 
