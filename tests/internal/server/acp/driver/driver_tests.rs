@@ -500,12 +500,19 @@ mod integration_tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn manual_compaction_answers_only_after_engine_acceptance() {
+        use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
+
         for result in [
+            SessionTransportEvent::CompactionCancelled,
             SessionTransportEvent::CompactionCommitted { summary: None },
             SessionTransportEvent::Error(ErrorEvent::new("missing credentials")),
             SessionTransportEvent::Notice(crate::session::NoticeEvent::info("Turn still running")),
         ] {
-            let succeeds = matches!(result, SessionTransportEvent::CompactionCommitted { .. });
+            let expected = match result {
+                SessionTransportEvent::CompactionCommitted { .. } => Some(StopReason::EndTurn),
+                SessionTransportEvent::CompactionCancelled => Some(StopReason::Cancelled),
+                _ => None,
+            };
             tokio::time::timeout(Duration::from_secs(30), async {
                 let (agent_transport, client_transport) = Channel::duplex();
                 let (requests_tx, mut requests_rx) = mpsc::unbounded_channel();
@@ -524,11 +531,18 @@ mod integration_tests {
                         agent_client_protocol::on_receive_request!(),
                     )
                     .connect_with(agent_transport, async move |connection| {
-                        let (_engine, ingress, _egress) = SessionEngine::new();
+                        let (mut engine, ingress, _egress) = SessionEngine::new();
                         let mut driver = driver(false);
                         let request = requests_rx.recv().await.unwrap();
                         assert!(driver.handle_request(&ingress, request).is_none());
+                        assert!(matches!(
+                            engine.try_recv_control(),
+                            Ok(SessionEngineControl::Command(
+                                SessionEngineCommand::Request(SessionCommand::Compact)
+                            ))
+                        ));
                         for event in [
+                            SessionTransportEvent::CompactionCancelled,
                             SessionTransportEvent::CompactionCommitted { summary: None },
                             SessionTransportEvent::CompactionNoProgress {
                                 blockers: vec!["automatic".into()],
@@ -554,7 +568,24 @@ mod integration_tests {
                             SessionTransportEvent::ManualCompactionStarted,
                         )?;
                         assert!(driver.pending_command.as_ref().unwrap().accepted);
+                        if matches!(result, SessionTransportEvent::CompactionCancelled) {
+                            driver.handle_request(&ingress, SessionRequest::Cancel);
+                            assert!(matches!(
+                                engine.try_recv_control(),
+                                Ok(SessionEngineControl::Command(
+                                    SessionEngineCommand::CancelManualCompaction
+                                ))
+                            ));
+                            assert!(driver.pending_command.is_some());
+                        }
                         driver.handle_event(&connection, ingress.manager(), result)?;
+                        driver.handle_event(
+                            &connection,
+                            ingress.manager(),
+                            SessionTransportEvent::TurnFinished {
+                                outcome: TurnOutcome::Completed,
+                            },
+                        )?;
                         driver.handle_event(
                             &connection,
                             ingress.manager(),
@@ -575,7 +606,7 @@ mod integration_tests {
                                 ))
                                 .block_task()
                                 .await;
-                            assert_eq!(response.is_ok(), succeeds);
+                            assert_eq!(response.ok().map(|reply| reply.stop_reason), expected);
                             Ok(())
                         });
                 let (agent_result, client_result) = tokio::join!(agent, client);

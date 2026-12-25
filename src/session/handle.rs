@@ -282,6 +282,10 @@ impl SessionEngineIngress {
         ))
     }
 
+    pub(crate) fn cancel_manual_compaction(&self) -> Result<(), SessionClosed> {
+        self.send_internal(SessionEngineCommand::CancelManualCompaction)
+    }
+
     pub fn request_interrupt(&self) -> Result<(), SessionClosed> {
         self.submit(SessionCommand::Interrupt)
     }

@@ -101,6 +101,11 @@ async fn compaction_services_navigation_and_withdrawal_while_settings_wait() {
         queue.next_compaction(operation.as_mut(),).await,
         ManualCompactionOperation::Rejected(SessionEngineCommand::DeleteCurrentSession)
     ));
+    queue.enqueue(SessionEngineCommand::CancelManualCompaction);
+    assert!(matches!(
+        queue.next_compaction(operation.as_mut()).await,
+        ManualCompactionOperation::Interrupted
+    ));
     assert!(output.try_recv().is_err());
     assert!(matches!(
         queue.pending.pop_front(),

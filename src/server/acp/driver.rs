@@ -442,6 +442,12 @@ impl Driver {
             && !turn.cancel_requested
         {
             turn.cancel_requested = ingress.cancel_prompt(turn.submission_id.clone()).is_ok();
+        } else if self
+            .pending_command
+            .as_ref()
+            .is_some_and(|pending| pending.outcome == CommandOutcome::Compaction)
+        {
+            let _ = ingress.cancel_manual_compaction();
         }
     }
 
@@ -507,6 +513,16 @@ impl Driver {
             }
             SessionTransportEvent::CompactionCommitted { .. } => {
                 self.settle_command(&[CommandOutcome::Compaction], None);
+            }
+            SessionTransportEvent::CompactionCancelled => {
+                if let Some(PendingCommand {
+                    responder: CommandResponder::Prompt(responder),
+                    ..
+                }) = self.pending_command.take_if(|pending| {
+                    pending.accepted && pending.outcome == CommandOutcome::Compaction
+                }) {
+                    let _ = responder.respond(PromptResponse::new(StopReason::Cancelled));
+                }
             }
             // A compaction that commits nothing states why; the client asked
             // for one, so the reasons are its answer.

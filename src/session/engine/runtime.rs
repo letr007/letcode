@@ -502,6 +502,7 @@ impl Runtime {
                     self.commands.cancel_prompt(id, &self.events);
                     continue;
                 }
+                SessionEngineCommand::CancelManualCompaction => continue,
                 SessionEngineCommand::ContinueSession(completion) => {
                     continuation = Some(completion);
                     crate::projection::user_content::UserMessageSubmission::new(

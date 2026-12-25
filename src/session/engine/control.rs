@@ -27,6 +27,7 @@ pub(crate) enum SessionEngineCommand {
     },
     CancelQueuedPrompt(PromptWithdrawal),
     CancelPrompt(String),
+    CancelManualCompaction,
     PeerMessage(Arc<crate::session::peer::PeerMessage>),
     BackgroundSubagentCompleted {
         generation: Option<u64>,
@@ -398,6 +399,7 @@ impl CommandQueue {
         events: &SessionTransportEventSender,
     ) {
         match command {
+            SessionEngineCommand::CancelManualCompaction => {}
             SessionEngineCommand::ConfigUpdate(_)
             | SessionEngineCommand::SwarmMessageReady { .. }
             | SessionEngineCommand::Request(SessionCommand::SubmitPrompt(_))
@@ -616,10 +618,14 @@ impl CommandQueue {
                     SessionEngineCommand::Request(
                         SessionCommand::ViewChild { .. } | SessionCommand::ViewParent
                     ) | SessionEngineCommand::CancelQueuedPrompt(_)
+                        | SessionEngineCommand::CancelManualCompaction
                 ) || active_disposition(command)
                     == crate::session::ActiveTurnCommandDisposition::Reject
             }) {
                 return match self.pending.remove(index).unwrap() {
+                    SessionEngineCommand::CancelManualCompaction => {
+                        ManualCompactionOperation::Interrupted
+                    }
                     SessionEngineCommand::Request(SessionCommand::ViewChild {
                         navigation,
                         anchor_child_session_id,
