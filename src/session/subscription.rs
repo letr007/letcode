@@ -34,7 +34,7 @@ pub(crate) struct SessionView {
     pub(super) compacting: bool,
     pub(super) has_content: bool,
     pub(super) updated_at_ms: u128,
-    pub(super) starting_prompt: bool,
+    starting_prompt: bool,
     pub queue: SessionQueue,
     pub output: OutputState,
     pub tasks: SessionTasks,
@@ -99,6 +99,10 @@ impl SessionView {
         view.reasoning_effort = agent.reasoning_effort();
         view.todos = agent.todos().to_vec();
         view
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.starting_prompt || self.running || self.compacting
     }
 
     pub(super) fn restore_history(&mut self, records: &[TranscriptRecord]) {
@@ -371,10 +375,7 @@ impl Publication {
         control: SessionEngineControl,
     ) -> Result<bool, SessionClosed> {
         let mut state = self.0.lock().expect("session publication poisoned");
-        let queued = state.view.running
-            || state.view.compacting
-            || state.view.starting_prompt
-            || !state.view.queue.is_empty();
+        let queued = state.view.busy() || !state.view.queue.is_empty();
         let pending = match &control {
             SessionEngineControl::Command(command) => SessionQueueItem::pending(command),
             _ => None,
@@ -486,7 +487,7 @@ impl Publication {
 
     pub(super) fn close(&self, reason: CloseReason<'_>) -> bool {
         let mut state = self.0.lock().expect("session publication poisoned");
-        if matches!(reason, CloseReason::Delete) && (state.view.running || state.view.compacting) {
+        if matches!(reason, CloseReason::Delete) && state.view.busy() {
             return false;
         }
         state.closed = true;

@@ -127,9 +127,7 @@ impl SessionView {
             pending_questions_count: self.interactions.len() - permissions,
             is_empty_draft: !self.has_content
                 && self.projection.session_title.is_none()
-                && !self.compacting
-                && !self.running
-                && !self.starting_prompt
+                && !self.busy()
                 && self.interactions.is_empty()
                 && self.user_shells.is_empty()
                 && self.queue.is_empty(),

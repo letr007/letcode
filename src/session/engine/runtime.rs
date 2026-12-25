@@ -529,9 +529,13 @@ impl Runtime {
                     )
                 }
                 Request(SessionCommand::Compact) => {
-                    let _ = self
+                    if self
                         .events
-                        .send(SessionTransportEvent::ManualCompactionStarted);
+                        .send(SessionTransportEvent::ManualCompactionStarted)
+                        .is_err()
+                    {
+                        break;
+                    }
 
                     if !self.has_credentials() {
                         self.missing_credentials();
@@ -624,11 +628,15 @@ impl Runtime {
                     unreachable!("idle requests are accepted before dispatch")
                 }
             };
-            let _ = self
+            if self
                 .events
                 .send(SessionTransportEvent::QueuedPromptAccepted {
                     prompt: prompt.clone(),
-                });
+                })
+                .is_err()
+            {
+                break;
+            }
 
             if !self.has_credentials() {
                 self.fail_member_messages("route credentials unavailable");

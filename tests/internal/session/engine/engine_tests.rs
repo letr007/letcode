@@ -20,6 +20,26 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod user_shell_tests;
 
 #[test]
+fn an_accepted_prompt_keeps_the_session_busy_for_deletion_until_turn_end() {
+    let (_engine, ingress, events) = SessionEngine::new_published("active");
+    let handle = ingress.handle();
+    events
+        .send(SessionTransportEvent::QueuedPromptAccepted {
+            prompt: "question".into(),
+        })
+        .unwrap();
+    assert!(!ingress.manager().close_for_delete(&handle).unwrap());
+    events.send(SessionTransportEvent::TurnStarted).unwrap();
+    assert!(!ingress.manager().close_for_delete(&handle).unwrap());
+    events
+        .send(SessionTransportEvent::TurnFinished {
+            outcome: TurnOutcome::Completed,
+        })
+        .unwrap();
+    assert!(ingress.manager().close_for_delete(&handle).unwrap());
+}
+
+#[test]
 fn closing_during_a_setting_change_keeps_the_session_off_the_active_list() {
     let dir = tempfile::tempdir().unwrap();
     let manager = crate::session::SessionManager::new(
