@@ -1,8 +1,10 @@
 use super::engine::SessionEngineControl;
 use super::handle::{Endpoint, SessionClosed, SessionHandle, SessionInstanceId};
-use super::interaction::{InteractionId, Pending};
+use super::interaction::PendingInteractions;
 use super::subscription::SessionView;
-use std::collections::{BTreeMap, HashMap};
+use crate::workspace::Workspace;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
@@ -14,19 +16,48 @@ pub(super) fn next_id() -> u128 {
     (u128::from(*PROCESS) << 64) | u128::from(NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct SessionManager {
+    workspace: Arc<Workspace>,
+    sessions_dir: Arc<Path>,
     sessions: Arc<Mutex<Registry>>,
-    pub(super) interactions: Arc<Mutex<BTreeMap<InteractionId, Pending>>>,
+    pub(super) interactions: PendingInteractions,
+}
+
+#[cfg(test)]
+impl Default for SessionManager {
+    fn default() -> Self {
+        Self::new(Arc::new(Workspace::open(".").unwrap()), PathBuf::new())
+    }
 }
 
 impl std::fmt::Debug for SessionManager {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SessionManager").finish_non_exhaustive()
+        f.debug_struct("SessionManager")
+            .field("workspace", &self.workspace.root())
+            .field("sessions_dir", &self.sessions_dir)
+            .finish_non_exhaustive()
     }
 }
 
 impl SessionManager {
+    pub(crate) fn new(workspace: Arc<Workspace>, sessions_dir: PathBuf) -> Self {
+        Self {
+            workspace,
+            sessions_dir: sessions_dir.into(),
+            sessions: Default::default(),
+            interactions: Default::default(),
+        }
+    }
+
+    pub(crate) fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
+    pub(crate) fn sessions_dir(&self) -> &Path {
+        &self.sessions_dir
+    }
+
     pub(super) fn register(&self, endpoint: Endpoint) -> SessionHandle {
         let endpoint = Arc::new(endpoint);
         self.sessions
@@ -64,6 +95,7 @@ impl SessionManager {
         let id = view.projection.session_id.clone();
         current.0.publication.replace(view);
         let endpoint = Arc::new(Endpoint {
+            manager: self.clone(),
             session_id: id,
             instance_id: SessionInstanceId::new(),
             publication: current.0.publication.clone(),

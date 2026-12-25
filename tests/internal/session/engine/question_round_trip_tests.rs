@@ -186,7 +186,7 @@ tools = true
         let mut engine_tasks = JoinSet::new();
         let manager = settings.manager.clone();
         let lease = Lease(SessionEngineIngress::new(
-            transcript.lock().unwrap().session_id().to_owned(), Interactions::new(manager.clone(), events.clone()), Publication::new(SessionView::new(Default::default())), control.clone(), runtime.clone(),
+            transcript.lock().unwrap().session_id().to_owned(), manager.clone(), events.clone(), Publication::new(SessionView::new(Default::default())), control.clone(), runtime.clone(),
         ));
         engine_tasks.spawn(run_engine_loop(
             agent,

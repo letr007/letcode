@@ -34,7 +34,6 @@ use crate::tool::mcp;
 
 use super::handle::Lease;
 pub use super::handle::SessionEngineIngress;
-use super::interaction::Interactions;
 use super::navigation::Navigation;
 use super::subscription::{Publication, SessionTransportEventSender, SessionView};
 
@@ -138,7 +137,7 @@ pub struct SessionEngineProjection {
 }
 
 impl SessionEngineConfig {
-    fn model_label(&self, agent: &Agent) -> String {
+    pub(super) fn model_label(&self, agent: &Agent) -> String {
         agent
             .primary_route()
             .and_then(|route| {
@@ -171,7 +170,8 @@ impl SessionEngine {
         let event_tx = SessionTransportEventSender::Live(publication.clone());
         let ingress = SessionEngineIngress::new(
             session_id.to_owned(),
-            Interactions::new(Default::default(), event_tx.clone()),
+            Default::default(),
+            event_tx.clone(),
             publication,
             control_tx,
             SubagentPool::new(),
@@ -202,7 +202,8 @@ impl SessionEngine {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let ingress = SessionEngineIngress::new(
             "test".into(),
-            Interactions::default(),
+            Default::default(),
+            event_tx.clone().into(),
             Publication::new(SessionView::new(Default::default())),
             control_tx.clone(),
             SubagentPool::new(),
@@ -223,16 +224,25 @@ impl SessionEngine {
         )
     }
 
-    /// Start the backend control loop and transfer all execution resources into it.
-    pub fn start(
+    #[cfg(test)]
+    pub(crate) fn start(
+        mut agent: Agent,
+        transcript: Arc<StdMutex<TranscriptRecorder>>,
+        model_label: String,
+        config: SessionEngineConfig,
+        snapshot: &ConfigSnapshot,
+    ) -> Result<(Self, SessionEngineProjection)> {
+        rehydrate_agent_from_transcript(&mut agent, &transcript)?;
+        Self::start_prepared(agent, transcript, model_label, config, snapshot)
+    }
+
+    pub(super) fn start_prepared(
         mut agent: Agent,
         transcript: Arc<StdMutex<TranscriptRecorder>>,
         model_label: String,
         mut config: SessionEngineConfig,
         snapshot: &ConfigSnapshot,
     ) -> Result<(Self, SessionEngineProjection)> {
-        // Bind the initial session before any turn can prepare history work.
-        rehydrate_agent_from_transcript(&mut agent, &transcript)?;
         agent.set_redaction_enabled(snapshot.config.global.redact);
         let (session_id, session_title) = initial_session_metadata(&transcript)?;
         let view = SessionView::installed(
@@ -250,10 +260,10 @@ impl SessionEngine {
         let publication = Publication::new(view);
         let event_tx = SessionTransportEventSender::Live(publication.clone());
         let subagent_runtime = SubagentPool::new();
-        let interactions = Interactions::new(config.manager.clone(), event_tx.clone());
         let ingress = SessionEngineIngress::new(
             session_id,
-            interactions,
+            config.manager.clone(),
+            event_tx.clone(),
             publication.clone(),
             control_tx.clone(),
             subagent_runtime.clone(),
@@ -718,20 +728,16 @@ pub(crate) fn close_failed_turn(
 pub(crate) fn rehydrate_agent_from_transcript(
     agent: &mut Agent,
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
-) -> Result<()>
-where
-{
-    let path = transcript
-        .lock()
-        .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?
-        .path()
-        .to_path_buf();
-    let records = read_records(&path)?;
-    let session_id = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or_else(|| anyhow::anyhow!("invalid transcript path: {}", path.display()))?
-        .to_string();
+) -> Result<()> {
+    let (session_id, records) = {
+        let recorder = transcript
+            .lock()
+            .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+        (
+            recorder.session_id().to_owned(),
+            recorder.records().to_vec(),
+        )
+    };
     let snapshot = crate::session::project_runtime_restore_snapshot_with_children(
         &session_id,
         records,
@@ -1051,7 +1057,7 @@ pub(crate) fn initial_session_metadata(
         .map_err(|_| anyhow::anyhow!("transcript recorder poisoned"))?;
     Ok((
         recorder.session_id().to_string(),
-        session_title_from_records(&read_records(recorder.path())?),
+        session_title_from_records(recorder.records()),
     ))
 }
 

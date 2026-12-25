@@ -2,11 +2,11 @@ use super::runner::{PermissionResponse, SessionTransportEvent, SessionTransportE
 use super::{PermissionRequestEvent, SessionManager};
 use crate::tool::{QuestionRequest, QuestionResponse, validate_question_answers};
 use anyhow::{Result, anyhow};
-use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::fmt;
 use std::str::FromStr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -55,9 +55,11 @@ impl fmt::Display for InteractionError {
 
 impl std::error::Error for InteractionError {}
 
-#[derive(Debug, Clone, Default)]
+pub(super) type PendingInteractions = Arc<Mutex<BTreeMap<InteractionId, Pending>>>;
+
+#[derive(Clone, Default)]
 pub(crate) struct Interactions {
-    pub(crate) manager: SessionManager,
+    pending: PendingInteractions,
     closed: Arc<AtomicBool>,
     events: Option<super::subscription::WeakEventSender>,
 }
@@ -136,7 +138,7 @@ impl SessionManager {
         id: InteractionId,
         response: PermissionResponse,
     ) -> Result<(), InteractionError> {
-        self.respond(id, Reply::Permission(response))
+        respond(&self.interactions, id, Reply::Permission(response))
     }
 
     pub(crate) fn answer_question(
@@ -144,7 +146,7 @@ impl SessionManager {
         id: InteractionId,
         response: QuestionResponse,
     ) -> Result<(), InteractionError> {
-        self.respond(id, Reply::Answer(response))
+        respond(&self.interactions, id, Reply::Answer(response))
     }
 
     pub(crate) fn cancel_question(
@@ -152,7 +154,7 @@ impl SessionManager {
         id: InteractionId,
         reason: impl Into<String>,
     ) -> Result<(), InteractionError> {
-        self.respond(id, Reply::CancelQuestion(reason.into()))
+        respond(&self.interactions, id, Reply::CancelQuestion(reason.into()))
     }
 
     pub(crate) fn cancel_interaction(
@@ -160,35 +162,38 @@ impl SessionManager {
         id: InteractionId,
         reason: impl Into<String>,
     ) -> Result<(), InteractionError> {
-        self.respond(id, Reply::Cancel(reason.into()))
-    }
-
-    fn respond(&self, id: InteractionId, reply: Reply) -> Result<(), InteractionError> {
-        let pending = {
-            let mut pending = self
-                .interactions
-                .lock()
-                .expect("interaction registry poisoned");
-            let Entry::Occupied(entry) = pending.entry(id) else {
-                return Err(InteractionError::Closed);
-            };
-            entry.get().validate(&reply)?;
-            entry.remove()
-        };
-        pending.finish(id, reply)
+        respond(&self.interactions, id, Reply::Cancel(reason.into()))
     }
 }
 
+fn respond(
+    pending: &PendingInteractions,
+    id: InteractionId,
+    reply: Reply,
+) -> Result<(), InteractionError> {
+    let pending = {
+        let mut pending = pending.lock().expect("interaction registry poisoned");
+        let Entry::Occupied(entry) = pending.entry(id) else {
+            return Err(InteractionError::Closed);
+        };
+        entry.get().validate(&reply)?;
+        entry.remove()
+    };
+    pending.finish(id, reply)
+}
+
 struct Wait<'a> {
-    manager: &'a SessionManager,
+    pending: &'a PendingInteractions,
     id: InteractionId,
 }
 
 impl Drop for Wait<'_> {
     fn drop(&mut self) {
-        let _ = self
-            .manager
-            .cancel_interaction(self.id, "interaction cancelled");
+        let _ = respond(
+            self.pending,
+            self.id,
+            Reply::Cancel("interaction cancelled".into()),
+        );
     }
 }
 
@@ -198,7 +203,7 @@ impl Interactions {
         events: impl Into<SessionTransportEventSender>,
     ) -> Self {
         Self {
-            manager,
+            pending: manager.interactions,
             events: Some(events.into().downgrade()),
             ..Self::default()
         }
@@ -206,7 +211,7 @@ impl Interactions {
 
     pub(super) fn reopen(&self) -> Self {
         Self {
-            manager: self.manager.clone(),
+            pending: self.pending.clone(),
             events: self.events.clone(),
             closed: Arc::default(),
         }
@@ -214,11 +219,7 @@ impl Interactions {
 
     pub(super) fn close(&self) {
         let removed = {
-            let mut pending = self
-                .manager
-                .interactions
-                .lock()
-                .expect("interaction registry poisoned");
+            let mut pending = self.pending.lock().expect("interaction registry poisoned");
             self.closed.store(true, Ordering::Relaxed);
             pending
                 .extract_if(.., |_, entry| Arc::ptr_eq(&entry.owner, &self.closed))
@@ -243,11 +244,7 @@ impl Interactions {
         let event = build(id);
         let (tx, rx) = oneshot::channel();
         {
-            let mut pending = self
-                .manager
-                .interactions
-                .lock()
-                .expect("interaction registry poisoned");
+            let mut pending = self.pending.lock().expect("interaction registry poisoned");
             if self.closed.load(Ordering::Relaxed) {
                 return Err(InteractionError::Closed.into());
             }
@@ -266,7 +263,7 @@ impl Interactions {
             }
         }
         let _wait = Wait {
-            manager: &self.manager,
+            pending: &self.pending,
             id,
         };
         match rx.await? {

@@ -1,6 +1,7 @@
 use std::future::IntoFuture;
 use std::io::Write;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,11 +13,55 @@ use tokio::sync::watch;
 use super::auth::AuthManager;
 use super::bridge::ServerInitialState;
 use super::manager::SessionManager;
+use super::protocol::{ModelOptionView, SkillCardView};
 use super::push::PushManager;
 use super::routes::{AppState, AttachmentStore, build_worker_router};
 use super::workspace::{WorkerBootstrap, WorkerReady};
 
-pub(crate) async fn run() -> Result<()> {
+use crate::request_builder::ModelReasoningEffort;
+use crate::session::runner::ModelCatalogEntry;
+use crate::session::{SessionEngineProjection, SessionLaunch};
+
+impl From<ModelCatalogEntry> for ModelOptionView {
+    fn from(entry: ModelCatalogEntry) -> Self {
+        Self {
+            id: entry.id,
+            label: entry.label,
+            context_window_tokens: entry.context_window_tokens,
+            supports_input_images: entry.supports_input_images,
+            supports_input_pdf: entry.supports_input_pdf,
+            default_reasoning_effort: entry.reasoning.effort,
+            reasoning_efforts: entry.reasoning.efforts,
+        }
+    }
+}
+
+impl ServerInitialState {
+    pub(super) fn for_session(
+        workspace_dir: PathBuf,
+        skills: Vec<SkillCardView>,
+        projection: SessionEngineProjection,
+        models: Vec<ModelCatalogEntry>,
+        reasoning_effort: Option<ModelReasoningEffort>,
+    ) -> Self {
+        Self {
+            workspace_dir,
+            session_id: projection.session_id,
+            session_title: projection.session_title,
+            model_id: projection.model_id,
+            model_label: projection.model_label,
+            reasoning_effort,
+            permission_mode: projection.permission_mode_label,
+            fast_mode_tier: projection.fast_mode_tier,
+            fake_client: projection.fake_client,
+            redact_enabled: projection.redact_enabled,
+            skills,
+            models: models.into_iter().map(ModelOptionView::from).collect(),
+        }
+    }
+}
+
+pub(crate) async fn run(fast_preferences: fn(&Path) -> (Option<String>, bool)) -> Result<()> {
     if std::env::args().len() != 2 {
         bail!("workspace worker accepts its bootstrap through stdin");
     }
@@ -44,30 +89,27 @@ pub(crate) async fn run() -> Result<()> {
         .skills
         .cards()
         .into_iter()
-        .map(|card| super::SkillCardView {
+        .map(|card| SkillCardView {
             name: card.name,
             description: card.description,
             location: card.location,
         })
         .collect();
-    let sessions_dir = config.global.sessions_dir.clone();
-    let installation_id = bootstrap.installation_id;
-    let manager = crate::session::SessionManager::default();
-    let factory: super::ServerSessionFactory = Arc::new(move |launch| {
-        crate::spawn_server_session(
-            configuration.snapshot(),
-            &sessions_dir,
-            &guidance,
-            &manager,
-            &installation_id,
-            launch,
-        )
-    });
+    let manager = crate::session::SessionManager::new(
+        Arc::clone(&guidance.workspace),
+        config.global.sessions_dir.clone(),
+    );
+    let factory = manager.factory(
+        configuration,
+        guidance,
+        bootstrap.installation_id,
+        fast_preferences,
+        false,
+    );
     let create = factory.clone();
-    let spawned = tokio::task::spawn_blocking(move || {
-        create(super::SessionLaunch::Create(Default::default()))
-    })
-    .await??;
+    let spawned =
+        tokio::task::spawn_blocking(move || create(SessionLaunch::Create(Default::default())))
+            .await??;
     let auth = Arc::new(AuthManager::new(Some(bootstrap.token.clone()), Vec::new())?);
     let push = Arc::new(PushManager::relay(
         bootstrap.callback_url,
@@ -75,20 +117,13 @@ pub(crate) async fn run() -> Result<()> {
         bootstrap.workspace_id,
         config.server.push_idle_delay_secs,
     )?);
-    let initial = ServerInitialState {
-        workspace_dir: workspace.clone(),
-        session_id: spawned.projection.session_id,
-        session_title: spawned.projection.session_title,
-        model_id: spawned.projection.model_id,
-        model_label: spawned.projection.model_label,
-        reasoning_effort: spawned.reasoning_effort,
-        permission_mode: spawned.projection.permission_mode_label,
-        fast_mode_tier: spawned.projection.fast_mode_tier,
-        fake_client: spawned.projection.fake_client,
-        redact_enabled: spawned.projection.redact_enabled,
-        skills: cards,
-        models: spawned.models,
-    };
+    let initial = ServerInitialState::for_session(
+        workspace.clone(),
+        cards,
+        spawned.projection,
+        spawned.models,
+        spawned.reasoning_effort,
+    );
     let sessions = SessionManager::new(spawned.engine, initial, push.clone(), Some(factory));
     let router = build_worker_router(AppState {
         auth,

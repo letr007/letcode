@@ -5,37 +5,17 @@ use std::sync::{Arc, Mutex, RwLock};
 use anyhow::Result;
 use tokio::sync::{broadcast, watch};
 
-use crate::request_builder::ModelReasoningEffort;
 use crate::session::settings::{InvalidInitialSetting, SessionInitialSettings};
-use crate::session::{SessionEngine, SessionEngineProjection};
+use crate::session::{SessionEngine, SessionFactory, SessionLaunch, StartedSession};
 
 use super::bridge::{ServerBridge, ServerInitialState};
 use super::protocol::{
-    ApiError, ModelOptionView, PermissionDecisionKind, SessionActivatedResponse, SessionRunStatus,
-    SessionStatusChange, SessionSummaryView, SkillCardView, TodoItemView, TokenUsageView,
+    ApiError, PermissionDecisionKind, SessionActivatedResponse, SessionRunStatus,
+    SessionStatusChange, SessionSummaryView, SkillCardView,
 };
 use super::push::PushManager;
 
 pub(super) const GLOBAL_BROADCAST_CAPACITY: usize = 256;
-
-pub struct SpawnedServerSession {
-    pub engine: SessionEngine,
-    pub projection: SessionEngineProjection,
-    pub models: Vec<ModelOptionView>,
-    pub reasoning_effort: Option<ModelReasoningEffort>,
-    pub context_branch: Option<String>,
-    pub todos: Vec<TodoItemView>,
-    pub token_usage: Option<TokenUsageView>,
-    pub records: Vec<crate::event_store::TranscriptRecord>,
-}
-
-pub(crate) enum SessionLaunch {
-    Create(SessionInitialSettings),
-    Resume(String),
-}
-
-pub(crate) type ServerSessionFactory =
-    Arc<dyn Fn(SessionLaunch) -> Result<SpawnedServerSession> + Send + Sync>;
 
 #[derive(Clone)]
 pub(super) enum ListUpdate {
@@ -75,7 +55,7 @@ pub(crate) struct SessionManager {
     sessions: RwLock<HashMap<String, ManagedSession>>,
     default_session_id: RwLock<Option<String>>,
     closing: Mutex<HashMap<String, watch::Receiver<bool>>>,
-    factory: Option<ServerSessionFactory>,
+    factory: Option<SessionFactory>,
     template: Option<SessionTemplate>,
     global_tx: broadcast::Sender<ListUpdate>,
     shutdown_tx: watch::Sender<bool>,
@@ -112,7 +92,7 @@ impl SessionManager {
         mut engine: SessionEngine,
         initial: ServerInitialState,
         push: Arc<PushManager>,
-        factory: Option<ServerSessionFactory>,
+        factory: Option<SessionFactory>,
     ) -> Arc<Self> {
         let (global_tx, _) = broadcast::channel(GLOBAL_BROADCAST_CAPACITY);
         let (shutdown_tx, _) = watch::channel(false);
@@ -278,7 +258,7 @@ impl SessionManager {
 
     fn register_spawned_session(
         self: &Arc<Self>,
-        mut spawned: SpawnedServerSession,
+        mut spawned: StartedSession,
     ) -> Result<(String, Arc<ServerBridge>), ApiError> {
         let template = self
             .template
@@ -300,20 +280,13 @@ impl SessionManager {
             }
         }
 
-        let initial = ServerInitialState {
-            workspace_dir: template.workspace_dir.clone(),
-            session_id: session_id.clone(),
-            session_title: spawned.projection.session_title.clone(),
-            model_id: spawned.projection.model_id.clone(),
-            model_label: spawned.projection.model_label.clone(),
-            reasoning_effort: spawned.reasoning_effort,
-            permission_mode: spawned.projection.permission_mode_label.clone(),
-            fast_mode_tier: spawned.projection.fast_mode_tier,
-            fake_client: spawned.projection.fake_client,
-            redact_enabled: spawned.projection.redact_enabled,
-            skills: template.skills.clone(),
-            models: spawned.models,
-        };
+        let initial = ServerInitialState::for_session(
+            template.workspace_dir.clone(),
+            template.skills.clone(),
+            spawned.projection,
+            spawned.models,
+            spawned.reasoning_effort,
+        );
         let ingress = spawned.engine.take_ingress();
         let event_rx = spawned.engine.take_event_egress().into_receiver();
         let bridge = ServerBridge::start_with_shared(
@@ -323,17 +296,8 @@ impl SessionManager {
             template.push.clone(),
             self.global_tx.clone(),
         );
-        if spawned.context_branch.is_some()
-            || !spawned.todos.is_empty()
-            || spawned.token_usage.is_some()
-            || !spawned.records.is_empty()
-        {
-            bridge.apply_resumed_metadata(
-                spawned.context_branch,
-                spawned.todos,
-                spawned.token_usage,
-                spawned.records,
-            );
+        if let Some(restored) = spawned.restored {
+            bridge.apply_resumed_metadata(restored);
         }
 
         let mut sessions = self.sessions.write().expect("sessions lock poisoned");

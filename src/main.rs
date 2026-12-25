@@ -46,13 +46,13 @@ mod user_content;
 mod workflow_state;
 mod workspace;
 
+#[cfg(test)]
 use agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
 use anyhow::{Context, Result, anyhow, bail};
 use configuration::AppConfig;
 use delegation::supported_agent_names;
-use event_store::read_records;
-use fast_mode::FastMode;
 use guidance::Guidance;
+#[cfg(test)]
 use indexmap::IndexMap;
 use opentelemetry::KeyValue;
 use opentelemetry::trace::TracerProvider as _;
@@ -62,15 +62,17 @@ use opentelemetry_sdk::runtime::Tokio;
 use opentelemetry_sdk::trace::{
     SdkTracerProvider, span_processor_with_async_runtime::BatchSpanProcessor,
 };
-use session::TranscriptRecorder;
-use std::collections::HashMap;
+#[cfg(test)]
+use session::{
+    TranscriptRecorder, configure_agent_runtime_snapshot_provider, install_expert_route_factory,
+    session_engine_config,
+};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use subagent::ExpertRouteFactory;
 use tracing_subscriber::{
     EnvFilter, filter,
     layer::{Layer, SubscriberExt},
@@ -82,7 +84,11 @@ use workspace::Workspace;
 #[tokio::main]
 async fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("__workspace-worker") {
-        return server::run_worker().await;
+        return server::run_worker(|config_dir| {
+            let preferences = tui::preferences::TuiPreferences::load_from_dir(config_dir);
+            (preferences.fast_mode_tier, preferences.fast_mode)
+        })
+        .await;
     }
     let options = CliOptions::parse()?;
     dotenvy::dotenv().ok();
@@ -134,41 +140,6 @@ async fn main() -> Result<()> {
     let _tracing_guards = init_tracing(&config.global.log_file);
     redact::install(&config.config_dir, &config.global.sessions_dir);
 
-    let (active_provider_name, active_provider) = config.active_provider();
-    let active_route = config.active_route();
-    let active_provider_label = active_provider_name.to_string();
-    let api_key_hint = format!(
-        "Set [providers.<name>.auth].credential in {} or set <NAME>_API_KEY environment variable.",
-        config.config_path.display(),
-    );
-    let provider_api_key_hints = config
-        .providers
-        .keys()
-        .map(|provider_name| {
-            (
-                provider_name.clone(),
-                provider_api_key_hint(&config, provider_name),
-            )
-        })
-        .collect::<IndexMap<_, _>>();
-
-    let available_models = config
-        .providers
-        .iter()
-        .flat_map(|(provider_name, provider)| {
-            provider.models.iter().map(move |(model_id, model)| {
-                let route = configuration::ModelRoute::new(provider_name, model_id);
-                let metadata = crate::request_builder::ModelRequestMetadata::from(model);
-                AvailableModel::with_context_window_and_reasoning(
-                    route.display_name(),
-                    provider.model_label(model_id),
-                    model.context_window,
-                    metadata.reasoning_effort.clone(),
-                    metadata.selectable_reasoning_efforts(),
-                )
-            })
-        })
-        .collect::<Vec<_>>();
     session::set_sessions_dir(config.global.sessions_dir.clone());
     let workspace = Arc::new(Workspace::open(env::current_dir()?)?);
     let workspace_dir = workspace.root().to_owned();
@@ -178,112 +149,37 @@ async fn main() -> Result<()> {
         &config.memory,
     )?);
     let skill_registry = Arc::clone(&guidance.skills);
-    let (mut agent, startup_notices) = primary_agent(&config, guidance)?;
-    let mut startup_preferences =
-        tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
-    agent.set_fast_mode(FastMode::restore(
-        startup_preferences.fast_mode_tier.as_deref(),
-        startup_preferences.fast_mode,
-        config
-            .runtime_catalog
-            .route(&active_route.provider, &active_route.model),
-    ));
-    agent.set_default_protocol(active_provider.protocol);
-    let model_catalog = active_provider
-        .models
-        .iter()
-        .map(|(model_id, model)| {
-            (
-                model_id.clone(),
-                crate::request_builder::ModelRequestMetadata::from(model),
-            )
-        })
-        .collect::<HashMap<_, _>>();
-    agent.set_model_catalog(model_catalog);
-    agent.set_primary_route(active_route.clone());
-    let model_protocols = active_provider
-        .models
-        .iter()
-        .map(|(model_id, model)| (model_id.clone(), model.protocol))
-        .collect::<HashMap<_, _>>();
-    agent.set_model_protocols(model_protocols);
-    agent.set_subagents_policy(config.subagents.clone());
-    agent.set_compaction_config(config.global.compaction.clone());
-    agent.set_tool_timeout_secs(config.global.tool_timeout_secs);
-    agent.set_tool_parallelism(
-        config
-            .tools
-            .parallelism
-            .iter()
-            .map(|(name, mode)| (name.clone(), *mode)),
-    )?;
-    agent.set_retry_config(
-        active_provider
-            .retry
-            .clone()
-            .unwrap_or_else(|| config.global.retry.clone()),
+    let manager = session::SessionManager::new(
+        Arc::clone(&guidance.workspace),
+        config.global.sessions_dir.clone(),
     );
-    agent.set_permission_mode(config.permissions.mode);
-    // Declared `[fake]` values are installed whether or not the fake is enabled
-    // at startup, so `/fake` uses them whenever it is switched on.
-    agent.set_fake_config(config.fake.clone());
-    agent.set_fake_client(options.fake_client);
-    let primary_route_factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
-        config.providers.clone(),
-        config.global.retry.clone(),
-        config.runtime_catalog.clone(),
-    ));
-    let prepared_active_route = primary_route_factory.prepare_route(active_route.clone())?;
-    agent.apply_prepared_route(prepared_active_route);
-    // The installation id is global; the selected fake client is session-owned
-    // and is restored from the active session transcript.
+    let mut preferences = tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
     let installation_id = match config.fake.identity.installation_id.clone() {
         Some(declared) => declared,
-        None => {
-            let generated = startup_preferences.ensure_fake_installation_id();
-            tui::preferences::TuiPreferences::update_in_dir(&config.config_dir, |prefs| {
-                prefs.fake_installation_id = Some(generated.clone());
-            })
-            .map_err(|error| anyhow!("failed to persist fake installation id: {error}"))?;
-            generated
-        }
+        None => ensure_installation_id(&config.config_dir, &mut preferences)
+            .map_err(|error| anyhow!("failed to persist fake installation id: {error}"))?,
     };
-    agent.set_fake_installation_id(installation_id.clone());
-    agent.set_primary_route_factory(primary_route_factory);
-    install_expert_route_factory(&mut agent, &config)?;
-    let recorder = Arc::new(Mutex::new(TranscriptRecorder::create(
-        &config.global.sessions_dir,
-    )?));
-    configure_agent_runtime_snapshot_provider(&mut agent, &recorder);
-    agent.set_context_scope_state(
-        recorder
-            .lock()
-            .expect("transcript recorder poisoned")
-            .context_scope_state(),
-    );
-
-    {
-        let mut recorder = recorder.lock().expect("transcript recorder poisoned");
-        recorder.record_session_started(active_route.display_name())?;
-        recorder.record_subagents_policy(agent.subagents_policy())?;
-        recorder.record_session_workspace(event_store::workspace_root(&workspace_dir))?;
-        if let Some(fake_client) = options.fake_client {
-            recorder.record_fake_client_changed(None, Some(fake_client))?;
-        }
-        sync_agent_context_scope_from_recorder(&mut agent, &recorder)?;
-    }
-
-    let model_label = active_provider.model_label(&active_route.model);
-    let engine_config = session_engine_config(
-        &config,
-        provider_api_key_hints,
-        api_key_hint,
-        startup_notices,
-    );
-    let initial_reasoning = agent.reasoning_effort();
-    let (engine, projection) =
-        session::SessionEngine::start(agent, recorder, model_label, engine_config, &snapshot)?;
-
+    let startup = session::SessionStartup {
+        snapshot,
+        guidance,
+        installation_id,
+        fast_mode_tier: preferences.fast_mode_tier,
+        fast_mode: preferences.fast_mode,
+        follow_selection: true,
+    };
+    let session::StartedSession {
+        engine,
+        projection,
+        reasoning_effort: initial_reasoning,
+        models,
+        ..
+    } = manager.create(
+        startup,
+        session::settings::SessionInitialSettings {
+            fake_client: options.fake_client.map(Some),
+            ..Default::default()
+        },
+    )?;
     match options.entry_mode {
         EntryMode::Cli { prompt, json } => match prompt {
             Some(prompt) => cli::run_one_shot(engine, projection, prompt, json).await?,
@@ -301,13 +197,18 @@ async fn main() -> Result<()> {
         },
         EntryMode::Acp => {
             let settings = acp::SessionSettings::new(
-                available_models
-                    .iter()
+                models
+                    .into_iter()
                     .map(|model| {
                         acp::ModelSummary::new(
-                            model.id.clone(),
-                            model.label.clone(),
-                            model.reasoning_efforts.clone(),
+                            model.id,
+                            model.label,
+                            model
+                                .reasoning
+                                .efforts
+                                .into_iter()
+                                .map(Into::into)
+                                .collect(),
                         )
                     })
                     .collect(),
@@ -336,8 +237,11 @@ async fn main() -> Result<()> {
                 config.config_dir.clone(),
                 config.config_path.clone(),
                 workspace_dir,
-                active_provider_label,
-                available_models,
+                config.active_provider.clone(),
+                models
+                    .iter()
+                    .map(AvailableModel::from_catalog_entry)
+                    .collect(),
                 supported_agent_names()
                     .map(|agent_name| AvailableExpert {
                         agent_name: agent_name.to_string(),
@@ -394,402 +298,23 @@ async fn run_server(cli: &server::ServerCliOptions, config_path: PathBuf) -> Res
     let settings = server::ResolvedServerSettings::resolve(cli, &server_config)?;
     let installation_id = match installation_id {
         Some(id) => id,
-        None => server_installation_id(&config_dir)?,
+        None => ensure_installation_id(
+            &config_dir,
+            &mut tui::preferences::TuiPreferences::load_from_dir(&config_dir),
+        )?,
     };
     server::run_supervisor(config_path, settings, installation_id).await
 }
 
-fn server_installation_id(config_dir: &Path) -> Result<String> {
-    let mut preferences = tui::preferences::TuiPreferences::load_from_dir(config_dir);
+fn ensure_installation_id(
+    config_dir: &Path,
+    preferences: &mut tui::preferences::TuiPreferences,
+) -> Result<String> {
     let id = preferences.ensure_fake_installation_id();
     tui::preferences::TuiPreferences::update_in_dir(config_dir, |prefs| {
         prefs.fake_installation_id = Some(id.clone());
     })?;
     Ok(id)
-}
-
-fn server_model_options(config: &AppConfig) -> Vec<server::ModelOptionView> {
-    config
-        .providers
-        .iter()
-        .flat_map(|(provider_name, provider)| {
-            provider.models.iter().map(move |(model_id, model)| {
-                let metadata = crate::request_builder::ModelRequestMetadata::from(model);
-                server::ModelOptionView {
-                    id: configuration::ModelRoute::new(provider_name, model_id).display_name(),
-                    label: provider.model_label(model_id),
-                    context_window_tokens: model.context_window,
-                    supports_input_images: model.supports_input_images,
-                    supports_input_pdf: model.supports_input_pdf,
-                    default_reasoning_effort: metadata
-                        .reasoning_effort
-                        .as_ref()
-                        .map(|effort| effort.as_str().to_string()),
-                    reasoning_efforts: metadata
-                        .selectable_reasoning_efforts()
-                        .iter()
-                        .map(|effort| effort.as_str().to_string())
-                        .collect(),
-                }
-            })
-        })
-        .collect()
-}
-
-fn primary_agent(config: &AppConfig, guidance: Arc<Guidance>) -> Result<(Agent, Vec<String>)> {
-    let (memory, mut notices) = guidance.memory_snapshot();
-    notices.extend(
-        guidance
-            .skills
-            .errors()
-            .iter()
-            .map(|error| format!("{}: {}", error.path.display(), error.reason)),
-    );
-    let mut agent = Agent::with_guidance(
-        config.active_route().model,
-        config.global.max_iterations,
-        config.global.max_tool_calls,
-        guidance,
-    )?;
-    agent.install_memory_snapshot(memory);
-    Ok((agent, notices))
-}
-
-fn spawn_server_session(
-    snapshot: configuration::ConfigSnapshot,
-    sessions_dir: &std::path::Path,
-    guidance: &Arc<Guidance>,
-    manager: &session::SessionManager,
-    installation_id: &str,
-    launch: server::SessionLaunch,
-) -> Result<server::SpawnedServerSession> {
-    let config = Arc::clone(&snapshot.config);
-    let api_key_hint = format!(
-        "Set [providers.<name>.auth].credential in {} or set <NAME>_API_KEY environment variable.",
-        config.config_path.display(),
-    );
-    let provider_api_key_hints = config
-        .providers
-        .keys()
-        .map(|provider_name| {
-            (
-                provider_name.clone(),
-                provider_api_key_hint(&config, provider_name),
-            )
-        })
-        .collect::<IndexMap<_, _>>();
-
-    let (mut agent, startup_notices) = primary_agent(&config, Arc::clone(guidance))?;
-    let mut engine_config = session_engine_config(
-        &config,
-        provider_api_key_hints,
-        api_key_hint,
-        startup_notices,
-    );
-
-    engine_config.sessions_dir = sessions_dir.to_path_buf();
-    engine_config.manager = manager.clone();
-    engine_config.follow_selection = false;
-
-    let active_route = match &launch {
-        server::SessionLaunch::Create(settings) => match &settings.model_id {
-            Some(id) => engine_config
-                .model_routes
-                .get(id)
-                .cloned()
-                .ok_or_else(|| anyhow!("unknown model: {id}"))
-                .context(session::settings::InvalidInitialSetting("model_id"))?,
-            None => config.active_route(),
-        },
-        server::SessionLaunch::Resume(_) => config.active_route(),
-    };
-    let active_provider = &config.providers[&active_route.provider];
-    let startup_preferences = tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
-    agent.set_fast_mode(FastMode::restore(
-        startup_preferences.fast_mode_tier.as_deref(),
-        startup_preferences.fast_mode,
-        config
-            .runtime_catalog
-            .route(&active_route.provider, &active_route.model),
-    ));
-    agent.set_default_protocol(active_provider.protocol);
-    let model_catalog = active_provider
-        .models
-        .iter()
-        .map(|(model_id, model)| {
-            (
-                model_id.clone(),
-                crate::request_builder::ModelRequestMetadata::from(model),
-            )
-        })
-        .collect::<HashMap<_, _>>();
-    agent.set_model_catalog(model_catalog);
-    agent.set_primary_route(active_route.clone());
-    let model_protocols = active_provider
-        .models
-        .iter()
-        .map(|(model_id, model)| (model_id.clone(), model.protocol))
-        .collect::<HashMap<_, _>>();
-    agent.set_model_protocols(model_protocols);
-    agent.set_subagents_policy(config.subagents.clone());
-    agent.set_compaction_config(config.global.compaction.clone());
-    agent.set_tool_timeout_secs(config.global.tool_timeout_secs);
-    agent.set_tool_parallelism(
-        config
-            .tools
-            .parallelism
-            .iter()
-            .map(|(name, mode)| (name.clone(), *mode)),
-    )?;
-    agent.set_retry_config(
-        active_provider
-            .retry
-            .clone()
-            .unwrap_or_else(|| config.global.retry.clone()),
-    );
-    agent.set_permission_mode(config.permissions.mode);
-    agent.set_fake_config(config.fake.clone());
-    let primary_route_factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
-        config.providers.clone(),
-        config.global.retry.clone(),
-        config.runtime_catalog.clone(),
-    ));
-    let prepared_active_route = primary_route_factory.prepare_route(active_route.clone())?;
-    agent.apply_prepared_route(prepared_active_route);
-    agent.set_fake_installation_id(installation_id.to_string());
-    agent.set_primary_route_factory(primary_route_factory);
-    install_expert_route_factory(&mut agent, &config)?;
-
-    match launch {
-        server::SessionLaunch::Create(settings) => {
-            let default_effort = agent.reasoning_effort();
-            settings.apply(&mut agent)?;
-            let reasoning_effort = agent.reasoning_effort();
-            let recorder = Arc::new(Mutex::new(TranscriptRecorder::create(sessions_dir)?));
-            configure_agent_runtime_snapshot_provider(&mut agent, &recorder);
-            agent.set_context_scope_state(
-                recorder
-                    .lock()
-                    .expect("transcript recorder poisoned")
-                    .context_scope_state(),
-            );
-            {
-                let mut recorder = recorder.lock().expect("transcript recorder poisoned");
-                recorder.record_session_started(active_route.display_name())?;
-                recorder.record_subagents_policy(agent.subagents_policy())?;
-                recorder.record_session_workspace(event_store::workspace_root(
-                    guidance.workspace.root(),
-                ))?;
-                if agent.permission_mode() != config.permissions.mode {
-                    recorder.record_permission_mode_changed(
-                        config.permissions.mode.to_string(),
-                        agent.permission_mode().to_string(),
-                    )?;
-                }
-                if let Some(effort) = &reasoning_effort
-                    && Some(effort) != default_effort.as_ref()
-                {
-                    recorder.record_reasoning_effort_changed(
-                        active_route.display_name(),
-                        effort.clone(),
-                    )?;
-                }
-                if let Some(client) = agent.fake_client() {
-                    recorder.record_fake_client_changed(None, Some(client))?;
-                }
-                sync_agent_context_scope_from_recorder(&mut agent, &recorder)?;
-            }
-            let model_label = active_provider.model_label(&active_route.model);
-            let (engine, projection) = session::SessionEngine::start(
-                agent,
-                recorder,
-                model_label,
-                engine_config,
-                &snapshot,
-            )?;
-            Ok(server::SpawnedServerSession {
-                engine,
-                projection,
-                models: server_model_options(&config),
-                reasoning_effort,
-                context_branch: None,
-                todos: Vec::new(),
-                token_usage: None,
-                records: Vec::new(),
-            })
-        }
-        server::SessionLaunch::Resume(raw_session_id) => {
-            let resolved_id = session::resolve_session_prefix(sessions_dir, &raw_session_id)?;
-            let prepared = session::prepare_resume_package(sessions_dir, resolved_id)?;
-            let route = session::restore::prepare_restored_model_route(
-                &agent,
-                prepared.snapshot.latest_model.as_deref(),
-                Some(&active_route),
-            );
-            if let Some(disable) =
-                session::restore::prepare_restored_fast_mode(&agent, route.as_ref())
-            {
-                disable.commit();
-            }
-            session::restore::apply_prepared_restored_route(&mut agent, route);
-            agent.clear_session_reasoning_efforts();
-            let _ = session::restore::apply_restored_reasoning_effort(
-                &mut agent,
-                &prepared.snapshot.records,
-            );
-            agent.set_subagents_policy(prepared.subagents_policy.clone());
-            let restored_fake_client =
-                projection::restore_latest_fake_client(&prepared.snapshot.records);
-            agent.set_fake_client(restored_fake_client);
-
-            let context_branch = (!prepared.snapshot.branch_id.trim().is_empty())
-                .then_some(prepared.snapshot.branch_id.clone());
-            let todos = projection::restore_latest_todo_snapshot(&prepared.snapshot.records)
-                .unwrap_or_default()
-                .into_iter()
-                .map(|item| server::TodoItemView {
-                    id: item.id,
-                    content: redact::restore_session_text(&prepared.session_id, &item.content),
-                    status: match item.status {
-                        workflow_state::TodoStatus::Pending => "pending",
-                        workflow_state::TodoStatus::InProgress => "in_progress",
-                        workflow_state::TodoStatus::Completed => "completed",
-                        workflow_state::TodoStatus::Blocked => "blocked",
-                        workflow_state::TodoStatus::Cancelled => "cancelled",
-                    }
-                    .to_string(),
-                })
-                .collect();
-
-            let model_label = agent
-                .primary_route()
-                .and_then(|r| {
-                    config
-                        .providers
-                        .get(&r.provider)
-                        .map(|provider| provider.model_label(&r.model))
-                })
-                .unwrap_or_else(|| agent.route_display_name());
-
-            let recorder = Arc::new(Mutex::new(prepared.recorder));
-            configure_agent_runtime_snapshot_provider(&mut agent, &recorder);
-            agent.set_context_scope_state(
-                recorder
-                    .lock()
-                    .expect("transcript recorder poisoned")
-                    .context_scope_state(),
-            );
-            {
-                let recorder = recorder.lock().expect("transcript recorder poisoned");
-                sync_agent_context_scope_from_recorder(&mut agent, &recorder)?;
-            }
-            let restored_usage = session::restore::restored_session_token_usage(
-                &agent,
-                agent.model(),
-                &prepared.snapshot.snapshot,
-            );
-            agent.restore_runtime_snapshot(prepared.snapshot.snapshot)?;
-            let token_usage = restored_usage.ok().map(|usage| server::TokenUsageView {
-                used_tokens: usage.used_tokens,
-                context_window_tokens: usage.context_window_tokens,
-                input_tokens: usage.input_tokens,
-                output_tokens: 0,
-                cached_tokens: 0,
-                prompt_composition: usage
-                    .prompt_composition
-                    .into_iter()
-                    .map(|entry| server::PromptCompositionView {
-                        category: entry.category,
-                        estimated_tokens: entry.estimated_tokens,
-                        segments: entry.segments,
-                    })
-                    .collect(),
-            });
-            let reasoning_effort = agent.reasoning_effort();
-            let (engine, projection) = session::SessionEngine::start(
-                agent,
-                recorder,
-                model_label,
-                engine_config,
-                &snapshot,
-            )?;
-            Ok(server::SpawnedServerSession {
-                engine,
-                projection,
-                models: server_model_options(&config),
-                reasoning_effort,
-                context_branch,
-                todos,
-                token_usage,
-                records: prepared.snapshot.records,
-            })
-        }
-    }
-}
-
-fn session_engine_config(
-    config: &AppConfig,
-    provider_api_key_hints: IndexMap<String, String>,
-    api_key_hint: String,
-    startup_notices: Vec<String>,
-) -> session::SessionEngineConfig {
-    session::SessionEngineConfig {
-        manager: Default::default(),
-        follow_selection: true,
-        sessions_dir: config.global.sessions_dir.clone(),
-        startup_notices,
-        submit_while_running: config.global.submit_while_running,
-        model_routes: config
-            .providers
-            .iter()
-            .flat_map(|(provider_name, provider)| {
-                provider.models.keys().map(move |model| {
-                    let route = configuration::ModelRoute::new(provider_name, model);
-                    (route.display_name(), route)
-                })
-            })
-            .collect(),
-        route_api_key_configured: config
-            .providers
-            .iter()
-            .flat_map(|(provider_name, provider)| {
-                provider.models.keys().map(move |model| {
-                    let route = configuration::ModelRoute::new(provider_name, model);
-                    (route.display_name(), !provider.api_key.trim().is_empty())
-                })
-            })
-            .collect(),
-        new_session_default_route: config.active_route(),
-        new_session_permission_mode: config.permissions.mode,
-        new_session_subagents_policy: config.subagents.clone(),
-        expert_default_routes: supported_agent_names()
-            .filter_map(|agent_name| {
-                config
-                    .expert_route_for(agent_name)
-                    .map(|route| (agent_name.to_string(), route))
-            })
-            .collect(),
-        expert_allowed_models: supported_agent_names()
-            .map(|agent_name| {
-                (
-                    agent_name.to_string(),
-                    config
-                        .agents
-                        .allowed_models_for(agent_name)
-                        .unwrap_or_default()
-                        .to_vec(),
-                )
-            })
-            .collect(),
-        expert_reasoning_efforts: config.expert_reasoning_efforts(),
-        providers: config.providers.clone(),
-        global_retry: config.global.retry.clone(),
-        provider_api_key_hints,
-        api_key_hint,
-        mcp_config_path: config.config_path.clone(),
-        mcp_config: config.mcp.clone(),
-        runtime_catalog: config.runtime_catalog.clone(),
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1126,69 +651,6 @@ fn run_config_validate(path: Option<String>) -> Result<()> {
         }
         std::process::exit(1);
     }
-}
-
-fn install_expert_route_factory(agent: &mut Agent, config: &AppConfig) -> Result<()> {
-    let policies = supported_agent_names().map(|agent_name| {
-        (
-            agent_name.to_string(),
-            config.expert_route_for(agent_name),
-            config
-                .agents
-                .allowed_models_for(agent_name)
-                .unwrap_or_default()
-                .to_vec(),
-            config.agents.reasoning_effort_for(agent_name),
-        )
-    });
-    let factory =
-        ExpertRouteFactory::new_with_policies(policies, &config.providers, &config.global.retry)?
-            .with_runtime_catalog(config.runtime_catalog.clone());
-    agent.set_subagent_child_factory(Arc::new(factory));
-    agent.historian_fallback_to_main = config.agents.historian.fallback_to_main;
-    Ok(())
-}
-
-fn sync_agent_context_scope_from_recorder(
-    agent: &mut Agent,
-    recorder: &TranscriptRecorder,
-) -> Result<()> {
-    session::sync_agent_context_scope_from_recorder(agent, recorder)
-}
-
-fn configure_agent_runtime_snapshot_provider(
-    agent: &mut Agent,
-    recorder: &Arc<Mutex<TranscriptRecorder>>,
-) {
-    let runtime_recorder = Arc::clone(recorder);
-    agent.set_runtime_snapshot_provider(Arc::new(move || {
-        let recorder = runtime_recorder
-            .lock()
-            .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-        let records = read_records(recorder.path())?;
-        Ok(crate::projection::project_runtime_restore_snapshot(
-            recorder.session_id().to_string(),
-            records,
-            crate::projection::SessionContextCursor {
-                branch_id: recorder.current_context_branch_id().map(str::to_string),
-                leaf_sequence: None,
-            },
-            &[],
-        )?
-        .snapshot)
-    }));
-}
-
-fn provider_api_key_env_var(provider_name: &str) -> String {
-    configuration::provider_api_key_env_var(provider_name)
-}
-
-fn provider_api_key_hint(config: &AppConfig, provider_name: &str) -> String {
-    format!(
-        "Set [providers.{provider_name}.auth].credential in {} or set {} environment variable.",
-        config.config_path.display(),
-        provider_api_key_env_var(provider_name)
-    )
 }
 
 #[cfg(test)]

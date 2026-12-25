@@ -68,6 +68,7 @@ impl AvailableModel {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn with_context_window_and_reasoning(
         id: impl Into<String>,
         label: impl Into<String>,
@@ -100,6 +101,7 @@ pub(crate) fn parse_catalog_reasoning_effort(value: &str) -> ModelReasoningEffor
     }
 }
 
+#[cfg(test)]
 fn model_provider(model_id: &str) -> String {
     model_id
         .split_once('/')

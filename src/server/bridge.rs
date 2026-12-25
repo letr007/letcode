@@ -17,8 +17,8 @@ use crate::request_builder::ModelReasoningEffort;
 use crate::session::tasks::{SessionTaskKind, SessionTasks};
 use crate::session::{
     InteractionError, InteractionId, InteractionOutcome, PermissionRequestEvent,
-    PermissionResponse, SessionCommand, SessionEngineIngress, SessionEvent, SessionTransportEvent,
-    ToolOutcome, TurnOutcome,
+    PermissionResponse, RestoredSession, SessionCommand, SessionEngineIngress, SessionEvent,
+    SessionTransportEvent, ToolOutcome, TurnOutcome,
 };
 use crate::tool::mcp::{McpServerCatalogEntry, McpServerStatus};
 use crate::tool::{QuestionRequest, QuestionResponse};
@@ -555,13 +555,13 @@ impl ServerBridge {
         }
     }
 
-    pub(crate) fn apply_resumed_metadata(
-        &self,
-        context_branch: Option<String>,
-        todos: Vec<TodoItemView>,
-        token_usage: Option<TokenUsageView>,
-        mut records: Vec<crate::event_store::TranscriptRecord>,
-    ) {
+    pub(super) fn apply_resumed_metadata(&self, restored: RestoredSession) {
+        let RestoredSession {
+            context_branch,
+            token_usage,
+            mut records,
+        } = restored;
+        let todos = restored_todos(&self.current_session_id(), &records);
         super::routes::restore_transcript_records(&mut records);
         let shells = super::routes::project_shell_views(&records);
         let mut state = self.state.write().expect("bridge state lock poisoned");
@@ -574,7 +574,7 @@ impl ServerBridge {
         state.shells = shells;
         state.context_branch = context_branch;
         state.todos = todos;
-        state.token_usage = token_usage;
+        state.token_usage = token_usage.map(TokenUsageView::from);
     }
 
     pub(super) fn notify_global_status(&self) {
@@ -2111,15 +2111,7 @@ impl ServerBridge {
                 let models = ev
                     .models
                     .into_iter()
-                    .map(|entry| ModelOptionView {
-                        id: entry.id,
-                        label: entry.label,
-                        context_window_tokens: entry.context_window_tokens,
-                        supports_input_images: entry.supports_input_images,
-                        supports_input_pdf: entry.supports_input_pdf,
-                        default_reasoning_effort: entry.reasoning.effort,
-                        reasoning_efforts: entry.reasoning.efforts,
-                    })
+                    .map(ModelOptionView::from)
                     .collect::<Vec<_>>();
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
@@ -2175,15 +2167,7 @@ impl ServerBridge {
                     }
                     _ => None,
                 });
-                let restored_todos = restore_latest_todo_snapshot(&records)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|item| TodoItemView {
-                        id: item.id,
-                        content: crate::redact::restore_session_text(&session_id, &item.content),
-                        status: todo_status_str(item.status).to_string(),
-                    })
-                    .collect();
+                let restored_todos = restored_todos(&session_id, &records);
                 let mut history_records = records;
                 super::routes::restore_transcript_records(&mut history_records);
                 let mut messages = super::routes::project_history_messages(&history_records);
@@ -2221,14 +2205,7 @@ impl ServerBridge {
                             .map(|m| m.label.clone())
                             .unwrap_or(model_id);
                     }
-                    state.token_usage = token_usage.map(|u| TokenUsageView {
-                        used_tokens: u.used_tokens,
-                        context_window_tokens: u.context_window_tokens,
-                        input_tokens: u.input_tokens,
-                        output_tokens: u.output_tokens,
-                        cached_tokens: u.cached_tokens,
-                        prompt_composition: prompt_composition_views(&u.prompt_composition),
-                    });
+                    state.token_usage = token_usage.map(TokenUsageView::from);
                     state.active_turn = None;
                     if loaded {
                         state.child_turns.clear();
@@ -3071,6 +3048,34 @@ fn find_active_tool_mut<'a>(
         .iter_mut()
         .rev()
         .find_map(|step| step.tools.iter_mut().find(|t| t.call_id == call_id))
+}
+
+impl From<crate::session::TokenUsageEvent> for TokenUsageView {
+    fn from(usage: crate::session::TokenUsageEvent) -> Self {
+        Self {
+            used_tokens: usage.used_tokens,
+            context_window_tokens: usage.context_window_tokens,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cached_tokens: usage.cached_tokens,
+            prompt_composition: prompt_composition_views(&usage.prompt_composition),
+        }
+    }
+}
+
+fn restored_todos(
+    session_id: &str,
+    records: &[crate::event_store::TranscriptRecord],
+) -> Vec<TodoItemView> {
+    restore_latest_todo_snapshot(records)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| TodoItemView {
+            id: item.id,
+            content: crate::redact::restore_session_text(session_id, &item.content),
+            status: todo_status_str(item.status).to_string(),
+        })
+        .collect()
 }
 
 fn todo_status_str(status: TodoStatus) -> &'static str {

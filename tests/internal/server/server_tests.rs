@@ -17,7 +17,7 @@ use web_push_native::p256::SecretKey;
 
 use super::auth::AuthManager;
 use super::bridge::{ServerBridge, ServerInitialState};
-use super::manager::{ServerSessionFactory, SessionLaunch, SessionManager, SpawnedServerSession};
+use super::manager::SessionManager;
 use super::protocol::{HistorySkills, ModelOptionView};
 use super::push::{PushManager, PushNotificationPayload};
 use super::routes::{
@@ -30,11 +30,13 @@ use crate::fast_mode::FastModeTier;
 use crate::permission::PermissionMode;
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
 use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
+use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning};
 use crate::session::{
     AssistantDeltaEvent, InteractionOutcome, PermissionRequestEvent, PermissionResponse,
     SessionEngine, SessionTransportEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent,
     TurnOutcome,
 };
+use crate::session::{SessionFactory, SessionLaunch, StartedSession};
 use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
 use crate::user_content::{UserMessageContent, UserSkillMaterial};
 
@@ -3813,7 +3815,7 @@ async fn multi_session_concurrency_and_cross_session_routing() {
     let handles_for_factory = spawned_handles.clone();
     let sessions_dir_for_factory = sessions_dir.clone();
 
-    let factory: ServerSessionFactory = Arc::new(move |launch| {
+    let factory: SessionFactory = Arc::new(move |launch| {
         let session_id = match launch {
             SessionLaunch::Resume(id) => id,
             SessionLaunch::Create(_) => {
@@ -3840,7 +3842,7 @@ async fn multi_session_concurrency_and_cross_session_routing() {
             .lock()
             .unwrap()
             .insert(session_id.clone(), (ctrl_rx, event_tx));
-        Ok(SpawnedServerSession {
+        Ok(StartedSession {
             engine,
             projection: crate::session::SessionEngineProjection {
                 session_id,
@@ -3854,18 +3856,18 @@ async fn multi_session_concurrency_and_cross_session_routing() {
                 redact_enabled: true,
             },
             reasoning_effort: None,
-            context_branch: None,
-            todos: Vec::new(),
-            token_usage: None,
-            records: Vec::new(),
-            models: vec![ModelOptionView {
+            restored: None,
+            models: vec![ModelCatalogEntry {
+                provider: "openai".into(),
                 id: "openai/gpt-5-mini".to_string(),
                 label: "GPT-5 mini".to_string(),
                 context_window_tokens: Some(64_000),
                 supports_input_images: false,
                 supports_input_pdf: false,
-                default_reasoning_effort: None,
-                reasoning_efforts: Vec::new(),
+                reasoning: ModelCatalogReasoning {
+                    effort: None,
+                    efforts: Vec::new(),
+                },
             }],
         })
     });
@@ -4202,7 +4204,7 @@ async fn session_list_includes_all_active_drafts() {
     > = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let next_id = Arc::new(AtomicUsize::new(2));
     let handles_for_factory = spawned_handles.clone();
-    let factory: ServerSessionFactory = Arc::new(move |launch| {
+    let factory: SessionFactory = Arc::new(move |launch| {
         let session_id = match launch {
             SessionLaunch::Resume(id) => id,
             SessionLaunch::Create(_) => format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed)),
@@ -4212,7 +4214,7 @@ async fn session_list_includes_all_active_drafts() {
             .lock()
             .unwrap()
             .insert(session_id.clone(), (ctrl_rx, event_tx));
-        Ok(SpawnedServerSession {
+        Ok(StartedSession {
             engine,
             projection: crate::session::SessionEngineProjection {
                 session_id,
@@ -4226,10 +4228,7 @@ async fn session_list_includes_all_active_drafts() {
                 redact_enabled: false,
             },
             reasoning_effort: None,
-            context_branch: None,
-            todos: Vec::new(),
-            token_usage: None,
-            records: Vec::new(),
+            restored: None,
             models: Vec::new(),
         })
     });
@@ -5411,7 +5410,7 @@ async fn session_list_stays_available_after_closing_or_deleting_the_last_instanc
     > = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
     let next_id = Arc::new(AtomicUsize::new(2));
     let handles_for_factory = spawned_handles.clone();
-    let factory: ServerSessionFactory = Arc::new(move |launch| {
+    let factory: SessionFactory = Arc::new(move |launch| {
         let session_id = match launch {
             SessionLaunch::Resume(id) => id,
             SessionLaunch::Create(_) => format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed)),
@@ -5421,7 +5420,7 @@ async fn session_list_stays_available_after_closing_or_deleting_the_last_instanc
             .lock()
             .unwrap()
             .insert(session_id.clone(), (ctrl_rx, event_tx));
-        Ok(SpawnedServerSession {
+        Ok(StartedSession {
             engine,
             projection: crate::session::SessionEngineProjection {
                 session_id,
@@ -5435,10 +5434,7 @@ async fn session_list_stays_available_after_closing_or_deleting_the_last_instanc
                 redact_enabled: false,
             },
             reasoning_effort: None,
-            context_branch: None,
-            todos: Vec::new(),
-            token_usage: None,
-            records: Vec::new(),
+            restored: None,
             models: Vec::new(),
         })
     });

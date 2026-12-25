@@ -19,10 +19,6 @@ use anyhow::{Context, Result, bail};
 use crate::configuration::ServerConfig;
 use crate::tui::i18n::Translator;
 
-pub(crate) use manager::{ServerSessionFactory, SessionLaunch, SpawnedServerSession};
-pub(crate) use protocol::{
-    ModelOptionView, PromptCompositionView, SkillCardView, TodoItemView, TokenUsageView,
-};
 pub(crate) use supervisor::run as run_supervisor;
 pub(crate) use worker::run as run_worker;
 

@@ -35,6 +35,7 @@ impl fmt::Display for SessionClosed {
 impl std::error::Error for SessionClosed {}
 
 pub(super) struct Endpoint {
+    pub manager: SessionManager,
     pub session_id: String,
     pub instance_id: SessionInstanceId,
     pub publication: Publication,
@@ -52,7 +53,7 @@ impl SessionHandle {
         recorder.on_io_failure(move |error| {
             if let Some(endpoint) = weak.upgrade() {
                 let handle = Self(endpoint);
-                let _ = handle.0.interactions.manager.stop(&handle, Some(error));
+                let _ = handle.0.manager.stop(&handle, Some(error));
             }
         });
     }
@@ -67,7 +68,6 @@ impl SessionHandle {
 
     pub(crate) fn subscribe(&self) -> Result<SessionSubscription, SessionClosed> {
         self.0
-            .interactions
             .manager
             .with_active(self, |endpoint| endpoint.publication.subscribe(false))
     }
@@ -88,7 +88,7 @@ impl SessionHandle {
         kind: SessionTaskKind,
         id: &str,
     ) -> Result<bool, SessionClosed> {
-        let manager = &self.0.interactions.manager;
+        let manager = &self.0.manager;
         let status =
             manager.with_active(self, |endpoint| endpoint.publication.task_status(kind, id))?;
         match status {
@@ -166,7 +166,7 @@ impl SessionHandle {
     }
 
     fn enqueue(&self, control: SessionEngineControl) -> Result<bool, SessionClosed> {
-        self.0.interactions.manager.with_active(self, |endpoint| {
+        self.0.manager.with_active(self, |endpoint| {
             endpoint.publication.submit(&endpoint.control, control)
         })?
     }
@@ -189,13 +189,15 @@ impl fmt::Debug for SessionEngineIngress {
 impl SessionEngineIngress {
     pub(super) fn new(
         session_id: String,
-        interactions: Interactions,
+        manager: SessionManager,
+        events: super::subscription::SessionTransportEventSender,
         publication: Publication,
         control: mpsc::UnboundedSender<SessionEngineControl>,
         subagents: SubagentPool,
     ) -> Self {
-        let manager = interactions.manager.clone();
+        let interactions = Interactions::new(manager.clone(), events);
         let handle = manager.register(Endpoint {
+            manager: manager.clone(),
             session_id,
             instance_id: SessionInstanceId::new(),
             interactions,

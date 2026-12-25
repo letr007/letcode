@@ -1770,16 +1770,19 @@ impl Agent {
         self.auto_disable_fast_mode_for_model(&self.model)
     }
 
+    #[cfg(test)]
     pub fn set_model_catalog(&mut self, catalog: HashMap<String, ModelRequestMetadata>) {
         self.model_catalog = catalog;
         self.invalidate_request_projection();
     }
 
+    #[cfg(test)]
     pub fn set_default_protocol(&mut self, protocol: ApiProtocol) {
         self.default_protocol = protocol;
         self.invalidate_request_projection();
     }
 
+    #[cfg(test)]
     pub fn set_model_protocols(&mut self, protocols: HashMap<String, ApiProtocol>) {
         self.model_protocols = protocols;
         self.invalidate_request_projection();

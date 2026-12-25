@@ -50,6 +50,7 @@ mod recorder;
 pub mod restore;
 pub mod runner;
 pub mod settings;
+mod startup;
 mod subscription;
 pub(crate) mod tasks;
 
@@ -89,3 +90,10 @@ pub(crate) use restore::install_prepared_routed_resume_for_agent;
 pub use restore::{prepare_resume_package, project_runtime_restore_snapshot_with_children};
 pub(crate) use runner::PermissionResponse;
 pub(crate) use runner::{AgentRunner, SessionResumeSource, SessionTransportEvent};
+pub(crate) use startup::{
+    RestoredSession, SessionFactory, SessionLaunch, SessionStartup, StartedSession,
+};
+#[cfg(test)]
+pub(crate) use startup::{
+    configure_agent_runtime_snapshot_provider, install_expert_route_factory, session_engine_config,
+};
