@@ -1,5 +1,6 @@
 use super::engine::{SessionEngineCommand, SessionEngineControl};
 use super::interaction::Interactions;
+use super::peer::{PeerClient, PeerMessage};
 use super::subscription::{Publication, SessionSubscription, SessionView};
 use super::tasks::{SessionTaskKind, SessionTaskStatus, SessionTaskStopOutcome};
 use super::{SessionCommand, SessionManager, SessionTransportEvent};
@@ -287,6 +288,15 @@ impl SessionEngineIngress {
 
     pub fn shutdown(&self) -> Result<(), SessionClosed> {
         self.manager.close(&self.handle())
+    }
+
+    pub(super) fn receive_peer(&self, client: &PeerClient, message: PeerMessage) {
+        let selected = self.selected.read().expect("session selection poisoned");
+        if message.to == client.info().address {
+            let _ = selected.send(SessionEngineControl::Command(
+                SessionEngineCommand::PeerMessage(Arc::new(message)),
+            ));
+        }
     }
 
     pub(super) fn send_internal(&self, command: SessionEngineCommand) -> Result<(), SessionClosed> {

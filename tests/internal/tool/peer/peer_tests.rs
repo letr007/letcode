@@ -5,7 +5,7 @@ use crate::session::peer::PeerRuntime;
 #[tokio::test]
 async fn main_session_tools_discover_and_send_without_a_reply() {
     let directory = tempfile::tempdir().unwrap();
-    let first = PeerRuntime::start(directory.path(), None, "first".into(), None, |_| {})
+    let first = PeerRuntime::start(directory.path(), None, "first".into(), None, |_, _| {})
         .await
         .unwrap();
     let (messages, mut received) = tokio::sync::mpsc::unbounded_channel();
@@ -14,7 +14,7 @@ async fn main_session_tools_discover_and_send_without_a_reply() {
         None,
         "second".into(),
         Some("Review".into()),
-        move |message| {
+        move |_, message| {
             messages.send(message).unwrap();
         },
     )

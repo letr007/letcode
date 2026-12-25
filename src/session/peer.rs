@@ -122,7 +122,7 @@ impl PeerRuntime {
         workspace: Option<PathBuf>,
         session_id: String,
         title: Option<String>,
-        on_message: impl Fn(PeerMessage) + Send + Sync + 'static,
+        on_message: impl Fn(&PeerClient, PeerMessage) + Send + Sync + 'static,
     ) -> Result<Self> {
         let peers_dir = config_dir.join("peers");
         fs::create_dir_all(&peers_dir)?;
@@ -150,9 +150,11 @@ impl PeerRuntime {
             peers_dir,
             info: Arc::new(Mutex::new(info)),
         };
+        let receiver = client.clone();
+        let deliver = move |message| on_message(&receiver, message);
         Ok(Self {
             client,
-            listener: tokio::spawn(listen(listener, Arc::new(on_message))),
+            listener: tokio::spawn(listen(listener, Arc::new(deliver))),
             _endpoint_dir: endpoint_dir,
         })
     }

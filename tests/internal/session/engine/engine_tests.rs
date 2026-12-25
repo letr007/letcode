@@ -39,6 +39,43 @@ fn an_accepted_prompt_keeps_the_session_busy_for_deletion_until_turn_end() {
     assert!(ingress.manager().close_for_delete(&handle).unwrap());
 }
 
+#[tokio::test]
+async fn only_messages_for_the_current_peer_generation_enter_the_queue() -> Result<()> {
+    use crate::session::SessionQueueItem;
+    use crate::session::peer::PeerRuntime;
+    use crate::tool::peer::ToolPeers;
+
+    let dir = tempfile::tempdir()?;
+    let (_engine, ingress, _events) = SessionEngine::new_published("active");
+    let handle = ingress.handle();
+    let (received, mut deliveries) = mpsc::unbounded_channel();
+    let peer = PeerRuntime::start(
+        dir.path(),
+        None,
+        "active".into(),
+        None,
+        move |client, message| {
+            ingress.receive_peer(client, message);
+            received.send(()).unwrap();
+        },
+    )
+    .await?;
+    let client = peer.client();
+    let previous = client.info().address;
+    peer.prepare_session("active".into(), None, true)?
+        .publish()?;
+    for (to, text) in [(previous, "old"), (client.info().address, "current")] {
+        client.send(to, text.into()).await?;
+        tokio::time::timeout(Duration::from_secs(2), deliveries.recv())
+            .await?
+            .unwrap();
+    }
+    assert!(matches!(handle.subscribe()?.view.queue.as_slice(),
+        [SessionQueueItem::Peer(message)] if message.message == "current"
+    ));
+    Ok(())
+}
+
 #[test]
 fn closing_during_a_setting_change_keeps_the_session_off_the_active_list() {
     let dir = tempfile::tempdir().unwrap();
@@ -3931,7 +3968,7 @@ max_output_tokens = 4096
                 None,
                 "sender".into(),
                 None,
-                |_| {},
+                |_, _| {},
             )
             .await
             .unwrap();
@@ -4131,7 +4168,7 @@ max_output_tokens = 4096
             let mut events = engine.take_event_egress().into_receiver();
 
             let peers = crate::session::peer::PeerRuntime::start(
-                directory.path(), None, "sender".into(), None, |_| {},
+                directory.path(), None, "sender".into(), None, |_, _| {},
             ).await.unwrap();
             let peer_address = loop {
                 let discovered = peers.client().discover().unwrap();
@@ -4338,18 +4375,10 @@ max_output_tokens = 4096
                     _ => {}
                 }
             }
-            ingress.submit_transitional(SessionEngineCommand::PeerMessage(Arc::new(crate::session::peer::PeerMessage {
-                from: peer_address.clone(), to: peer_address, message: "old target".into(),
-            }))).unwrap();
-            let (reply, barrier) = tokio::sync::oneshot::channel();
-            ingress.submit_transitional(SessionEngineCommand::InspectHistory(reply)).unwrap();
-            barrier.await.unwrap();
-            while let Ok(event) = events.try_recv() {
-                assert!(!matches!(event, SessionTransportEvent::QueuedPromptAccepted { .. }));
-                if let SessionTransportEvent::Error(error) = event {
-                    panic!("{}", observed_error(&error));
-                }
-            }
+            let current = peers.client().discover().unwrap().into_iter()
+                .find(|peer| peer.address.instance_id == peer_address.instance_id).unwrap();
+            assert_eq!(current.address.session_id, ingress.handle().id());
+            assert_ne!(current.address, peer_address);
             ingress.shutdown().unwrap();
             engine.join().await.unwrap();
             assert_eq!(peers.client().discover().unwrap().len(), 1);

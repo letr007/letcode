@@ -82,10 +82,7 @@ pub(super) async fn run(
             Some(workspace.root().to_owned()),
             session_id,
             title,
-            move |message| {
-                let _ = peer_ingress
-                    .send_internal(SessionEngineCommand::PeerMessage(Arc::new(message)));
-            },
+            move |client, message| peer_ingress.receive_peer(client, message),
         )
         .await?;
         let (discover, send) = crate::tool::peer::tools(runtime.client());
@@ -488,22 +485,6 @@ impl Runtime {
                     prompt
                 }
                 SessionEngineCommand::PeerMessage(message) => {
-                    if message.to != self.peer.client().info().address {
-                        continue;
-                    }
-                    let current_session_id =
-                        match self.transcript.lock() {
-                            Ok(recorder) => recorder.session_id().to_string(),
-                            Err(_) => {
-                                let _ = self.events.send(SessionTransportEvent::Error(
-                                    ErrorEvent::new("transcript recorder poisoned"),
-                                ));
-                                break;
-                            }
-                        };
-                    if message.to.session_id != current_session_id {
-                        continue;
-                    }
                     crate::projection::user_content::UserMessageSubmission::new(
                         crate::session::subagent::generate_message_id(),
                         crate::projection::user_content::UserMessageContent::from(format!(

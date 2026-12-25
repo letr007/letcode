@@ -8,7 +8,7 @@ async fn registration_tracks_session_and_runtime_lifetime() -> Result<()> {
         Some(PathBuf::from("workspace")),
         "first".into(),
         None,
-        |_| {},
+        |_, _| {},
     )
     .await?;
     let client = runtime.client();
@@ -45,14 +45,26 @@ async fn short_connections_exchange_messages_while_another_connection_is_incompl
 {
     let config = tempfile::tempdir()?;
     let (first_tx, mut first_rx) = tokio::sync::mpsc::unbounded_channel();
-    let first = PeerRuntime::start(config.path(), None, "first".into(), None, move |message| {
-        first_tx.send(message).unwrap();
-    })
+    let first = PeerRuntime::start(
+        config.path(),
+        None,
+        "first".into(),
+        None,
+        move |_, message| {
+            first_tx.send(message).unwrap();
+        },
+    )
     .await?;
     let (second_tx, mut second_rx) = tokio::sync::mpsc::unbounded_channel();
-    let second = PeerRuntime::start(config.path(), None, "second".into(), None, move |message| {
-        second_tx.send(message).unwrap();
-    })
+    let second = PeerRuntime::start(
+        config.path(),
+        None,
+        "second".into(),
+        None,
+        move |_, message| {
+            second_tx.send(message).unwrap();
+        },
+    )
     .await?;
     let first_client = first.client();
     let second_client = second.client();
@@ -81,7 +93,7 @@ async fn short_connections_exchange_messages_while_another_connection_is_incompl
 #[tokio::test]
 async fn discovery_skips_incomplete_records_and_reports_io_errors() -> Result<()> {
     let config = tempfile::tempdir()?;
-    let runtime = PeerRuntime::start(config.path(), None, "first".into(), None, |_| {}).await?;
+    let runtime = PeerRuntime::start(config.path(), None, "first".into(), None, |_, _| {}).await?;
     let client = runtime.client();
     fs::write(client.peers_dir.join("incomplete.json"), b"{")?;
     fs::write(client.peers_dir.join("missing-fields.json"), b"{}")?;
@@ -95,9 +107,9 @@ async fn discovery_skips_incomplete_records_and_reports_io_errors() -> Result<()
 #[tokio::test]
 async fn send_reports_missing_and_disconnected_endpoints() -> Result<()> {
     let config = tempfile::tempdir()?;
-    let runtime = PeerRuntime::start(config.path(), None, "first".into(), None, |_| {}).await?;
+    let runtime = PeerRuntime::start(config.path(), None, "first".into(), None, |_, _| {}).await?;
     let destination =
-        PeerRuntime::start(config.path(), None, "second".into(), None, |_| {}).await?;
+        PeerRuntime::start(config.path(), None, "second".into(), None, |_, _| {}).await?;
     let client = runtime.client();
     let mut stale = destination.client().info();
     drop(destination);
