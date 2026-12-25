@@ -1639,7 +1639,9 @@ tools = true
 
     #[tokio::test]
     async fn tool_budget_is_checked_before_assistant_persistence() {
-        let route = route("responses");
+        use crate::agent::{Agent, AgentEvent, AgentTurnDriver, LlmRequestTelemetryPhase};
+        use crate::session::permission::{PermissionApproval, PermissionRequest};
+        let route = Arc::new(route("responses"));
         let body = concat!(
             "event: response.output_item.added\n",
             "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"item-1\",\"call_id\":\"call-1\",\"name\":\"search\"}}\n\n",
@@ -1648,21 +1650,39 @@ tools = true
             "event: response.output_item.done\n",
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"id\":\"item-1\",\"call_id\":\"call-1\",\"name\":\"search\",\"arguments\":\"{}\"}}\n\n",
             "event: response.completed\n",
-            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":11,\"output_tokens\":5,\"total_tokens\":16}}}\n\n"
         );
         let fixture = || {
             let runtime = ModelRuntime::new(Arc::new(QueueTransport {
                 responses: Mutex::new(VecDeque::from([Ok(response(200, vec![body.as_bytes()]))])),
             }));
-            let driver = TestDriver {
-                requests: VecDeque::from([ModelRequestInput::new("model", Vec::new())]),
-                ..TestDriver::default()
-            };
-            (ModelTurnContext::with_runtime(&route, runtime), driver)
+            ModelTurnContext::with_runtime(&route, runtime)
         };
-        let (context, mut driver) = fixture();
+        let mut agent = Agent::new("model", 2, 0);
+        agent.set_model_route_authority(
+            crate::configuration::ModelRoute::new("vendor", "model"),
+            route.clone(),
+        );
+        agent.begin_turn(|_| Ok(())).unwrap();
+        let turn = AgentTurnContext::begin(&mut agent, "search".into()).unwrap();
+        let mut events = Vec::new();
+        let mut report = |event| {
+            events.push(event);
+            std::future::ready(Ok(()))
+        };
+        let mut delta = |_: &str| std::future::ready(Ok(()));
+        let mut approve =
+            |_: PermissionRequest| std::future::ready(Ok(PermissionApproval::AllowOnce));
+        let mut driver = AgentTurnDriver::new(
+            &mut agent,
+            route.clone(),
+            &mut delta,
+            &mut report,
+            &mut approve,
+        )
+        .unwrap();
         let error = Scheduler::new(&route, 2, Some(0), &Mutex::default())
-            .run(context, AgentTurnContext::default(), &mut driver)
+            .run(fixture(), turn, &mut driver)
             .await
             .unwrap_err();
         assert_eq!(
@@ -1673,10 +1693,33 @@ tools = true
                 .as_deref(),
             Some("max_tool_calls")
         );
-        assert!(driver.persisted.is_empty());
-        assert!(driver.tool_batches.is_empty());
+        drop(driver);
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            AgentEvent::AssistantToolCallBatch { .. } | AgentEvent::ToolCallStarted { .. }
+        )));
+        let attempts = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::LlmRequestTelemetry(sample) => {
+                    Some((sample.phase, sample.usage.map(|usage| usage.used_tokens)))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            attempts,
+            [
+                (LlmRequestTelemetryPhase::Prepared, None),
+                (LlmRequestTelemetryPhase::Completed, Some(16))
+            ]
+        );
 
-        let (mut context, mut driver) = fixture();
+        let mut context = fixture();
+        let mut driver = TestDriver {
+            requests: VecDeque::from([ModelRequestInput::new("model", Vec::new())]),
+            ..TestDriver::default()
+        };
         let outcome = run_iteration(
             &mut context,
             &mut AgentTurnContext::default(),

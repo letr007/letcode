@@ -129,6 +129,18 @@ async fn output_duration_measures_full_attempt_through_hidden_reasoning_and_shor
         })
         .await
         .unwrap();
+
+    driver
+        .attempt_finished(
+            0,
+            1,
+            &AttemptOutcome::Completed {
+                terminal: TerminalStatus::Completed,
+                side_effects: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
     tokio::time::advance(Duration::from_secs(5)).await;
     driver
         .persist_assistant(&ModelMessage::text(MessageRole::Assistant, "answer"))
@@ -162,6 +174,7 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
                 telemetry.attempt,
                 tokens.used_tokens,
                 telemetry.cache_write_tokens,
+                telemetry.duration_ms,
             ));
         }
         if let AgentEvent::TokenUsageUpdated {
@@ -249,6 +262,18 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
         })
         .await
         .unwrap();
+
+    driver
+        .attempt_finished(
+            0,
+            2,
+            &AttemptOutcome::Completed {
+                terminal: TerminalStatus::Completed,
+                side_effects: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
     driver
         .persist_assistant(&ModelMessage::text(MessageRole::Assistant, "recovered"))
         .await
@@ -256,7 +281,10 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
     drop(driver);
 
     assert_eq!(durations, vec![Some(2_000)]);
-    assert_eq!(usage, [(1, 14, Some(5)), (2, 300, None)]);
+    assert_eq!(
+        usage,
+        [(1, 14, Some(5), Some(30_000)), (2, 300, None, Some(2_000))]
+    );
 }
 
 #[tokio::test]

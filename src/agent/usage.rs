@@ -397,6 +397,7 @@ impl LlmRequestTelemetry {
             iteration,
             attempt,
             phase: LlmRequestTelemetryPhase::Prepared,
+            duration_ms: None,
             model,
             protocol,
             context_window_tokens: budget.context_window_tokens,

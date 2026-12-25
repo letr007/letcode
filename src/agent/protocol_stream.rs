@@ -218,7 +218,7 @@ pub(crate) struct ResolvedTurnDriver<'a, F, E, A> {
     prepared: Option<PreparedResolvedIteration>,
     usage: Option<TokenUsageEstimate>,
     attempt_started_at: Option<Instant>,
-    response_finished_at: Option<Instant>,
+    output_duration_ms: Option<u64>,
     response_id: Option<String>,
     cache_read_tokens: Option<u64>,
     cache_write_tokens: Option<u64>,
@@ -260,7 +260,7 @@ impl<'a, F, E, A> ResolvedTurnDriver<'a, F, E, A> {
             prepared: None,
             usage: None,
             attempt_started_at: None,
-            response_finished_at: None,
+            output_duration_ms: None,
             response_id: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
@@ -451,6 +451,11 @@ where
         ids
     }
 
+    fn elapsed_ms(&self) -> Option<u64> {
+        self.attempt_started_at
+            .and_then(|started| u64::try_from(started.elapsed().as_millis()).ok())
+    }
+
     fn attempt_telemetry(&self, prepared: &PreparedResolvedIteration) -> LlmRequestTelemetry {
         let mut completed = prepared.telemetry.completed(
             self.usage,
@@ -464,6 +469,7 @@ where
             },
         );
         completed.attempt = self.current_attempt;
+        completed.duration_ms = self.elapsed_ms();
         completed.cache_write_tokens = self.cache_write_tokens;
         completed
     }
@@ -653,8 +659,7 @@ where
     }
 
     async fn attempt_started(&mut self, _iteration: usize, attempt: usize) -> Result<()> {
-        self.attempt_started_at = Some(Instant::now());
-        self.response_finished_at = None;
+        self.output_duration_ms = None;
         let Some(prepared) = &self.prepared else {
             return Ok(());
         };
@@ -680,7 +685,9 @@ where
             telemetry.adjacent_lcp_estimated_tokens = None;
             telemetry.first_breaker = None;
         }
-        (self.on_event)(AgentEvent::LlmRequestTelemetry(telemetry)).await
+        (self.on_event)(AgentEvent::LlmRequestTelemetry(telemetry)).await?;
+        self.attempt_started_at = Some(Instant::now());
+        Ok(())
     }
 
     async fn attempt_finished(
@@ -693,7 +700,7 @@ where
             return Ok(());
         };
         let telemetry = match outcome {
-            AttemptOutcome::Completed { .. } => return Ok(()),
+            AttemptOutcome::Completed { .. } => self.attempt_telemetry(prepared),
             AttemptOutcome::ObserverFailed => {
                 let mut telemetry = self.attempt_telemetry(prepared);
                 telemetry.phase = LlmRequestTelemetryPhase::Failed;
@@ -751,7 +758,7 @@ where
             event,
             ModelEvent::Usage { .. } | ModelEvent::Terminal { .. }
         ) {
-            self.response_finished_at = Some(Instant::now());
+            self.output_duration_ms = self.elapsed_ms();
         }
         match event {
             ModelEvent::TextDelta { text } => {
@@ -1004,10 +1011,11 @@ where
         for task in &self.pending_tools {
             task.cancel();
         }
-        if self.attempt_started_at.take().is_some()
+        if self.attempt_started_at.is_some()
             && let Some(prepared) = &self.prepared
         {
             let mut telemetry = self.attempt_telemetry(prepared);
+            self.attempt_started_at = None;
             telemetry.phase = LlmRequestTelemetryPhase::Interrupted;
             (self.on_event)(AgentEvent::LlmRequestTelemetry(telemetry))
                 .await
@@ -1055,46 +1063,29 @@ where
         assistant: &ModelMessage,
     ) -> std::result::Result<bool, ModelFailure> {
         let recorded = self.record_assistant_turn(assistant, None).await?;
-        if let Some(prepared) = &self.prepared {
-            if let Some(usage) = self.usage {
-                let finished_at = self.response_finished_at.unwrap_or_else(Instant::now);
-                let output_duration_ms = self.attempt_started_at.and_then(|started_at| {
-                    u64::try_from(
-                        finished_at
-                            .saturating_duration_since(started_at)
-                            .as_millis(),
-                    )
-                    .ok()
-                });
-                let mut cache_report = prepared.build.cache_usage_report();
-                if self.cache_details_present {
-                    cache_report = cache_report.with_actual_cached_tokens(usage.cached_tokens);
-                }
-                cache_report.configured = prepared.telemetry.cache_configured;
-                cache_report.hint_serialized = prepared.telemetry.cache_hint_serialized;
-                cache_report.retention_sent = prepared.telemetry.cache_retention_sent;
-                cache_report.stable_prefix_segments =
-                    prepared.telemetry.cache_stable_prefix_segments;
-                cache_report.local_prefix_fingerprint =
-                    prepared.telemetry.local_prefix_fingerprint.clone();
-                cache_report.routing_key = prepared.telemetry.routing_key.clone();
-                (self.on_event)(AgentEvent::TokenUsageUpdated {
-                    used_tokens: usage.used_tokens,
-                    context_window_tokens: usage.context_window_tokens,
-                    input_tokens: usage.input_tokens,
-                    output_tokens: usage.output_tokens,
-                    output_duration_ms,
-                    cached_tokens: usage.cached_tokens,
-                    cache_report: Some(cache_report),
-                })
-                .await
-                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
+        if let (Some(prepared), Some(usage)) = (&self.prepared, self.usage) {
+            let mut cache_report = prepared.build.cache_usage_report();
+            if self.cache_details_present {
+                cache_report = cache_report.with_actual_cached_tokens(usage.cached_tokens);
             }
-            self.attempt_started_at = None;
-            let completed = self.attempt_telemetry(prepared);
-            (self.on_event)(AgentEvent::LlmRequestTelemetry(completed))
-                .await
-                .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
+            cache_report.configured = prepared.telemetry.cache_configured;
+            cache_report.hint_serialized = prepared.telemetry.cache_hint_serialized;
+            cache_report.retention_sent = prepared.telemetry.cache_retention_sent;
+            cache_report.stable_prefix_segments = prepared.telemetry.cache_stable_prefix_segments;
+            cache_report.local_prefix_fingerprint =
+                prepared.telemetry.local_prefix_fingerprint.clone();
+            cache_report.routing_key = prepared.telemetry.routing_key.clone();
+            (self.on_event)(AgentEvent::TokenUsageUpdated {
+                used_tokens: usage.used_tokens,
+                context_window_tokens: usage.context_window_tokens,
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                output_duration_ms: self.output_duration_ms,
+                cached_tokens: usage.cached_tokens,
+                cache_report: Some(cache_report),
+            })
+            .await
+            .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         }
         if let Some(usage) = self.usage {
             self.agent.install_provider_usage_anchor(usage);

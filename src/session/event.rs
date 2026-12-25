@@ -1,8 +1,3 @@
-//! Frontend-neutral outbound events produced by a session.
-//!
-//! This contract is independent of frontend modules. Compatibility aliases
-//! remain at the frontend boundary during the migration.
-
 use crate::agent::{CacheUsageReport, ConversationMessage, PromptCompositionEntry, TodoItem};
 use crate::projection::runtime_context::RuntimeActiveContext;
 use crate::projection::user_content::{UserMessageContent, UserMessageSubmission};

@@ -98,6 +98,7 @@ pub struct LlmRequestTelemetry {
     pub iteration: usize,
     pub attempt: usize,
     pub phase: LlmRequestTelemetryPhase,
+    pub duration_ms: Option<u64>,
     pub model: String,
     pub protocol: ApiProtocol,
     pub context_window_tokens: u64,

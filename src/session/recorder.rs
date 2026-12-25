@@ -37,6 +37,7 @@ pub struct TranscriptRecorder {
     active_experiment: Option<ActiveContextExperiment>,
     reasoning_started_at: std::collections::HashMap<String, std::time::Instant>,
     pub(super) turns: TurnProjection,
+    metrics: crate::observability::SessionMetrics,
 }
 
 impl TranscriptRecorder {
@@ -53,6 +54,7 @@ impl TranscriptRecorder {
             active_experiment: None,
             reasoning_started_at: std::collections::HashMap::new(),
             turns: TurnProjection::new(),
+            metrics: Default::default(),
         }
     }
 
@@ -113,6 +115,7 @@ impl TranscriptRecorder {
             active_experiment,
             reasoning_started_at: HashMap::new(),
             turns,
+            metrics: Default::default(),
         })
     }
 
@@ -437,7 +440,7 @@ impl TranscriptRecorder {
             LlmRequestTelemetryPhase::Failed => "failed",
             LlmRequestTelemetryPhase::Interrupted => "interrupted",
         };
-        self.append(TranscriptEvent::LlmRequestTelemetry {
+        let event = TranscriptEvent::LlmRequestTelemetry {
             version: 6,
             logical_request_id: truncate_text(&telemetry.logical_request_id, 128),
             turn_id: telemetry.turn_id,
@@ -526,7 +529,12 @@ impl TranscriptRecorder {
             cache_write_tokens: telemetry.cache_write_tokens,
             original_history_items: telemetry.original_history_items,
             retained_history_items: telemetry.retained_history_items,
-        })
+        };
+        let record = self.append_record(event, self.current_context_branch_id.clone())?;
+        if let Some(duration_ms) = telemetry.duration_ms {
+            crate::observability::SessionMetrics::attempt_duration(record, duration_ms);
+        }
+        Ok(())
     }
 
     pub fn observe_reasoning_delta(&mut self, item_id: &str) {
@@ -855,6 +863,7 @@ impl TranscriptRecorder {
         let forks = TurnProjection::prepare_forks(self.records(), [&event])?;
         let record = self.writer.append_record(event, context_branch_id)?;
         self.turns.apply(forks, std::slice::from_ref(record));
+        self.metrics.observe(record);
         Ok(record)
     }
 
@@ -867,6 +876,7 @@ impl TranscriptRecorder {
         Ok(PreparedTransaction {
             transaction: self.writer.prepare_transaction(events)?,
             turns: &mut self.turns,
+            metrics: &mut self.metrics,
             forks,
         })
     }
@@ -882,6 +892,7 @@ impl TranscriptRecorder {
 pub(crate) struct PreparedTransaction<'a> {
     transaction: EventTransaction<'a>,
     turns: &'a mut TurnProjection,
+    metrics: &'a mut crate::observability::SessionMetrics,
     forks: Vec<(String, BranchTurn)>,
 }
 
@@ -893,6 +904,9 @@ impl<'a> PreparedTransaction<'a> {
     pub(crate) fn commit(self) -> Result<&'a [TranscriptRecord]> {
         let records = self.transaction.commit()?;
         self.turns.apply(self.forks, records);
+        for record in records {
+            self.metrics.observe(record);
+        }
         Ok(records)
     }
 }

@@ -33,6 +33,7 @@ fn telemetry(
         iteration: 2,
         attempt,
         phase,
+        duration_ms: None,
         model: "test-model".into(),
         protocol: ApiProtocol::Responses,
         context_window_tokens: 1_000,

@@ -17,6 +17,7 @@ fn telemetry(
         iteration: 1,
         attempt: 1,
         phase,
+        duration_ms: None,
         model: "test-model".into(),
         protocol: ApiProtocol::Anthropic,
         context_window_tokens: 1_000,

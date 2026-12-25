@@ -37,7 +37,42 @@ impl TokenUsage {
         self.input_tokens.saturating_add(self.output_tokens)
     }
 
-    fn add(&mut self, other: &Self) {
+    pub(super) fn from_attempt(event: &TranscriptEvent) -> Option<(&str, Self)> {
+        let TranscriptEvent::LlmRequestTelemetry {
+            phase,
+            model,
+            provider_input_tokens,
+            provider_output_tokens,
+            provider_cached_tokens,
+            cache_write_tokens,
+            ..
+        } = event
+        else {
+            return None;
+        };
+        if !matches!(phase.as_str(), "completed" | "failed" | "interrupted") {
+            return None;
+        }
+        let reported = provider_input_tokens.is_some() || provider_output_tokens.is_some();
+        Some((
+            model,
+            Self {
+                requests: 1,
+                unreported_requests: u64::from(!reported),
+                input_tokens: provider_input_tokens.unwrap_or_default(),
+                cached_input_tokens: provider_cached_tokens.unwrap_or_default(),
+                unknown_cache_input_tokens: if provider_cached_tokens.is_none() {
+                    provider_input_tokens.unwrap_or_default()
+                } else {
+                    0
+                },
+                cache_write_tokens: cache_write_tokens.unwrap_or_default(),
+                output_tokens: provider_output_tokens.unwrap_or_default(),
+            },
+        ))
+    }
+
+    pub(super) fn add(&mut self, other: &Self) {
         self.requests = self.requests.saturating_add(other.requests);
         self.unreported_requests = self
             .unreported_requests
@@ -127,30 +162,13 @@ impl UsageAcc {
                     *failed += 1;
                 }
             }
-            TranscriptEvent::LlmRequestTelemetry {
-                phase,
-                model,
-                provider_input_tokens,
-                provider_output_tokens,
-                provider_cached_tokens,
-                cache_write_tokens,
-                ..
-            } if matches!(phase.as_str(), "completed" | "failed" | "interrupted") => {
-                let usage = self.models.entry((hour, model)).or_default();
-                let reported = provider_input_tokens.is_some() || provider_output_tokens.is_some();
-                usage.add(&TokenUsage {
-                    requests: 1,
-                    unreported_requests: u64::from(!reported),
-                    input_tokens: provider_input_tokens.unwrap_or_default(),
-                    cached_input_tokens: provider_cached_tokens.unwrap_or_default(),
-                    unknown_cache_input_tokens: if provider_cached_tokens.is_none() {
-                        provider_input_tokens.unwrap_or_default()
-                    } else {
-                        0
-                    },
-                    cache_write_tokens: cache_write_tokens.unwrap_or_default(),
-                    output_tokens: provider_output_tokens.unwrap_or_default(),
-                });
+            event @ TranscriptEvent::LlmRequestTelemetry { .. } => {
+                if let Some((model, usage)) = TokenUsage::from_attempt(&event) {
+                    self.models
+                        .entry((hour, model.to_owned()))
+                        .or_default()
+                        .add(&usage);
+                }
             }
             _ => {}
         }
