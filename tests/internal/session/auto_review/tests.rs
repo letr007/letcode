@@ -309,7 +309,6 @@ mod integration_tests {
             dir.clone(),
             Arc::clone(&transcript),
             None,
-            None,
             Arc::new(Mutex::new(indexmap::IndexMap::from([(
                 route.display_name(),
                 false,
@@ -357,7 +356,6 @@ mod integration_tests {
             SubagentPool::new(),
             dir.clone(),
             Arc::clone(&transcript),
-            None,
             None,
             Arc::new(Mutex::new(indexmap::IndexMap::new())),
             Arc::new(Mutex::new(indexmap::IndexMap::new())),

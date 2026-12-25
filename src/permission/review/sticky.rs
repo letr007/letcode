@@ -3,13 +3,12 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, anyhow, bail};
 use futures_util::FutureExt;
 
-use crate::agent::{
-    Agent, AgentTemplate, AutoReviewOutcome, AutoReviewResolution, AutoReviewService,
-};
+use super::{AutoReviewOutcome, AutoReviewResolution, AutoReviewService};
+use crate::agent::{Agent, AgentTemplate};
 use crate::event_store::{TranscriptEvent, read_records_allow_partial_tail};
 use crate::permission::{
-    ParsedReview, PermissionRequest, ResolutionSink, ReviewOutput, build_review_prompt, one_line,
-    parse_review_output, prepare_review_prompt, record_auto_decision,
+    ParsedReview, PermissionRequest, ReviewOutput, build_review_prompt, one_line,
+    parse_review_output, prepare_review_prompt,
 };
 use crate::session::TranscriptRecorder;
 use crate::subagent::events::SubagentEventSender;
@@ -24,7 +23,6 @@ pub(crate) struct StickyAutoReviewer {
     sessions_dir: std::path::PathBuf,
     parent_transcript: Arc<Mutex<TranscriptRecorder>>,
     subagent_events: Option<SubagentEventSender>,
-    resolution_sink: Option<ResolutionSink>,
     route_api_key_configured: Arc<Mutex<indexmap::IndexMap<String, bool>>>,
     provider_api_key_hints: Arc<Mutex<indexmap::IndexMap<String, String>>>,
     api_key_hint: String,
@@ -40,7 +38,6 @@ impl StickyAutoReviewer {
         sessions_dir: std::path::PathBuf,
         parent_transcript: Arc<Mutex<TranscriptRecorder>>,
         subagent_events: Option<SubagentEventSender>,
-        resolution_sink: Option<ResolutionSink>,
         route_api_key_configured: Arc<Mutex<indexmap::IndexMap<String, bool>>>,
         provider_api_key_hints: Arc<Mutex<indexmap::IndexMap<String, String>>>,
         api_key_hint: String,
@@ -54,7 +51,6 @@ impl StickyAutoReviewer {
             sessions_dir,
             parent_transcript,
             subagent_events,
-            resolution_sink,
             route_api_key_configured,
             provider_api_key_hints,
             api_key_hint,
@@ -152,22 +148,6 @@ impl StickyAutoReviewer {
                 }
                 _ => None,
             })
-    }
-
-    fn record_decision(
-        &self,
-        request: &PermissionRequest,
-        parsed: &ParsedReview,
-        child_session_id: &str,
-    ) -> Result<()> {
-        record_auto_decision(
-            &self.parent_transcript,
-            request,
-            parsed.outcome,
-            &parsed.rationale,
-            parsed.risk.as_deref(),
-            (!child_session_id.is_empty()).then_some(child_session_id),
-        )
     }
 }
 
@@ -310,38 +290,14 @@ impl AutoReviewService for StickyAutoReviewer {
                     rationale = %parsed.rationale,
                     "auto-review left the call to the user"
                 );
-                return Ok(parsed.into_resolution());
             }
-
-            self.record_decision(&request, &parsed, &child_session_id)?;
-            self.emit_resolution(&request, &parsed, &child_session_id);
-
-            Ok(parsed.into_resolution())
+            Ok(parsed.into_resolution(child_session_id))
         })
     }
 
     fn clear_sticky(&self) {
         if let Ok(mut state) = self.inner.lock() {
             state.child_session_id = None;
-        }
-    }
-}
-
-impl StickyAutoReviewer {
-    fn emit_resolution(
-        &self,
-        request: &PermissionRequest,
-        parsed: &ParsedReview,
-        child_session_id: &str,
-    ) {
-        if let Some(sink) = &self.resolution_sink {
-            sink(
-                request,
-                parsed.outcome,
-                &parsed.rationale,
-                parsed.risk.as_deref(),
-                (!child_session_id.is_empty()).then_some(child_session_id),
-            );
         }
     }
 }

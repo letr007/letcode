@@ -66,6 +66,8 @@ async fn unclassified_tools_request_a_user_or_reviewer_decision() {
                     Ok(AutoReviewResolution {
                         outcome: crate::permission::AutoReviewOutcome::Deny,
                         reason: "review".into(),
+                        risk: None,
+                        reviewer_child_session_id: None,
                     })
                 },
                 |_| async { Ok(PermissionApproval::Deny) },

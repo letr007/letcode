@@ -40,7 +40,6 @@ mod handle;
 pub(crate) mod historian;
 pub(crate) mod interaction;
 pub mod interrupt;
-pub(crate) mod jev_review;
 pub(crate) mod journal;
 pub mod lifecycle;
 mod list;

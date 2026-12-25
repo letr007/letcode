@@ -20,14 +20,14 @@ use futures_util::FutureExt;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::agent::{
-    Agent, AgentTemplate, AutoReviewOutcome, AutoReviewResolution, AutoReviewService,
-    REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA,
+use super::{
+    AutoReviewOutcome, AutoReviewResolution, AutoReviewService, REVIEW_INSTRUCTIONS,
+    REVIEW_OUTCOME_CRITERIA,
 };
+use crate::agent::{Agent, AgentTemplate};
 use crate::configuration::JevReviewConfig;
 use crate::event_store::{TranscriptEvent, TranscriptRecord, read_records_allow_partial_tail};
-use crate::permission::PermissionRequest;
-use crate::permission::{ResolutionSink, build_review_prompt, record_auto_decision};
+use crate::permission::{PermissionRequest, build_review_prompt};
 use crate::session::TranscriptRecorder;
 use crate::subagent::events::SubagentEventSender;
 use crate::subagent::{SubagentPool, SubagentRunGovernance};
@@ -49,7 +49,6 @@ pub(crate) struct JevReviewer {
     client: reqwest::Client,
     parent_transcript: Arc<Mutex<TranscriptRecorder>>,
     subagent_events: Option<SubagentEventSender>,
-    resolution_sink: Option<ResolutionSink>,
     pool: SubagentPool,
     sessions_dir: PathBuf,
     /// The `reviewer` child session approvals are recorded in. Reviews are
@@ -64,7 +63,6 @@ impl JevReviewer {
         config: JevReviewConfig,
         parent_transcript: Arc<Mutex<TranscriptRecorder>>,
         subagent_events: Option<SubagentEventSender>,
-        resolution_sink: Option<ResolutionSink>,
         pool: SubagentPool,
         sessions_dir: PathBuf,
     ) -> Result<Self> {
@@ -81,7 +79,6 @@ impl JevReviewer {
             client,
             parent_transcript,
             subagent_events,
-            resolution_sink,
             pool,
             sessions_dir,
             child_session_id: Arc::new(Mutex::new(None)),
@@ -269,29 +266,11 @@ impl AutoReviewService for JevReviewer {
                 // cancellation), so the pool's account of it is the reason.
                 .ok_or_else(|| anyhow!("jev review failed: {}", summary.summary))?;
 
-            let risk = risk_for(outcome);
-            if outcome != AutoReviewOutcome::Ask {
-                record_auto_decision(
-                    &self.parent_transcript,
-                    &request,
-                    outcome,
-                    &rationale,
-                    Some(risk),
-                    Some(child_session_id.as_str()),
-                )?;
-                if let Some(sink) = &self.resolution_sink {
-                    sink(
-                        &request,
-                        outcome,
-                        &rationale,
-                        Some(risk),
-                        Some(child_session_id.as_str()),
-                    );
-                }
-            }
             Ok(AutoReviewResolution {
                 outcome,
                 reason: rationale,
+                risk: Some(risk_for(outcome).into()),
+                reviewer_child_session_id: Some(child_session_id),
             })
         })
     }
@@ -572,3 +551,7 @@ impl From<&RawAnswer> for Answer {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/internal/permission/review/jev/jev_tests.rs"]
+mod tests;

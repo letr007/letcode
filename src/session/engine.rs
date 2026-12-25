@@ -287,17 +287,18 @@ impl SessionEngine {
         // that reports it.
         let jev_reviewer = reviewer_jev_config(&agent, &config.providers)
             .map(|jev| {
-                crate::session::jev_review::JevReviewer::new(
+                crate::permission::review::jev::JevReviewer::new(
                     jev,
                     Arc::clone(&transcript),
-                    crate::session::auto_review::review_transport(Some(child_event_tx.clone())).0,
-                    crate::session::auto_review::review_transport(Some(child_event_tx.clone())).1,
+                    Some(crate::session::runner::subagent_event_sender(
+                        child_event_tx.clone(),
+                    )),
                     subagent_runtime.clone(),
                     config.sessions_dir.clone(),
                 )
                 .map(|reviewer| {
                     std::sync::Arc::new(reviewer)
-                        as std::sync::Arc<dyn crate::agent::AutoReviewService>
+                        as std::sync::Arc<dyn crate::permission::AutoReviewService>
                 })
             })
             .transpose()?;
@@ -1316,7 +1317,7 @@ async fn run_engine_loop(
     transcript: Arc<StdMutex<TranscriptRecorder>>,
     mut config: SessionEngineConfig,
     lease: Lease,
-    jev_reviewer: Option<std::sync::Arc<dyn crate::agent::AutoReviewService>>,
+    jev_reviewer: Option<std::sync::Arc<dyn crate::permission::AutoReviewService>>,
     mut control_rx: mpsc::UnboundedReceiver<SessionEngineControl>,
     control_tx: mpsc::UnboundedSender<SessionEngineControl>,
     session_transport_tx: SessionTransportEventSender,
@@ -1377,15 +1378,16 @@ async fn run_engine_loop(
         &mut config.provider_api_key_hints,
     )));
     let subagent_runtime = subagent_runtime;
-    let auto_review_service: std::sync::Arc<dyn crate::agent::AutoReviewService> =
+    let auto_review_service: std::sync::Arc<dyn crate::permission::AutoReviewService> =
         match jev_reviewer {
             Some(service) => service,
             None => std::sync::Arc::new(crate::session::auto_review::StickyAutoReviewer::new(
                 subagent_runtime.clone(),
                 config.sessions_dir.clone(),
                 Arc::clone(&transcript),
-                crate::session::auto_review::review_transport(Some(child_event_tx.clone())).0,
-                crate::session::auto_review::review_transport(Some(child_event_tx.clone())).1,
+                Some(crate::session::runner::subagent_event_sender(
+                    child_event_tx.clone(),
+                )),
                 Arc::clone(&route_api_key_configured),
                 Arc::clone(&provider_api_key_hints),
                 config.api_key_hint.clone(),

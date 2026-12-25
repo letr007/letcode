@@ -1,5 +1,5 @@
-use crate::agent::{REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
 use crate::permission::PermissionMode;
+use crate::permission::review::{REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
 use crate::tool::ToolScope;
 #[cfg(test)]
 use crate::tool::subagent::SUBAGENT_CATALOG;

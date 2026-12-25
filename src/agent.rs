@@ -40,8 +40,6 @@ use crate::tool_names;
 use crate::user_content::UserMessageContent;
 use indexmap::IndexMap;
 
-#[path = "agent/auto_review.rs"]
-mod auto_review;
 #[path = "agent/catalog.rs"]
 mod catalog;
 #[path = "agent/compaction.rs"]
@@ -65,8 +63,7 @@ mod protocol_stream;
 pub(crate) use protocol_stream::ResolvedTurnDriver as AgentTurnDriver;
 #[path = "agent/tool_execution.rs"]
 mod tool_execution;
-pub(crate) use crate::permission::{AutoReviewOutcome, AutoReviewResolution};
-pub(crate) use auto_review::{AutoReviewService, REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
+use crate::permission::AutoReviewService;
 
 #[cfg(test)]
 pub(crate) use crate::event_store::{CompactionCheckpoint, CompactionFileOperations};
@@ -646,7 +643,6 @@ pub struct Agent {
     subagent_child_factory: Option<Arc<dyn SubagentChildFactory>>,
     primary_route_factory: Option<Arc<dyn PrimaryRouteFactory>>,
     question_handler: Option<QuestionCallback>,
-    auto_review_service: Option<Arc<dyn AutoReviewService>>,
     pub(crate) historian_runtime: Option<Arc<dyn HistoryCoordinator>>,
     last_historian_work: Option<String>,
     history_budget_limit: Option<u64>,
@@ -904,12 +900,7 @@ impl AgentFactory {
             historian_runtime: None,
             last_historian_work: None,
             history_budget_limit: None,
-            auto_review_service: if template.name == "reviewer" {
-                None
-            } else {
-                parent.auto_review_service.clone()
-            },
-            authorization: parent.authorization.fork(template.permission_mode),
+            authorization: parent.authorization.fork(template),
             // Scope is installed per invocation by SubagentPool::start_run.
             subagent_path_scope: None,
             compaction_config: parent.compaction_config.clone(),
@@ -1477,7 +1468,6 @@ impl Agent {
             subagent_child_factory: None,
             primary_route_factory: None,
             question_handler: None,
-            auto_review_service: None,
             historian_runtime: None,
             last_historian_work: None,
             history_budget_limit: None,
@@ -1848,8 +1838,7 @@ impl Agent {
     }
 
     pub(crate) fn permission_mode_reader(&self) -> Arc<dyn Fn() -> PermissionMode + Send + Sync> {
-        let authorization = self.authorization.clone();
-        Arc::new(move || authorization.mode())
+        self.authorization.mode_reader()
     }
 
     pub fn set_permission_mode(&mut self, mode: PermissionMode) {
@@ -2458,18 +2447,11 @@ impl Agent {
     }
 
     pub fn set_auto_review_service(&mut self, service: Option<Arc<dyn AutoReviewService>>) {
-        self.auto_review_service = service;
+        self.authorization.reviewer = service;
     }
 
-    pub(crate) async fn resolve_auto_permission(
-        &self,
-        request: PermissionRequest,
-        user_goal: Option<String>,
-    ) -> Result<AutoReviewResolution> {
-        let Some(service) = self.auto_review_service.as_ref() else {
-            bail!("auto permission mode requires a reviewer service");
-        };
-        service.review(self, request, user_goal).await
+    pub(crate) fn authorization(&self) -> &SessionAuthorization {
+        &self.authorization
     }
 
     pub fn set_subagent_child_factory(&mut self, factory: Arc<dyn SubagentChildFactory>) {
@@ -2972,7 +2954,6 @@ impl Agent {
             subagent_child_factory: None,
             primary_route_factory: None,
             question_handler: None,
-            auto_review_service: None,
             historian_runtime: None,
             last_historian_work: None,
             history_budget_limit: None,
@@ -3091,10 +3072,11 @@ impl Agent {
         normalize_session_title(&raw)
     }
 
-    pub(crate) fn question_handler_guard<Q, Qfut>(
+    pub(crate) fn interaction_guard<Q, Qfut>(
         &mut self,
+        resolution_sink: crate::permission::ResolutionSink,
         ask_question: Q,
-    ) -> AgentQuestionHandlerGuard<'_>
+    ) -> AgentInteractionGuard<'_>
     where
         Q: FnMut(QuestionRequest) -> Qfut + Send + 'static,
         Qfut: Future<Output = Result<QuestionResponse>> + Send + 'static,
@@ -3107,10 +3089,12 @@ impl Agent {
                 (*callback)(request).await
             })
         });
-        let previous = self.question_handler.replace(handler);
-        AgentQuestionHandlerGuard {
+        let previous_question = self.question_handler.replace(handler);
+        let previous_sink = self.authorization.resolution_sink.replace(resolution_sink);
+        AgentInteractionGuard {
             agent: self,
-            previous,
+            previous_question,
+            previous_sink,
         }
     }
 
@@ -3834,20 +3818,22 @@ impl Drop for TurnContinuationProviderGuard<'_> {
     }
 }
 
-pub(crate) struct AgentQuestionHandlerGuard<'a> {
+pub(crate) struct AgentInteractionGuard<'a> {
     agent: &'a mut Agent,
-    previous: Option<QuestionCallback>,
+    previous_question: Option<QuestionCallback>,
+    previous_sink: Option<crate::permission::ResolutionSink>,
 }
 
-impl AgentQuestionHandlerGuard<'_> {
+impl AgentInteractionGuard<'_> {
     pub(crate) fn agent(&mut self) -> &mut Agent {
         self.agent
     }
 }
 
-impl Drop for AgentQuestionHandlerGuard<'_> {
+impl Drop for AgentInteractionGuard<'_> {
     fn drop(&mut self) {
-        self.agent.question_handler = self.previous.take();
+        self.agent.question_handler = self.previous_question.take();
+        self.agent.authorization.resolution_sink = self.previous_sink.take();
     }
 }
 

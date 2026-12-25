@@ -14,7 +14,11 @@ use crate::tool_format::format_tool_call;
 use crate::tool_names;
 
 #[derive(Clone, Default)]
-pub(crate) struct SessionAuthorization(Arc<Mutex<PermissionSessionState>>);
+pub(crate) struct SessionAuthorization {
+    state: Arc<Mutex<PermissionSessionState>>,
+    pub(crate) reviewer: Option<Arc<dyn crate::permission::AutoReviewService>>,
+    pub(crate) resolution_sink: Option<crate::permission::ResolutionSink>,
+}
 
 pub(crate) struct SessionAuthorizationRequest<'a> {
     pub call_id: &'a str,
@@ -36,32 +40,49 @@ pub(crate) enum SessionAuthorizationDenial {
 
 impl SessionAuthorization {
     fn state(&self) -> Result<MutexGuard<'_, PermissionSessionState>> {
-        self.0
+        self.state
             .lock()
             .map_err(|_| anyhow!("permission session poisoned"))
     }
 
     pub(crate) fn mode(&self) -> PermissionMode {
-        self.0.lock().expect("permission session poisoned").mode()
+        self.state
+            .lock()
+            .expect("permission session poisoned")
+            .mode()
+    }
+
+    pub(crate) fn mode_reader(&self) -> Arc<dyn Fn() -> PermissionMode + Send + Sync> {
+        let state = Arc::clone(&self.state);
+        Arc::new(move || state.lock().expect("permission session poisoned").mode())
     }
 
     pub(crate) fn set_mode(&self, mode: PermissionMode) {
-        self.0
+        self.state
             .lock()
             .expect("permission session poisoned")
             .set_mode(mode);
     }
 
-    pub(crate) fn fork(&self, mode: PermissionMode) -> Self {
+    pub(crate) fn fork(&self, template: &crate::agent::AgentTemplate) -> Self {
+        let mode = template.permission_mode;
         let mut state = self
-            .0
+            .state
             .lock()
             .expect("permission session poisoned")
             .fork_without_grants();
         if mode != PermissionMode::Default {
             state.set_mode(mode);
         }
-        Self(Arc::new(Mutex::new(state)))
+        Self {
+            state: Arc::new(Mutex::new(state)),
+            reviewer: if template.name == "reviewer" {
+                None
+            } else {
+                self.reviewer.clone()
+            },
+            resolution_sink: None,
+        }
     }
 
     pub(crate) fn prepare_reset(&self) -> Result<()> {
@@ -70,7 +91,7 @@ impl SessionAuthorization {
     }
 
     pub(crate) fn reset(&self) {
-        self.0
+        self.state
             .lock()
             .expect("permission session poisoned")
             .clear_grants();
@@ -94,7 +115,30 @@ impl SessionAuthorization {
             .map(|call| call.tool))
     }
 
-    pub(crate) async fn authorize<R, A>(
+    pub(crate) async fn authorize_call<A>(
+        &self,
+        agent: &crate::agent::Agent,
+        call: SessionAuthorizationRequest<'_>,
+        approve: impl FnOnce(PermissionRequest) -> A,
+    ) -> Result<Option<SessionAuthorizationDenial>>
+    where
+        A: Future<Output = Result<PermissionApproval>>,
+    {
+        self.authorize(
+            call,
+            |request| async move {
+                let reviewer = self
+                    .reviewer
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("auto permission mode requires a reviewer service"))?;
+                reviewer.review(agent, request, None).await
+            },
+            approve,
+        )
+        .await
+    }
+
+    async fn authorize<R, A>(
         &self,
         call: SessionAuthorizationRequest<'_>,
         review: impl FnOnce(PermissionRequest) -> R,
@@ -128,7 +172,13 @@ impl SessionAuthorization {
         };
         let response = if mode == PermissionMode::Auto {
             let resolution = review(request.clone()).await?;
-            match resolution.outcome.approval() {
+            let approval = resolution.outcome.approval();
+            if approval.is_some()
+                && let Some(sink) = &self.resolution_sink
+            {
+                sink(&request, &resolution)?;
+            }
+            match approval {
                 Some(PermissionApproval::Deny) => {
                     return Ok(Some(SessionAuthorizationDenial::Reviewer(
                         resolution.reason,

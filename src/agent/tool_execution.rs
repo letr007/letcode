@@ -298,7 +298,10 @@ where
             name: prepared.call.name.clone(),
         })
         .await?;
-        return Ok(None);
+        return Err(anyhow!(
+            "parallel permission preflight changed for '{}'",
+            prepared.call.name
+        ));
     }
     Ok(Some(spawn_prepared_parallel_tool_call(agent, prepared)))
 }
@@ -597,12 +600,8 @@ where
     };
     let request = authorization_request(call, &prepared);
     if let Some(denial) = agent
-        .authorization
-        .authorize(
-            request,
-            |request| agent.resolve_auto_permission(request, None),
-            approve,
-        )
+        .authorization()
+        .authorize_call(agent, request, approve)
         .await?
     {
         return Ok(Preflight::Rejected(denied_record(

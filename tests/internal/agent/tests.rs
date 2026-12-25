@@ -3,6 +3,7 @@ use crate::context_tree::{ContextNodeStatus, ContextTreeState};
 use crate::context_view::{ContextBlockId, ContextViewProjection};
 use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord, read_records};
 use crate::model::runtime::ModelRuntime;
+use crate::permission::{AutoReviewOutcome, AutoReviewResolution};
 use crate::projection::{
     SessionContextCursor, project_context_tree, project_context_view,
     project_runtime_restore_snapshot,
@@ -2474,6 +2475,8 @@ impl AutoReviewService for CapturingAutoReviewService {
             Ok(AutoReviewResolution {
                 outcome: self.outcome,
                 reason: "captured".into(),
+                risk: None,
+                reviewer_child_session_id: None,
             })
         })
     }
@@ -2502,6 +2505,8 @@ impl AutoReviewService for MockAutoReviewService {
             Ok(AutoReviewResolution {
                 outcome,
                 reason: reason.into(),
+                risk: None,
+                reviewer_child_session_id: None,
             })
         })
     }
@@ -2520,7 +2525,7 @@ fn reviewer_child_does_not_inherit_auto_review_service() {
 
     let reviewer = AgentFactory::create_child(&parent, &AgentTemplate::reviewer());
 
-    assert!(reviewer.auto_review_service.is_none());
+    assert!(reviewer.authorization().reviewer.is_none());
     assert_eq!(reviewer.permission_mode(), PermissionMode::Yolo);
 }
 
@@ -2756,10 +2761,9 @@ mod integration_tests {
                 std::future::ready(Ok(()))
             },
         )
-        .await
-        .expect("permission race should be observable");
+        .await;
 
-        assert!(task.is_none());
+        assert!(task.is_err());
         assert_eq!(max_active.load(Ordering::SeqCst), 0);
         assert!(events.iter().any(|event| {
         matches!(event, AgentEvent::ToolCallCancelled { call_id, .. } if call_id == &call.call_id)
@@ -4522,6 +4526,20 @@ mod integration_tests {
             name: "fs__write".into(),
             arguments_json: json!({"path": path, "content": "ok"}).to_string(),
         };
+        let mut sibling = AgentFactory::create_child(&parent, &AgentTemplate::fixer());
+        let mut handlers = sibling.interaction_guard(
+            Arc::new(|_, _| anyhow::bail!("cannot record decision")),
+            |_| async { panic!("unexpected question") },
+        );
+        let failed = handlers
+            .agent()
+            .execute_tool_call(&call, &mut |_| std::future::ready(Ok(())), &mut |_| async {
+                panic!("unexpected user approval")
+            })
+            .await;
+        assert!(failed.is_err());
+        assert!(!path.exists());
+
         let mut human_approvals = 0usize;
         let record = child
             .execute_tool_call(&call, &mut |_| std::future::ready(Ok(())), &mut |_| {
@@ -4532,7 +4550,7 @@ mod integration_tests {
             .expect("child auto approval executes");
 
         assert_eq!(human_approvals, 0);
-        assert_eq!(service.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(service.calls.load(Ordering::SeqCst), 2);
         assert_eq!(record.status, ToolExecutionStatus::Executed);
         assert!(record.output.ok, "{:?}", record.output.error);
         let _ = std::fs::remove_file(path);

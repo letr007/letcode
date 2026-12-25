@@ -312,7 +312,6 @@ impl AgentRunner {
         self
     }
 
-    #[cfg(test)]
     pub fn silent_with_transcript(transcript: Arc<Mutex<TranscriptRecorder>>) -> Self {
         Self {
             event_tx: None,
@@ -325,6 +324,16 @@ impl AgentRunner {
             parent_tool_call_id: None,
             subagent_delegate: None,
             child_live_text: None,
+        }
+    }
+
+    pub(crate) fn headless_child(
+        transcript: Arc<Mutex<TranscriptRecorder>>,
+        child_session_id: String,
+    ) -> Self {
+        Self {
+            child_session_id: Some(child_session_id),
+            ..Self::silent_with_transcript(transcript)
         }
     }
 
@@ -366,6 +375,21 @@ impl AgentRunner {
             subagent_delegate: None,
             child_live_text: None,
         }
+    }
+
+    pub(crate) async fn run_child_turn(&self, agent: &mut Agent, prompt: String) -> Result<String> {
+        let prompt = if agent.starts_from_member_message() {
+            agent
+                .take_member_message()?
+                .ok_or_else(|| anyhow!("member message run has no pending work"))?
+        } else {
+            prompt
+        };
+        self.run_prompt(
+            agent,
+            UserMessageSubmission::new("child-stream-prompt", UserMessageContent::from(prompt)),
+        )
+        .await
     }
 
     pub async fn run_prompt(
@@ -624,6 +648,22 @@ impl AgentRunner {
             .await
     }
 
+    pub(crate) fn review_sink(&self) -> crate::permission::ResolutionSink {
+        let sender = self.event_tx.clone();
+        let child_session_id = self.child_session_id.clone();
+        let agent_name = self.permission_origin.clone();
+        let parent_tool_call_id = self.parent_tool_call_id.clone();
+        super::auto_review::resolution_sink(self.transcript.clone(), move |event| {
+            send_scoped_event(
+                &sender,
+                child_session_id.as_deref(),
+                agent_name.as_deref(),
+                parent_tool_call_id.as_deref(),
+                SessionTransportEvent::PermissionResolved(event),
+            )
+        })
+    }
+
     async fn run_started_turn(
         &self,
         agent: &mut Agent,
@@ -648,7 +688,7 @@ impl AgentRunner {
         let child_live_text = self.child_live_text.clone();
         let delta_live_text = child_live_text.clone();
         let response = {
-            let mut questions = agent.question_handler_guard({
+            let mut handlers = agent.interaction_guard(self.review_sink(), {
                 let sender = self.event_tx.clone();
                 let interactions = self.interactions.clone();
                 let child_session_id = self.child_session_id.clone();
@@ -658,6 +698,12 @@ impl AgentRunner {
                     let child_session_id = child_session_id.clone();
                     async move {
                         if matches!(event_mode, SessionTransportEventMode::SilentDenyPermissions) {
+                            if sender.is_none() && child_session_id.is_some() {
+                                return Err(anyhow!(
+                                    "question tool requires an interactive runtime; received {} question(s)",
+                                    request.questions.len()
+                                ));
+                            }
                             return Err(anyhow!(
                                 "question tool is unavailable while this runtime is auto-denying interactive requests"
                             ));
@@ -668,7 +714,7 @@ impl AgentRunner {
                 }
             });
             super::scheduler::run_turn(
-                questions.agent(),
+                handlers.agent(),
                 prompt_content,
                 boundaries,
                 move |delta| {
@@ -1042,15 +1088,18 @@ impl AgentRunner {
                             let request_event =
                                 permission_request_event(&request, permission_origin.as_deref());
                             if matches!(event_mode, SessionTransportEventMode::SilentDenyPermissions) {
-                                let resolution =
-                                    permission_resolution_event(&request, PermissionResponse::Deny);
+                                let reason = if sender.is_none() && child_session_id.is_some() {
+                                    Some("Denied in headless child execution".to_owned())
+                                } else {
+                                    permission_resolution_event(&request, PermissionResponse::Deny).reason
+                                };
                                 record_transcript(&transcript, |recorder| {
                                     recorder.record_permission_decision_details(
                                         request.call_id.clone(),
                                         request.tool.clone(),
                                         request.args.clone(),
                                         false,
-                                        resolution.reason.clone(),
+                                        reason,
                                     )
                                 })?;
                                 return Ok(PermissionApproval::Deny);
@@ -1457,15 +1506,7 @@ fn build_subagent_event_sender(
                 };
                 Box::pin(async move {
                     let mut agent = agent;
-                    runner
-                        .run_prompt(
-                            &mut agent,
-                            UserMessageSubmission::new(
-                                "child-stream-prompt",
-                                UserMessageContent::new(prompt, Vec::new()),
-                            ),
-                        )
-                        .await
+                    runner.run_child_turn(&mut agent, prompt).await
                 })
             },
         ),

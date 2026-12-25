@@ -1,5 +1,8 @@
 use super::*;
 use crate::agent::{ConfiguredPrimaryRouteFactory, PrimaryRouteFactory};
+use crate::session::authorization::SessionAuthorizationRequest;
+use crate::session::runner::SessionTransportEventSender;
+use crate::session::{AgentRunner, SessionEvent, SessionTransportEvent};
 use crate::tui::components::reviewer_cards;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -92,18 +95,34 @@ fn review_config(base_url: String, credential: &str) -> JevReviewConfig {
     }
 }
 
-fn permission_request() -> PermissionRequest {
-    PermissionRequest {
-        call_id: Some("call-review".into()),
-        tool: "shell__exec".into(),
-        args: json!({"command": "pwd"}),
-        class: crate::tool::ToolPermissionClass::Command,
-        summary: "Run a read-only command".into(),
-        preview: Some("pwd".into()),
-        external: None,
-        can_allow_always: false,
-        grant_summary: None,
-    }
+async fn review_tool(
+    agent: &Agent,
+    runner: &AgentRunner,
+    tool: &str,
+    args: &Value,
+    external: Option<&crate::tool::ExternalWorkspaceAccess>,
+) {
+    let mut authorization = agent.authorization().clone();
+    authorization.set_mode(crate::permission::PermissionMode::Auto);
+    authorization.resolution_sink = Some(runner.review_sink());
+    let denied = authorization
+        .authorize_call(
+            agent,
+            SessionAuthorizationRequest {
+                call_id: "call-review",
+                tool,
+                args,
+                class: crate::tool::classify_tool(tool),
+                resource: None,
+                external,
+                trusted_artifacts: false,
+                delegated: false,
+            },
+            |_| async { panic!("Jev should decide this call") },
+        )
+        .await
+        .expect("automatic review");
+    assert!(denied.is_none());
 }
 
 fn client() -> reqwest::Client {
@@ -274,7 +293,7 @@ base_url = "http://127.0.0.1:1"
             parent.set_primary_route_factory(primary_factory);
             parent.set_subagent_child_factory(Arc::new(
                 crate::subagent::ExpertRouteFactory::new_with_policies(
-                    [("reviewer".to_string(), None, Vec::new(), None)],
+                    [("reviewer".to_string(), None, Vec::new(), None), ("fixer".to_string(), None, Vec::new(), None)],
                     &config.providers,
                     &config.global.retry,
                 )
@@ -291,17 +310,20 @@ base_url = "http://127.0.0.1:1"
                 review_config(base_url, "test-key"),
                 Arc::clone(&transcript),
                 None,
-                None,
                 SubagentPool::new(),
                 sessions.path().to_path_buf(),
             )
             .expect("reviewer");
 
-            let first = reviewer
-                .review(&parent, permission_request(), None)
-                .await
-                .expect("first review");
-            assert_eq!(first.outcome, AutoReviewOutcome::AllowOnce);
+            let reviewer = Arc::new(reviewer);
+            parent.set_auto_review_service(Some(reviewer.clone()));
+            let (sender, mut events) = SessionTransportEventSender::channel();
+            let root_runner = AgentRunner::with_transcript(sender.clone(), transcript.clone());
+            review_tool(&parent, &root_runner, "shell__exec", &json!({"command":"pwd"}), None).await;
+            assert!(matches!(events.try_recv().unwrap(),
+                SessionTransportEvent::PermissionResolved(event)
+                    if event.call_id == "call-review" && event.approval.as_deref() == Some("once")
+            ));
 
             let child_session_id = reviewer.sticky_child_id().expect("reviewer child session");
             let child_path = crate::event_store::child_sessions_dir(sessions.path())
@@ -333,40 +355,39 @@ base_url = "http://127.0.0.1:1"
             assert!(decision_card.rationale.contains("jev: execute"));
 
             let parent_path = transcript.lock().expect("transcript").path().to_path_buf();
-            let decision = read_records_allow_partial_tail(&parent_path)
-                .expect("parent records")
-                .into_iter()
-                .find_map(|record| match record.event {
-                    TranscriptEvent::PermissionDecision {
-                        reviewer,
-                        reviewer_child_session_id,
-                        ..
-                    } => Some((reviewer, reviewer_child_session_id)),
-                    _ => None,
-                })
-                .expect("parent permission decision");
-            assert_eq!(decision.0.as_deref(), Some("auto"));
-            assert_eq!(decision.1.as_deref(), Some(child_session_id.as_str()));
-
             let external = crate::tool::ExternalWorkspaceAccess {
                 paths: vec!["/selected/read.txt".into()],
             };
-            let request = PermissionRequest {
-                call_id: Some("read".into()),
-                tool: "fs__read".into(),
-                args: json!({"path": "alias/read.txt"}),
-                class: crate::tool::ToolPermissionClass::Read,
-                summary: "Read a file".into(),
-                preview: Some(external.preview()),
-                external: Some(external),
-                can_allow_always: false,
-                grant_summary: None,
-            };
-            let second = reviewer
-                .review(&parent, request, None)
-                .await
-                .expect("second review");
-            assert_eq!(second.outcome, AutoReviewOutcome::AllowOnce);
+            let requester = crate::agent::AgentFactory::create_child(&parent, &AgentTemplate::fixer());
+            let mut journal = TranscriptRecorder::create(crate::event_store::child_sessions_dir(sessions.path())).unwrap();
+            journal.record_session_started(route.display_name()).unwrap();
+            let requester_id = journal.session_id().to_owned();
+            let requester_path = journal.path().to_owned();
+            let child_runner = AgentRunner::child_streaming_with_permission_passthrough(
+                Arc::new(Mutex::new(journal)),
+                sender,
+                requester_id.clone(),
+                "fixer",
+                Some("delegate".to_owned()),
+            );
+            review_tool(&requester, &child_runner, "fs__read", &json!({"path":"alias/read.txt"}), Some(&external)).await;
+            assert!(matches!(events.try_recv().unwrap(),
+                SessionTransportEvent::ChildSessionEvent {
+                    child_session_id: owner,
+                    event: SessionEvent::PermissionResolved(event),
+                    ..
+                } if owner == requester_id && event.call_id == "call-review" &&
+                    event.approval.as_deref() == Some("once") && event.risk.as_deref() == Some("low")
+            ));
+            for (path, expected_tool) in [(&parent_path, "shell__exec"), (&requester_path, "fs__read")] {
+                let decisions = read_records_allow_partial_tail(path).unwrap().into_iter()
+                    .filter_map(|record| match record.event {
+                        TranscriptEvent::PermissionDecision { tool, reviewer, reviewer_child_session_id, .. } =>
+                            Some((tool, reviewer, reviewer_child_session_id)),
+                        _ => None,
+                    }).collect::<Vec<_>>();
+                assert_eq!(decisions, [(expected_tool.to_owned(), Some("auto".into()), Some(child_session_id.clone()))]);
+            }
             assert_eq!(
                 reviewer.sticky_child_id().as_deref(),
                 Some(child_session_id.as_str())

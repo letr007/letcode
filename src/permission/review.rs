@@ -11,14 +11,15 @@ use crate::user_content::UserMessageContent;
 pub(crate) const REVIEW_DECISION_VOCABULARY: &str = "execute|ask_user|refuse";
 
 pub(crate) mod jev;
+mod service;
+pub(crate) use service::{AutoReviewService, REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
 pub(crate) mod sticky;
 pub(crate) use sticky::StickyAutoReviewer;
 #[cfg(test)]
 pub(crate) use sticky::{expert_review_prompt, parse_reviewer_output};
 
-pub(crate) type ResolutionSink = Arc<
-    dyn Fn(&PermissionRequest, AutoReviewOutcome, &str, Option<&str>, Option<&str>) + Send + Sync,
->;
+pub(crate) type ResolutionSink =
+    Arc<dyn Fn(&PermissionRequest, &AutoReviewResolution) -> Result<()> + Send + Sync>;
 
 pub(crate) async fn prepare_review_prompt(
     agent: &mut Agent,
@@ -69,6 +70,8 @@ impl AutoReviewOutcome {
 pub struct AutoReviewResolution {
     pub outcome: AutoReviewOutcome,
     pub reason: String,
+    pub risk: Option<String>,
+    pub reviewer_child_session_id: Option<String>,
 }
 
 pub(crate) struct ParsedReview {
@@ -78,10 +81,13 @@ pub(crate) struct ParsedReview {
 }
 
 impl ParsedReview {
-    pub(crate) fn into_resolution(self) -> AutoReviewResolution {
+    pub(crate) fn into_resolution(self, reviewer_child_session_id: String) -> AutoReviewResolution {
         AutoReviewResolution {
             outcome: self.outcome,
             reason: self.rationale,
+            risk: self.risk,
+            reviewer_child_session_id: (!reviewer_child_session_id.is_empty())
+                .then_some(reviewer_child_session_id),
         }
     }
 }
@@ -119,37 +125,6 @@ pub(crate) fn build_review_prompt(
         request.summary,
         request.can_allow_always,
     )
-}
-
-/// Records a decided outcome in the parent transcript.
-///
-/// `ask` never reaches here: it is handed back to the requester for one round of
-/// explanation, and to the user when that round settles nothing.
-pub(crate) fn record_auto_decision(
-    parent_transcript: &Mutex<TranscriptRecorder>,
-    request: &PermissionRequest,
-    outcome: AutoReviewOutcome,
-    rationale: &str,
-    risk: Option<&str>,
-    reviewer_child_session_id: Option<&str>,
-) -> Result<()> {
-    let mut recorder = parent_transcript
-        .lock()
-        .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-    recorder.record_permission_decision_full(
-        request.call_id.clone(),
-        request.tool.clone(),
-        request.args.clone(),
-        outcome
-            .approval()
-            .is_some_and(|approval| approval.allowed()),
-        Some(rationale.to_string()),
-        Some("auto".into()),
-        Some(outcome.label().into()),
-        risk.map(str::to_string),
-        reviewer_child_session_id.map(str::to_string),
-    )?;
-    Ok(())
 }
 
 #[derive(Debug, Deserialize)]

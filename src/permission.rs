@@ -6,9 +6,9 @@ use crate::tool::ToolPermissionClass;
 
 pub(crate) mod review;
 pub(crate) use review::{
-    AutoReviewOutcome, AutoReviewResolution, ParsedReview, ResolutionSink, ReviewOutput,
-    StickyAutoReviewer, build_review_prompt, one_line, parse_review_output, prepare_review_prompt,
-    record_auto_decision,
+    AutoReviewOutcome, AutoReviewResolution, AutoReviewService, ParsedReview, ResolutionSink,
+    ReviewOutput, StickyAutoReviewer, build_review_prompt, one_line, parse_review_output,
+    prepare_review_prompt,
 };
 #[cfg(test)]
 pub(crate) use review::{expert_review_prompt, parse_reviewer_output};
@@ -48,12 +48,6 @@ pub enum PermissionApproval {
     Deny,
     AllowOnce,
     AllowAlways,
-}
-
-impl PermissionApproval {
-    pub fn allowed(self) -> bool {
-        !matches!(self, Self::Deny)
-    }
 }
 
 #[derive(Debug, Clone)]
