@@ -235,7 +235,7 @@ pub(crate) struct ResolvedTurnDriver<'a, F, E, A> {
     attempt_tool_ids: BTreeSet<String>,
     recovered_tool_calls: usize,
     count_recovered_tool_calls: bool,
-    reconciled_async_tool_ids: BTreeSet<String>,
+    settled_tool_ids: BTreeSet<String>,
     attempt_assistant_persisted: bool,
 }
 
@@ -277,7 +277,7 @@ impl<'a, F, E, A> ResolvedTurnDriver<'a, F, E, A> {
             attempt_tool_ids: BTreeSet::new(),
             recovered_tool_calls: 0,
             count_recovered_tool_calls: false,
-            reconciled_async_tool_ids: BTreeSet::new(),
+            settled_tool_ids: BTreeSet::new(),
             attempt_assistant_persisted: false,
         })
     }
@@ -339,7 +339,7 @@ where
                 break;
             };
             self.model_tool_order.remove(0);
-            if self.reconciled_async_tool_ids.contains(&id) {
+            if self.settled_tool_ids.contains(&id) {
                 continue;
             }
             let call = HistoryToolCall {
@@ -363,7 +363,7 @@ where
                 self.agent,
                 &call,
                 &mut deferred,
-                self.on_event,
+                &mut track_tool_results(&mut self.settled_tool_ids, self.on_event),
             )
             .await?
             {
@@ -379,7 +379,10 @@ where
 
     async fn commit_pending(&mut self, index: usize) -> Result<ToolCallRecordOutcome> {
         let result = self.pending_tools[index]
-            .commit(self.agent, self.on_event)
+            .commit(
+                self.agent,
+                &mut track_tool_results(&mut self.settled_tool_ids, self.on_event),
+            )
             .await;
         self.pending_tools.remove(index);
         result
@@ -400,7 +403,7 @@ where
             task.join()
                 .await
                 .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
-            self.reconciled_async_tool_ids.insert(call_id);
+            self.settled_tool_ids.insert(call_id);
         }
         Ok(())
     }
@@ -416,9 +419,7 @@ where
     {
         let mut first_error = None;
         while !self.pending_tools.is_empty() {
-            let call_id = self.pending_tools[0].call_id().to_owned();
             let result = self.commit_pending(0).await;
-            self.reconciled_async_tool_ids.insert(call_id);
             if self.count_recovered_tool_calls {
                 self.recovered_tool_calls = self.recovered_tool_calls.saturating_add(1);
             }
@@ -441,8 +442,8 @@ where
     Efut: Future<Output = Result<()>>,
     Afut: Future<Output = Result<PermissionApproval>>,
 {
-    fn async_call_ids(&self) -> BTreeSet<String> {
-        let mut ids = self.reconciled_async_tool_ids.clone();
+    fn started_tool_ids(&self) -> BTreeSet<String> {
+        let mut ids = self.settled_tool_ids.clone();
         ids.extend(
             self.pending_tools
                 .iter()
@@ -897,7 +898,7 @@ where
         turn: &mut AgentTurnContext,
         iteration: usize,
     ) -> std::result::Result<ModelPreparedRequest<'route>, ModelFailure> {
-        self.reconciled_async_tool_ids.clear();
+        self.settled_tool_ids.clear();
         let route = &self.route;
         let tools = self.agent.tool_definitions();
         let prepared =
@@ -1000,7 +1001,7 @@ where
         &mut self,
         partial: &ModelAttemptSnapshot,
     ) -> std::result::Result<usize, ModelFailure> {
-        let executed = self.async_call_ids();
+        let executed = self.started_tool_ids();
         let persist_error = self
             .commit_response(&partial.assistant, Some(&executed))
             .await;
@@ -1052,7 +1053,7 @@ where
                 .await
                 .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
         }
-        let executed = self.async_call_ids();
+        let executed = self.started_tool_ids();
         self.persist_partial_assistant_filtered(&partial.assistant, Some(&executed))
             .await?;
         self.reconcile_pending_tools().await
@@ -1068,7 +1069,7 @@ where
         } else {
             self.drain_pending_tools().await
         };
-        let pending_ordered = self.unexecuted_tool_calls(partial, &self.reconciled_async_tool_ids);
+        let pending_ordered = self.unexecuted_tool_calls(partial, &self.settled_tool_ids);
         emit_pending_tool_call_cancellations(&pending_ordered, self.on_event)
             .await
             .map_err(|error| runtime_failure(crate::model::FailurePhase::Finish, error))?;
@@ -1110,7 +1111,7 @@ where
                 }),
                 ModelToolArguments::Pending(_) => None,
             })
-            .filter(|call| !self.reconciled_async_tool_ids.contains(&call.call_id))
+            .filter(|call| !self.settled_tool_ids.contains(&call.call_id))
             .collect::<Vec<_>>();
         if self.count_recovered_tool_calls {
             self.recovered_tool_calls = self.recovered_tool_calls.saturating_add(calls.len());
@@ -1142,7 +1143,7 @@ where
                         &mut self.pending_tools,
                         deferred,
                         &calls[start..index],
-                        self.on_event,
+                        &mut track_tool_results(&mut self.settled_tool_ids, self.on_event),
                         self.approve,
                     )
                     .await
@@ -1160,7 +1161,6 @@ where
                     format!("{} cancelled", call.name),
                 ));
             }
-            self.reconciled_async_tool_ids.insert(call.call_id.clone());
             index += 1;
         }
         self.reconcile_pending_tools().await?;
@@ -1191,7 +1191,7 @@ where
         partial: &ModelAttemptSnapshot,
         failure: &ModelFailure,
     ) -> std::result::Result<String, ModelFailure> {
-        let allowed_async = self.async_call_ids();
+        let allowed_async = self.started_tool_ids();
         let persist_result = self
             .persist_partial_assistant_filtered(&partial.assistant, Some(&allowed_async))
             .await;
@@ -1210,7 +1210,7 @@ where
 
         self.count_recovered_tool_calls = false;
 
-        let executed = self.async_call_ids();
+        let executed = self.started_tool_ids();
         let pending_ordered = self.unexecuted_tool_calls(partial, &executed);
         emit_pending_tool_call_cancellations(&pending_ordered, self.on_event)
             .await
@@ -1570,6 +1570,23 @@ fn build_stream_interrupt_continuation(
         );
     }
     message
+}
+
+fn track_tool_results<'a, E, Efut>(
+    settled: &'a mut BTreeSet<String>,
+    on_event: &'a mut E,
+) -> impl FnMut(AgentEvent) -> Efut + 'a
+where
+    E: FnMut(AgentEvent) -> Efut,
+{
+    move |event| {
+        if let AgentEvent::ToolCallFinished { call_id, .. }
+        | AgentEvent::ToolCallCancelled { call_id, .. } = &event
+        {
+            settled.insert(call_id.clone());
+        }
+        on_event(event)
+    }
 }
 
 async fn emit_pending_tool_call_cancellations<E, Efut>(

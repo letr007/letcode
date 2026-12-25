@@ -705,6 +705,74 @@ async fn each_iteration_records_its_early_read_once_when_the_call_id_is_reused()
 }
 
 #[tokio::test]
+async fn a_cancelled_delegate_preserves_finished_calls_and_cancels_only_remaining_work() {
+    use crate::agent::{SubagentDelegate, SubagentInvocation};
+    use crate::tool::ToolResult;
+    use serde_json::json;
+
+    struct CancelledDelegate;
+    impl SubagentDelegate for CancelledDelegate {
+        fn run_named(
+            &self,
+            _: &Agent,
+            _: &str,
+            _: SubagentInvocation,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<ToolResult>> + Send>> {
+            Box::pin(async {
+                Ok(ToolResult::err_with_data(
+                    "agent__explore",
+                    "explorer cancelled",
+                    json!({"run_id":"run","child_session_id":"child","agent_name":"explorer","status":"cancelled","summary":"cancelled"}),
+                ))
+            })
+        }
+    }
+
+    let workspace = tempfile::tempdir().unwrap();
+    let list = |id| response_call(id, "fs__list", json!({"path":".","offset":0,"limit":1}));
+    let delegate = response_call("delegate", "agent__explore", json!({"task":"inspect"}));
+    let body = list("first")
+        + &delegate
+        + &list("last")
+        + "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+    let (mut agent, server, _) =
+        scripted_responses(workspace.path(), [(axum::http::StatusCode::OK, body)]).await;
+    agent.set_subagent_delegate(Arc::new(CancelledDelegate));
+    agent.begin_turn(|_| Ok(())).unwrap();
+    let mut results = Vec::new();
+    let turn = crate::session::scheduler::run_turn(
+        &mut agent,
+        "inspect".into(),
+        &Mutex::default(),
+        None,
+        |_| std::future::ready(Ok(())),
+        |event| {
+            match event {
+                AgentEvent::ToolCallFinished { call_id, ok, .. } => {
+                    results.push((call_id, Some(ok)))
+                }
+                AgentEvent::ToolCallCancelled { call_id, .. } => results.push((call_id, None)),
+                _ => {}
+            }
+            std::future::ready(Ok(()))
+        },
+        |_| std::future::ready(Ok(PermissionApproval::AllowOnce)),
+        |_, _| Ok(()),
+    )
+    .await;
+    server.abort();
+    assert!(turn.is_err());
+    assert_eq!(
+        results,
+        [
+            ("first".into(), Some(true)),
+            ("delegate".into(), Some(false)),
+            ("last".into(), None),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn interrupt_preserves_an_exclusive_tool_result_awaiting_commit() {
     let mut agent = Agent::new("model", 4, 4);
     let route = recovery_route();
