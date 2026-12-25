@@ -782,7 +782,7 @@
         "workspace": { "description": "Workspace path in the environment context. Defaults to cwd.", "type": "string" },
         "shell": { "description": "Shell name in the environment context. Detected shell when omitted.", "type": "string" },
         "git_commit_hash": { "description": "Git commit hash in the environment context. Read from the working tree when omitted.", "type": "string" },
-        "git_remote_url": { "description": "Git remote URL in the environment context. Read from the working tree when omitted.", "type": "string" },
+        "git_remote_url": { "description": "Git remote address for Codex turn metadata. Omit to use a network URL or SSH shorthand from origin. Automatic detection skips local paths and file URLs.", "type": "string" },
         "git_has_changes": { "description": "Whether the working tree has changes. Read from the working tree when omitted.", "type": "boolean" },
         "extra": {
           "type": "object",

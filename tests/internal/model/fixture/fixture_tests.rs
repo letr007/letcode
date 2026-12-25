@@ -325,21 +325,70 @@ fn unrelated_developer_messages_keep_their_role() {
 }
 
 #[test]
-fn headers_expose_no_real_local_paths_unless_declared() {
+fn codex_headers_use_network_origins_and_explicit_remote_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let result = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    };
+    git(&["init", "--quiet"]);
+    let identity = FakeIdentity::new("installation");
     let mut config = FakeConfig::default();
     config.codex.workspace = Some("/workspace".into());
     config.codex.cwd = Some("/workspace".into());
-    let context =
-        FakeIdentity::new("installation").turn_context(&config, &std::env::current_dir().unwrap());
-    let headers = context.headers();
-    let metadata = headers
-        .iter()
-        .find(|(name, _)| name == "x-codex-turn-metadata")
-        .map(|(_, value)| value)
-        .expect("turn metadata header");
-
-    assert!(metadata.contains("/workspace"));
-    assert!(!metadata.contains(r"/Users/"));
+    let metadata = |config: &FakeConfig| {
+        let headers = identity.turn_context(config, dir.path()).headers();
+        let (_, value) = headers
+            .iter()
+            .find(|(name, _)| name == "x-codex-turn-metadata")
+            .unwrap();
+        serde_json::from_str::<serde_json::Value>(value).unwrap()
+    };
+    for remote in [
+        "/Users/example/src/repo.git",
+        "../repo.git",
+        "./project:name.git",
+        "repo.git",
+        "file:///home/example/src/repo.git",
+        "file://server/share/repo.git",
+        "C:/src/repo.git",
+        r"C:\src\repo.git",
+        r"\\server\share\repo.git",
+    ] {
+        git(&["config", "remote.origin.url", remote]);
+        let value = metadata(&config);
+        let workspace = &value["workspaces"]["/workspace"];
+        assert!(workspace.is_object());
+        assert!(
+            workspace.get("associated_remote_urls").is_none(),
+            "{remote}"
+        );
+    }
+    for remote in [
+        "https://example.test/org/repo.git",
+        "ssh://git@example.test:2222/org/repo.git",
+        "git@example.test:org/repo.git",
+        "git@[2001:db8::1]:org/repo.git",
+    ] {
+        git(&["config", "remote.origin.url", remote]);
+        assert_eq!(
+            metadata(&config)["workspaces"]["/workspace"]["associated_remote_urls"]["origin"],
+            remote
+        );
+    }
+    config.codex.git_remote_url = Some("file:///explicit.git".into());
+    assert_eq!(
+        metadata(&config)["workspaces"]["/workspace"]["associated_remote_urls"]["origin"],
+        "file:///explicit.git"
+    );
 }
 
 #[test]

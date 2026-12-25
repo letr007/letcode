@@ -467,6 +467,32 @@ struct GitFacts {
     has_changes: Option<bool>,
 }
 
+fn is_network_git_remote(remote: &str) -> bool {
+    let Some((prefix, suffix)) = remote.split_once(':') else {
+        return false;
+    };
+    if prefix.eq_ignore_ascii_case("file")
+        || matches!(prefix.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z'])
+        || prefix.contains(['/', '\\'])
+    {
+        return false;
+    }
+    if suffix.starts_with("//") {
+        return reqwest::Url::parse(remote).is_ok_and(|url| url.has_host());
+    }
+    let (authority, path) = if prefix.contains('[') {
+        let Some(end) = remote.find("]:") else {
+            return false;
+        };
+        (&remote[..=end], &remote[end + 2..])
+    } else {
+        (prefix, suffix)
+    };
+    !path.is_empty()
+        && !path.starts_with(':')
+        && reqwest::Url::parse(&format!("ssh://{authority}")).is_ok_and(|url| url.has_host())
+}
+
 fn probe_git(cwd: &Path) -> GitFacts {
     let status = command_output(
         "git",
@@ -497,7 +523,7 @@ fn probe_git(cwd: &Path) -> GitFacts {
         "git",
         &["-C", &cwd.to_string_lossy(), "remote", "get-url", "origin"],
     )
-    .filter(|value| !value.trim().is_empty());
+    .filter(|value| is_network_git_remote(value));
     GitFacts {
         commit_hash,
         remote_url,

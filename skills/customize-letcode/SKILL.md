@@ -239,6 +239,7 @@ protocol = "responses"
   走普通模型，`jev` 调用该 provider 的 Jev 接口。provider 上的
   `reviewer = "jev"` 是旧版标记，仅用于兼容已有配置。
 - `[fake.codex]`、`[fake.claude]` 与 `[fake.antigravity]` 省略的字段按真实主机或所模拟客户端的典型值推导；`fake.antigravity.style` 仅接受 `gateway`、`ide`、`cli`；`identity.installation_id` 必须是 UUID，否则会被替换；`clock.timezone` 需为 IANA 名。
+- `fake.codex.git_remote_url` 显式指定请求头中的 Git 远端地址。省略时，系统从 `origin` 读取网络 URL 或 SSH 简写地址，跳过本地路径和 `file://` 地址。
 - `[fake.codex.extra]` 的键不超过 64 字节且首字符为 ASCII 字母、只含字母数字与 `_` `.` `-`，值不超过 128 字节；不得使用 turn metadata 已占用的键（如 `session_id`、`thread_id`、`turn_id`、`agent_name`、`request_kind`）。
 - `global.redact` 默认开启。`/redact` 修改全局配置，各会话按队列应用。正在生成回复的会话在本回合结束后处理变更。开关只影响新产生的内容。启用后在写入时用占位符替换密钥和个人信息，在回复、工具执行和本地显示时还原。系统提示、指令文件和技能正文保留原文。检测在本地执行，模型就绪后即可发送消息。
 - `global.submit_while_running` 控制活动回合中新输入的处理时机，适用于本地提交与跨实例消息：`insert`（默认）在当前工具批次结束时关闭回合并作为下一回合执行，没有工具批次时在回合结束时执行，`queue` 等当前回合结束后按 FIFO 执行。

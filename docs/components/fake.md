@@ -26,12 +26,14 @@ letcode 提供可选的客户端特征仿真机制（Fake / Request Disguise）�
 
 ## 宿主环境探测机制
 
-仿真数据并非全部虚构。对于能够在本地确认的信息，系统直接读取主机的真实状态：
+系统从本机读取以下信息。
 
-- 操作系统与架构：直接采集当前运行环境的系统名称与版本（如 `Windows 10.0.26100`、`Ubuntu 24.4.0`）和 CPU 架构（如 `arm64` / `x86_64`）；
-- 终端与 Shell：检测当前活动的终端程序与用户登录 Shell（如 `zsh` 或 `bash`）。`originator` 为 `Codex Desktop` 时，终端固定报告 `unknown`；
-- 工作区与版本库：读取当前工作区的绝对路径，并自动探测当前 Git 提交哈希（`git rev-parse HEAD`）与工作区变更状态；
-- 时区与日期：默认依据本机系统时钟与 IANA 本地时区换算。
+- 操作系统名称、版本和 CPU 架构。
+- 当前终端和登录 Shell。Codex 仿真优先使用配置中的 `terminal`。省略时，`Codex Desktop` 报告 `unknown`，其他来源使用检测到的终端名。
+- 工作区绝对路径、Git 提交哈希和工作区变更状态。
+- 系统时钟和 IANA 时区。
+
+Codex 仿真分别读取 `[fake.codex]` 下的 `workspace`、`cwd` 和 `git_remote_url`。显式设置 `git_remote_url` 时，请求头使用指定值。省略时，系统读取 Git 的 `origin`，仅写入网络 URL 或 SSH 简写地址（如 `git@example.com:org/repo.git`）。本地路径和 `file://` 地址会省略。
 
 部分服务商的网关只接受携带客户端自述块（归属行与 Agent 声明行）且附带 `metadata.user_id` 的请求，缺少任一项时以 `Service Unavailable` 类响应退回；主轮次与 helper 请求在仿真开启时都发送这两项。
 
