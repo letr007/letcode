@@ -3,17 +3,6 @@ use crate::configuration::ProviderConfig;
 use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-fn test_dir() -> std::path::PathBuf {
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time before unix epoch")
-        .as_nanos();
-    let base_dir = std::env::temp_dir().join(format!("letcode-main-test-{timestamp}"));
-    fs::create_dir_all(&base_dir).expect("temp dir should be created");
-    base_dir
-}
 
 fn test_agent() -> Agent {
     Agent::new("test-model", 1, 1)
@@ -106,8 +95,9 @@ mod integration_tests {
                 },
             )]),
         };
+        let base_dir = tempfile::tempdir().unwrap();
         let recorder = Arc::new(Mutex::new(
-            TranscriptRecorder::create(test_dir()).expect("create transcript"),
+            TranscriptRecorder::create(base_dir.path()).expect("create transcript"),
         ));
         let mut agent = test_agent();
         agent.set_primary_route(configuration::ModelRoute::new("primary", "shared"));
@@ -150,14 +140,14 @@ mod integration_tests {
 
     #[test]
     fn resume_session_replaces_the_previous_turn_sequence() {
-        let base_dir = test_dir();
-        let mut old_recorder = TranscriptRecorder::create(&base_dir).expect("old recorder");
+        let base_dir = tempfile::tempdir().unwrap();
+        let mut old_recorder = TranscriptRecorder::create(base_dir.path()).expect("old recorder");
         old_recorder
             .record_session_started("old-model")
             .expect("old session start");
         let recorder = Arc::new(Mutex::new(old_recorder));
 
-        let mut target = TranscriptRecorder::create(&base_dir).expect("target recorder");
+        let mut target = TranscriptRecorder::create(base_dir.path()).expect("target recorder");
         let target_id = target.session_id().to_string();
         target
             .record_session_started("target-model")
@@ -175,7 +165,7 @@ mod integration_tests {
             .restore_session_context(Vec::new(), 99)
             .expect("seed old turn sequence");
 
-        let prepared = session::prepare_resume_package(&base_dir, target_id.clone())
+        let prepared = session::prepare_resume_package(base_dir.path(), target_id.clone())
             .expect("prepare resume target");
         assert_eq!(prepared.snapshot.max_turn_id, 2);
         session::install_prepared_routed_resume_for_agent(&mut agent, &recorder, prepared)
@@ -186,20 +176,19 @@ mod integration_tests {
             recorder.lock().expect("recorder poisoned").session_id(),
             target_id
         );
-        let _ = fs::remove_dir_all(base_dir);
     }
 
     #[test]
     fn resume_open_failure_leaves_the_live_session_unchanged() {
-        let base_dir = test_dir();
-        let mut old_recorder = TranscriptRecorder::create(&base_dir).expect("old recorder");
+        let base_dir = tempfile::tempdir().unwrap();
+        let mut old_recorder = TranscriptRecorder::create(base_dir.path()).expect("old recorder");
         old_recorder
             .record_session_started("old-model")
             .expect("old session start");
         let old_id = old_recorder.session_id().to_string();
         let recorder = Arc::new(Mutex::new(old_recorder));
 
-        let mut target = TranscriptRecorder::create(&base_dir).expect("target recorder");
+        let mut target = TranscriptRecorder::create(base_dir.path()).expect("target recorder");
         let target_id = target.session_id().to_string();
         target
             .record_session_started("target-model")
@@ -240,7 +229,7 @@ mod integration_tests {
         let old_snapshot = agent.runtime_snapshot_for_test().clone();
 
         let resume = (|| {
-            let prepared = session::prepare_resume_package(&base_dir, &target_id)?;
+            let prepared = session::prepare_resume_package(base_dir.path(), &target_id)?;
             session::install_prepared_routed_resume_for_agent(&mut agent, &recorder, prepared)?;
             Ok::<(), anyhow::Error>(())
         })();
@@ -251,19 +240,18 @@ mod integration_tests {
             recorder.lock().expect("recorder poisoned").session_id(),
             old_id
         );
-        let _ = fs::remove_dir_all(base_dir);
     }
 
     #[test]
     fn new_session_creation_failure_does_not_reset_the_live_agent() {
-        let base_dir = test_dir();
-        let mut old_recorder = TranscriptRecorder::create(&base_dir).expect("old recorder");
+        let base_dir = tempfile::tempdir().unwrap();
+        let mut old_recorder = TranscriptRecorder::create(base_dir.path()).expect("old recorder");
         old_recorder
             .record_session_started("old-model")
             .expect("old session start");
         let old_id = old_recorder.session_id().to_string();
         let recorder = Arc::new(Mutex::new(old_recorder));
-        let invalid_sessions_dir = base_dir.join("not-a-directory");
+        let invalid_sessions_dir = base_dir.path().join("not-a-directory");
         fs::write(&invalid_sessions_dir, "file").expect("blocking file should be written");
 
         let mut agent = test_agent();
@@ -292,6 +280,5 @@ mod integration_tests {
             recorder.lock().expect("recorder poisoned").session_id(),
             old_id
         );
-        let _ = fs::remove_dir_all(base_dir);
     }
 }
