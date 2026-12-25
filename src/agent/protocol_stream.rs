@@ -353,7 +353,9 @@ where
                     .saturating_add(1)
                     <= limit
             });
-            let eligible = self.route.async_tools.contains(&call.name) && within_limit;
+            let eligible = self.route.async_tools.contains(&call.name)
+                && within_limit
+                && self.agent.active_model_metadata().parallel_tool_calls;
             if !eligible {
                 self.async_tool_gate_open = false;
                 break;

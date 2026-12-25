@@ -428,9 +428,16 @@ anthropic_thinking = {{ mode = "adaptive" }}
     }
 }
 
-#[tokio::test]
-async fn early_tool_start_propagates_the_journal_error() {
+async fn stream_read_with_failing_start_log(parallel_tool_calls: bool) -> Result<()> {
     let mut agent = Agent::new("model", 4, 4);
+    agent.set_model_catalog(std::collections::HashMap::from([(
+        "model".into(),
+        ModelRequestMetadata {
+            supports_tools: true,
+            parallel_tool_calls,
+            ..Default::default()
+        },
+    )]));
     let mut route = recovery_route();
     std::sync::Arc::make_mut(&mut route)
         .async_tools
@@ -461,14 +468,23 @@ async fn early_tool_start_propagates_the_journal_error() {
         })
         .await
         .unwrap();
-    let error = driver
+    driver
         .observe_event(&ModelEvent::ToolDone {
             id: "read".into(),
             name: "fs__read".into(),
             arguments: serde_json::json!({"path": "Cargo.toml", "offset": 1, "limit": 10}),
         })
         .await
-        .unwrap_err();
+}
+
+#[tokio::test]
+async fn a_serial_route_defers_the_read_until_the_response_ends() {
+    stream_read_with_failing_start_log(false).await.unwrap();
+}
+
+#[tokio::test]
+async fn early_tool_start_propagates_the_journal_error() {
+    let error = stream_read_with_failing_start_log(true).await.unwrap_err();
     assert_eq!(
         error.downcast::<std::io::Error>().unwrap().to_string(),
         "journal write failed"

@@ -502,7 +502,7 @@
           "properties": {
             "store": { "type": "boolean", "default": false, "description": "Whether the server stores the response." },
             "include": { "type": "array", "items": { "type": "string" }, "description": "Additional response fields. Merged with fields required for reasoning replay." },
-            "async_tools": { "type": "array", "items": { "type": "string" }, "description": "Tool names dispatched asynchronously." }
+            "async_tools": { "type": "array", "items": { "type": "string" }, "description": "Tools eligible to start during a Responses stream when parallel tool calls are enabled." }
           }
         },
         "anthropic": {
