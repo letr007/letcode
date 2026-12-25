@@ -54,7 +54,7 @@ pub(crate) use journal::{
     ParsedJournalLine, parse_journal_line, parse_records_content, transaction_fields,
 };
 pub use journal::{read_records, read_records_allow_partial_tail};
-pub(crate) use read::any_record_where;
+pub(crate) use read::{any_record_where, read_session_history};
 pub(crate) use summary::truncate_text;
 #[cfg(test)]
 pub(crate) use tests::sync_failing_sink;
@@ -70,8 +70,7 @@ use crate::request_builder::{HistoryItem, HistoryToolCall};
 use crate::user_content::UserMessageContent;
 #[cfg(test)]
 use crate::workflow_state::{AutoContinueState, TodoItem};
-#[cfg(test)]
-use files::unix_timestamp_ms;
+pub(crate) use files::unix_timestamp_ms;
 #[cfg(test)]
 use serde_json::Value;
 #[cfg(test)]

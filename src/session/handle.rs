@@ -36,6 +36,7 @@ impl std::error::Error for SessionClosed {}
 
 pub(super) struct Endpoint {
     pub manager: SessionManager,
+    pub transcript: std::sync::Weak<std::sync::Mutex<super::TranscriptRecorder>>,
     pub session_id: String,
     pub instance_id: SessionInstanceId,
     pub publication: Publication,
@@ -53,7 +54,10 @@ impl SessionHandle {
         recorder.on_io_failure(move |error| {
             if let Some(endpoint) = weak.upgrade() {
                 let handle = Self(endpoint);
-                let _ = handle.0.manager.stop(&handle, Some(error));
+                let _ = handle
+                    .0
+                    .manager
+                    .stop(&handle, super::manager::CloseReason::LogFailure(error));
             }
         });
     }
@@ -194,10 +198,12 @@ impl SessionEngineIngress {
         publication: Publication,
         control: mpsc::UnboundedSender<SessionEngineControl>,
         subagents: SubagentPool,
+        transcript: std::sync::Weak<std::sync::Mutex<super::TranscriptRecorder>>,
     ) -> Self {
         let interactions = Interactions::new(manager.clone(), events);
         let handle = manager.register(Endpoint {
             manager: manager.clone(),
+            transcript,
             session_id,
             instance_id: SessionInstanceId::new(),
             interactions,

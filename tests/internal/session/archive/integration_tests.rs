@@ -408,9 +408,36 @@ fn merged_listing_holds_an_archived_and_a_live_session_once() {
 fn resume_restores_an_archived_family() {
     let dir = tempfile::tempdir().unwrap();
     let (parent_id, parent_path, child_id, child_path) = write_family(dir.path());
+    let manager = crate::session::SessionManager::new(
+        std::sync::Arc::new(crate::workspace::Workspace::open(dir.path()).unwrap()),
+        dir.path().to_owned(),
+    );
+    let live_records = manager.history(&parent_id).unwrap();
+    let child_records = manager.history(&child_id).unwrap();
     age(&parent_path, 8);
     age(&child_path, 8);
     pass(dir.path());
+
+    let listing = manager.list(crate::session::SessionScope::All).unwrap();
+    assert_eq!(listing.len(), 1);
+    assert!(listing[0].archived);
+    assert_eq!(listing[0].summary.session_id, parent_id);
+    assert!(
+        manager
+            .list(crate::session::SessionScope::Workspace)
+            .unwrap()
+            .is_empty()
+    );
+    let archived = manager.history(&parent_id).unwrap();
+    assert!(crate::event_store::transcript_records_match(&archived, &live_records).unwrap());
+    assert!(
+        crate::event_store::transcript_records_match(
+            &manager.history(&child_id).unwrap(),
+            &child_records
+        )
+        .unwrap()
+    );
+    assert!(!parent_path.exists() && !child_path.exists());
 
     let stats = restore_session_family_for_resume(dir.path(), &parent_id)
         .unwrap()

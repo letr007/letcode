@@ -84,11 +84,7 @@ use workspace::Workspace;
 #[tokio::main]
 async fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("__workspace-worker") {
-        return server::run_worker(|config_dir| {
-            let preferences = tui::preferences::TuiPreferences::load_from_dir(config_dir);
-            (preferences.fast_mode_tier, preferences.fast_mode)
-        })
-        .await;
+        return server::run_worker(fast_preferences).await;
     }
     let options = CliOptions::parse()?;
     dotenvy::dotenv().ok();
@@ -135,7 +131,8 @@ async fn main() -> Result<()> {
         }
         Err(error) => return Err(error),
     };
-    let snapshot = configuration::Configuration::watch(config)?.snapshot();
+    let configuration = configuration::Configuration::watch(config)?;
+    let snapshot = configuration.snapshot();
     let config = Arc::clone(&snapshot.config);
     let _tracing_guards = init_tracing(&config.global.log_file);
     redact::install(&config.config_dir, &config.global.sessions_dir);
@@ -159,6 +156,16 @@ async fn main() -> Result<()> {
         None => ensure_installation_id(&config.config_dir, &mut preferences)
             .map_err(|error| anyhow!("failed to persist fake installation id: {error}"))?,
     };
+    if matches!(options.entry_mode, EntryMode::Acp) {
+        let factory = manager.factory(
+            configuration,
+            guidance,
+            installation_id,
+            fast_preferences,
+            false,
+        );
+        return acp::run(manager, factory, options.fake_client).await;
+    }
     let startup = session::SessionStartup {
         snapshot,
         guidance,
@@ -195,36 +202,6 @@ async fn main() -> Result<()> {
                 .await?;
             }
         },
-        EntryMode::Acp => {
-            let settings = acp::SessionSettings::new(
-                models
-                    .into_iter()
-                    .map(|model| {
-                        acp::ModelSummary::new(
-                            model.id,
-                            model.label,
-                            model
-                                .reasoning
-                                .efforts
-                                .into_iter()
-                                .map(Into::into)
-                                .collect(),
-                        )
-                    })
-                    .collect(),
-                initial_reasoning,
-            );
-            acp::run(
-                engine,
-                projection,
-                settings,
-                acp::SessionLocations {
-                    sessions_dir: config.global.sessions_dir.clone(),
-                    workspace_dir: workspace_dir.clone(),
-                },
-            )
-            .await?
-        }
         mode @ (EntryMode::Tui | EntryMode::Resume { .. }) => {
             let resume_session_id = match mode {
                 EntryMode::Resume { session_id } => Some(session_id),
@@ -264,7 +241,8 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
-        EntryMode::Server(_)
+        EntryMode::Acp
+        | EntryMode::Server(_)
         | EntryMode::ValidateConfig { .. }
         | EntryMode::GenerateSchema { .. }
         | EntryMode::UpdateModels
@@ -304,6 +282,11 @@ async fn run_server(cli: &server::ServerCliOptions, config_path: PathBuf) -> Res
         )?,
     };
     server::run_supervisor(config_path, settings, installation_id).await
+}
+
+fn fast_preferences(config_dir: &Path) -> (Option<String>, bool) {
+    let preferences = tui::preferences::TuiPreferences::load_from_dir(config_dir);
+    (preferences.fast_mode_tier, preferences.fast_mode)
 }
 
 fn ensure_installation_id(

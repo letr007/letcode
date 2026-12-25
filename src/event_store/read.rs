@@ -4,13 +4,35 @@
 //! decoded records, and each one reads the file it is asked about.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 
 use super::journal::{ParsedJournalLine, parse_journal_line, transaction_fields};
 use super::{TranscriptRecord, read_records};
+
+pub(crate) fn read_session_history(base: &Path, id: &str) -> Result<Vec<TranscriptRecord>> {
+    let main = super::files::session_path(base, id);
+    if main.try_exists()? {
+        return read_records(main);
+    }
+    let child = super::files::child_session_path(base, id);
+    if child.try_exists()? {
+        return read_records(child);
+    }
+    let archive = super::archive_index::transcript_path(base, id);
+    let (path, archived) = if archive.try_exists()? {
+        (main, archive)
+    } else {
+        (child, super::archive_index::child_transcript_path(base, id))
+    };
+    let input =
+        fs::File::open(&archived).with_context(|| format!("failed to read session {id}"))?;
+    let mut data = String::new();
+    zstd::stream::read::Decoder::new(input)?.read_to_string(&mut data)?;
+    super::parse_records_content(&path, &data, false)
+}
 
 /// Whether any record satisfies `predicate`, stopping at the first match.
 ///

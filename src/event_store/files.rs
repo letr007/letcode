@@ -74,7 +74,7 @@ pub(super) fn generate_session_id() -> String {
     format!("{}-{}-{suffix}", unix_timestamp_ms(), process::id())
 }
 
-pub(super) fn unix_timestamp_ms() -> u128 {
+pub(crate) fn unix_timestamp_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

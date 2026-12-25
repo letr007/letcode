@@ -15,9 +15,7 @@ use crate::event_store::SessionSummary;
 use crate::guidance::skills::SkillCard;
 use crate::permission::PermissionMode;
 use crate::request_builder::ModelReasoningEffort;
-use crate::session::archive::{
-    self, ArchiveBudget, ArchiveRunReport, delete_session_family, merged_session_summaries,
-};
+use crate::session::archive::{self, ArchiveBudget, ArchiveRunReport};
 use crate::tool::mcp;
 use crate::user_content::{UserAttachment, UserMessageSubmission};
 
@@ -3341,12 +3339,12 @@ impl TuiRuntime {
         }
         let (tx, rx) = mpsc::unbounded_channel();
         self.session_delete_rx = Some(rx);
-        let sessions_dir = self.sessions_dir.clone();
+        let manager = self.manager.clone();
         self.state
             .show_toast(self.state.t("runtime.deleting_session"), ToastKind::Info);
         std::thread::spawn(move || {
-            let outcome = match delete_session_family(&sessions_dir, &session_id) {
-                Ok(_) => match merged_session_summaries(&sessions_dir) {
+            let outcome = match manager.delete_history(&session_id) {
+                Ok(_) => match session_picker::list_sessions(&manager) {
                     Ok(sessions) => SessionDeleteOutcome::Deleted(sessions),
                     Err(error) => SessionDeleteOutcome::Failed(error.to_string()),
                 },

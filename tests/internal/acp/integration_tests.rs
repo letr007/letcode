@@ -1,6 +1,5 @@
 use super::*;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use agent_client_protocol::schema::v1::{
@@ -12,11 +11,9 @@ use agent_client_protocol::schema::v1::{
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Channel, Client, ConnectionTo};
 use tokio::sync::mpsc;
 
-use crate::agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
-use crate::configuration::{AppConfig, ModelRoute};
+use crate::configuration::{AppConfig, Configuration};
 use crate::event_store::read_records;
 use crate::request_builder::ModelReasoningEffort;
-use crate::session::SessionEngine;
 use crate::session::TranscriptRecorder;
 
 /// A provider that is never reached: the handshake only exercises session
@@ -109,70 +106,21 @@ async fn await_update(
         .update
 }
 
-/// Starts an engine whose only session is the one the ACP frontend adopts,
-/// mirroring the settings `main` installs before serving ACP.
-fn start_engine(
-    config: &AppConfig,
-) -> (
-    SessionEngine,
-    SessionEngineProjection,
-    Option<ModelReasoningEffort>,
-    Arc<Mutex<TranscriptRecorder>>,
-) {
-    let route = ModelRoute::new("test", "model");
-    let factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
-        config.providers.clone(),
-        config.global.retry.clone(),
-        config.runtime_catalog.clone(),
-    ));
-    let mut agent = Agent::new("model", 1, 1);
-    agent.set_permission_mode(config.permissions.mode);
-    agent.set_model_catalog(
-        config.providers["test"]
-            .models
-            .iter()
-            .map(|(model_id, model)| {
-                (
-                    model_id.clone(),
-                    crate::request_builder::ModelRequestMetadata::from(model),
-                )
-            })
-            .collect::<HashMap<_, _>>(),
+fn sessions(config: &AppConfig) -> (SessionManager, SessionFactory) {
+    let root =
+        Arc::new(crate::workspace::Workspace::open(std::env::current_dir().unwrap()).unwrap());
+    let guidance = Arc::new(
+        crate::guidance::Guidance::load(root.clone(), &config.config_dir, &config.memory).unwrap(),
     );
-    agent.apply_prepared_route(factory.prepare_route(route.clone()).expect("prepare route"));
-    agent.set_primary_route_factory(factory);
-    let transcript = Arc::new(Mutex::new(
-        TranscriptRecorder::create(&config.global.sessions_dir).expect("create transcript"),
-    ));
-    transcript
-        .lock()
-        .expect("transcript lock")
-        .record_session_started(route.display_name())
-        .expect("record session start");
-    crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
-
-    let reasoning_effort = agent.reasoning_effort();
-    let engine_config =
-        crate::session_engine_config(config, Default::default(), String::new(), Vec::new());
-    let (engine, projection) = SessionEngine::start(
-        agent,
-        Arc::clone(&transcript),
-        "Model".to_string(),
-        engine_config,
-        &crate::configuration::Configuration::watch(config.clone())
-            .unwrap()
-            .snapshot(),
-    )
-    .expect("start engine");
-    (engine, projection, reasoning_effort, transcript)
-}
-
-/// The directories the frontend serves session lifecycle requests from.
-fn locations(config: &AppConfig) -> SessionLocations {
-    SessionLocations {
-        sessions_dir: config.global.sessions_dir.clone(),
-        workspace_dir: std::env::current_dir().expect("current directory"),
-    }
+    let manager = SessionManager::new(root, config.global.sessions_dir.clone());
+    let factory = manager.factory(
+        Configuration::watch(config.clone()).unwrap(),
+        guidance,
+        "acp-test".into(),
+        |_| (None, false),
+        false,
+    );
+    (manager, factory)
 }
 
 /// Writes a session a client can load: a finished turn, a title, the route
@@ -186,6 +134,11 @@ fn write_resumable_session(
     recorder
         .record_session_started(model)
         .expect("record fixture session start");
+    recorder
+        .record_session_workspace(crate::event_store::workspace_root(
+            &std::env::current_dir().unwrap(),
+        ))
+        .unwrap();
     recorder
         .record_session_title("Fixture session")
         .expect("record fixture title");
@@ -203,20 +156,6 @@ fn write_resumable_session(
     recorder.session_id().to_string()
 }
 
-fn session_settings(reasoning_effort: Option<ModelReasoningEffort>) -> SessionSettings {
-    SessionSettings::new(
-        vec![
-            ModelSummary::new(
-                "test/model",
-                "Model",
-                vec![ModelReasoningEffort::Low, ModelReasoningEffort::High],
-            ),
-            ModelSummary::new("test/other", "Other", Vec::new()),
-        ],
-        reasoning_effort,
-    )
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn handshake_applies_session_mode_and_config_options() {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -224,19 +163,12 @@ async fn handshake_applies_session_mode_and_config_options() {
         let config_path = directory.path().join("letcode.toml");
         std::fs::write(&config_path, TEST_CONFIG).expect("write config");
         let config = AppConfig::load_from_path(&config_path).expect("load config");
-        let (engine, projection, reasoning_effort, transcript) = start_engine(&config);
-        let session_id = SessionId::new(projection.session_id.clone());
+        let (manager, factory) = sessions(&config);
 
         let (agent_transport, client_transport) = Channel::duplex();
         let (updates_tx, mut updates) = mpsc::unbounded_channel();
-        let live_transcript = Arc::clone(&transcript);
-        let agent = run_over(
-            engine,
-            projection,
-            session_settings(reasoning_effort),
-            locations(&config),
-            agent_transport,
-        );
+        let sessions_dir = config.global.sessions_dir.clone();
+        let agent = run_over(manager, factory, None, agent_transport);
 
         let client = Client
             .builder()
@@ -268,7 +200,7 @@ async fn handshake_applies_session_mode_and_config_options() {
                     ))
                     .block_task()
                     .await?;
-                assert_eq!(session.session_id.0.to_string(), session_id.0.to_string());
+                let session_id = session.session_id;
                 let modes = session.modes.expect("session modes");
                 assert_eq!(modes.current_mode_id.0.to_string(), "auto");
                 assert_eq!(modes.available_modes.len(), 4);
@@ -405,7 +337,7 @@ async fn handshake_applies_session_mode_and_config_options() {
                 // The engine records what it applies, so the transcript
                 // shows the settings reached the session itself.
                 let records = read_records(
-                    live_transcript.lock().expect("transcript lock").path(),
+                    sessions_dir.join(format!("{}.jsonl", session_id.0)),
                 )
                 .expect("read transcript");
                 assert_eq!(
@@ -438,20 +370,13 @@ async fn handshake_dispatches_the_slash_commands_it_advertises() {
         let config_path = directory.path().join("letcode.toml");
         std::fs::write(&config_path, TEST_CONFIG).expect("write config");
         let config = AppConfig::load_from_path(&config_path).expect("load config");
-        let (engine, projection, reasoning_effort, _) = start_engine(&config);
-        let session_id = SessionId::new(projection.session_id.clone());
+        let (manager, factory) = sessions(&config);
         let fixture_session_id =
             write_resumable_session(&config.global.sessions_dir, "test/model", None);
 
         let (agent_transport, client_transport) = Channel::duplex();
         let (updates_tx, mut updates) = mpsc::unbounded_channel();
-        let agent = run_over(
-            engine,
-            projection,
-            session_settings(reasoning_effort),
-            locations(&config),
-            agent_transport,
-        );
+        let agent = run_over(manager, factory, None, agent_transport);
 
         let client = Client
             .builder()
@@ -469,12 +394,12 @@ async fn handshake_dispatches_the_slash_commands_it_advertises() {
                     .send_request(InitializeRequest::new(ProtocolVersion::V1))
                     .block_task()
                     .await?;
-                connection
+                let session_id = connection
                     .send_request(NewSessionRequest::new(
                         std::env::current_dir().expect("current directory"),
                     ))
                     .block_task()
-                    .await?;
+                    .await?.session_id;
 
                 // The client learns which commands the session accepts before
                 // it sends one.
@@ -637,20 +562,26 @@ async fn handshake_loads_session_history_with_the_configured_mode() {
         let config_path = directory.path().join("letcode.toml");
         std::fs::write(&config_path, TEST_CONFIG).expect("write config");
         let config = AppConfig::load_from_path(&config_path).expect("load config");
-        let (engine, projection, reasoning_effort, _transcript) = start_engine(&config);
+        let (manager, factory) = sessions(&config);
         let resumable =
             write_resumable_session(&config.global.sessions_dir, "test/model", Some("yolo"));
+        {
+            let mut recorder =
+                TranscriptRecorder::open_existing(&config.global.sessions_dir, &resumable).unwrap();
+            let base = recorder.sequence();
+            recorder
+                .record_context_branch_created("follow-up", "main", base, None)
+                .unwrap();
+            recorder.record_context_checkout("follow-up", base).unwrap();
+            recorder.set_current_context_branch_id(Some("follow-up".into()));
+            recorder.record_user_message("branch question").unwrap();
+            recorder.record_assistant_message("branch answer").unwrap();
+        }
         let unmodified = write_resumable_session(&config.global.sessions_dir, "test/model", None);
 
         let (agent_transport, client_transport) = Channel::duplex();
         let (updates_tx, mut updates) = mpsc::unbounded_channel();
-        let agent = run_over(
-            engine,
-            projection,
-            session_settings(reasoning_effort),
-            locations(&config),
-            agent_transport,
-        );
+        let agent = run_over(manager, factory, None, agent_transport);
 
         let client = Client
             .builder()
@@ -719,6 +650,19 @@ async fn handshake_loads_session_history_with_the_configured_mode() {
                 })
                 .await;
 
+                for again in [false, true] {
+                    if again {
+                        connection.send_request(LoadSessionRequest::new(
+                            SessionId::new(resumable.clone()), std::env::current_dir().unwrap(),
+                        )).block_task().await?;
+                    }
+                    let replayed = await_notification(&mut updates, |event| {
+                        matches!(&event.update, SessionUpdate::AgentMessageChunk(chunk)
+                            if chunk_text(chunk) == "branch answer")
+                    }).await;
+                    assert_eq!(replayed.session_id.0.as_ref(), resumable);
+                }
+
                 connection
                     .send_request(SetSessionModeRequest::new(
                         SessionId::new(resumable),
@@ -753,19 +697,13 @@ async fn handshake_lists_resumable_sessions() {
         let config_path = directory.path().join("letcode.toml");
         std::fs::write(&config_path, TEST_CONFIG).expect("write config");
         let config = AppConfig::load_from_path(&config_path).expect("load config");
-        let (engine, projection, reasoning_effort, _transcript) = start_engine(&config);
+        let (manager, factory) = sessions(&config);
         let resumable =
             write_resumable_session(&config.global.sessions_dir, "test/model", Some("yolo"));
         let workspace = std::env::current_dir().expect("current directory");
 
         let (agent_transport, client_transport) = Channel::duplex();
-        let agent = run_over(
-            engine,
-            projection,
-            session_settings(reasoning_effort),
-            locations(&config),
-            agent_transport,
-        );
+        let agent = run_over(manager, factory, None, agent_transport);
 
         let client = Client
             .builder()
@@ -785,14 +723,75 @@ async fn handshake_lists_resumable_sessions() {
                     .find(|session| session.session_id.0.as_ref() == resumable)
                     .expect("the resumable session is listed");
                 assert_eq!(session.title.as_deref(), Some("Fixture session"));
-                assert_eq!(session.cwd, workspace);
+                assert_eq!(session.cwd, workspace.canonicalize().unwrap());
                 assert!(
                     session.updated_at.is_some(),
                     "a listed session reports when it was last active"
                 );
 
+                let unbound = SessionId::new(resumable.clone());
+                connection.send_notification(CancelNotification::new(unbound.clone()))?;
+                let missing = "unbound / exact ";
+                let errors = [
+                    send_prompt(&connection, &unbound, "/permission safe")
+                        .await
+                        .unwrap_err(),
+                    connection
+                        .send_request(SetSessionModeRequest::new(unbound.clone(), "safe"))
+                        .block_task()
+                        .await
+                        .unwrap_err(),
+                    connection
+                        .send_request(SetSessionConfigOptionRequest::new(
+                            unbound.clone(),
+                            "mode",
+                            SessionConfigOptionValue::value_id("safe"),
+                        ))
+                        .block_task()
+                        .await
+                        .unwrap_err(),
+                ];
+                for error in errors {
+                    assert_eq!(
+                        error.code,
+                        agent_client_protocol::ErrorCode::ResourceNotFound
+                    );
+                    assert_eq!(
+                        error.data,
+                        Some(serde_json::json!({"sessionId": resumable}))
+                    );
+                }
+                let unknown = connection
+                    .send_request(LoadSessionRequest::new(
+                        SessionId::new(missing),
+                        workspace.clone(),
+                    ))
+                    .block_task()
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    unknown.code,
+                    agent_client_protocol::ErrorCode::ResourceNotFound
+                );
+                assert_eq!(
+                    unknown.data,
+                    Some(serde_json::json!({"sessionId": missing}))
+                );
+                connection
+                    .send_request(LoadSessionRequest::new(unbound.clone(), workspace.clone()))
+                    .block_task()
+                    .await?;
+                let accepted = send_prompt(&connection, &unbound, "/permission safe").await?;
+                assert_eq!(accepted.stop_reason, StopReason::EndTurn);
+                let loaded = connection
+                    .send_request(LoadSessionRequest::new(unbound, workspace.clone()))
+                    .block_task()
+                    .await?;
+                assert_eq!(loaded.modes.unwrap().current_mode_id.0.as_ref(), "safe");
+
+                let alias = workspace.join("..").join(workspace.file_name().unwrap());
                 let filtered = connection
-                    .send_request(ListSessionsRequest::new().cwd(workspace.clone()))
+                    .send_request(ListSessionsRequest::new().cwd(alias))
                     .block_task()
                     .await?;
                 assert!(
@@ -836,20 +835,13 @@ async fn handshake_reports_the_configured_mode_to_the_loaded_session() {
         let config_path = directory.path().join("letcode.toml");
         std::fs::write(&config_path, TEST_CONFIG).expect("write config");
         let config = AppConfig::load_from_path(&config_path).expect("load config");
-        let (engine, projection, reasoning_effort, _transcript) = start_engine(&config);
-        let launched = SessionId::new(projection.session_id.clone());
+        let (manager, factory) = sessions(&config);
         let resumable =
             write_resumable_session(&config.global.sessions_dir, "test/model", Some("yolo"));
 
         let (agent_transport, client_transport) = Channel::duplex();
         let (updates_tx, mut updates) = mpsc::unbounded_channel();
-        let agent = run_over(
-            engine,
-            projection,
-            session_settings(reasoning_effort),
-            locations(&config),
-            agent_transport,
-        );
+        let agent = run_over(manager, factory, None, agent_transport);
 
         let client = Client
             .builder()
@@ -880,7 +872,6 @@ async fn handshake_reports_the_configured_mode_to_the_loaded_session() {
                 })
                 .await;
                 assert_eq!(notification.session_id.0.to_string(), resumable);
-                assert_ne!(notification.session_id, launched);
                 let SessionUpdate::CurrentModeUpdate(mode) = notification.update else {
                     unreachable!("the notification was filtered by update kind")
                 };
@@ -903,20 +894,13 @@ async fn handshake_reports_a_resumed_mode_to_the_session_it_resumed() {
         let config_path = directory.path().join("letcode.toml");
         std::fs::write(&config_path, TEST_CONFIG).expect("write config");
         let config = AppConfig::load_from_path(&config_path).expect("load config");
-        let (engine, projection, reasoning_effort, _transcript) = start_engine(&config);
-        let launched = SessionId::new(projection.session_id.clone());
+        let (manager, factory) = sessions(&config);
         let resumable =
             write_resumable_session(&config.global.sessions_dir, "test/model", Some("yolo"));
 
         let (agent_transport, client_transport) = Channel::duplex();
         let (updates_tx, mut updates) = mpsc::unbounded_channel();
-        let agent = run_over(
-            engine,
-            projection,
-            session_settings(reasoning_effort),
-            locations(&config),
-            agent_transport,
-        );
+        let agent = run_over(manager, factory, None, agent_transport);
 
         let client = Client
             .builder()
@@ -934,12 +918,12 @@ async fn handshake_reports_a_resumed_mode_to_the_session_it_resumed() {
                     .send_request(InitializeRequest::new(ProtocolVersion::V1))
                     .block_task()
                     .await?;
-                connection
+                let launched = connection
                     .send_request(NewSessionRequest::new(
                         std::env::current_dir().expect("current directory"),
                     ))
                     .block_task()
-                    .await?;
+                    .await?.session_id;
 
                 let response =
                     send_prompt(&connection, &launched, &format!("/resume {resumable}"))
@@ -972,19 +956,12 @@ async fn handshake_reports_the_route_a_resumed_session_runs_with() {
         let config_path = directory.path().join("letcode.toml");
         std::fs::write(&config_path, TEST_CONFIG).expect("write config");
         let config = AppConfig::load_from_path(&config_path).expect("load config");
-        let (engine, projection, reasoning_effort, _transcript) = start_engine(&config);
-        let launched = SessionId::new(projection.session_id.clone());
+        let (manager, factory) = sessions(&config);
         let resumable = write_resumable_session(&config.global.sessions_dir, "test/other", None);
 
         let (agent_transport, client_transport) = Channel::duplex();
         let (updates_tx, mut updates) = mpsc::unbounded_channel();
-        let agent = run_over(
-            engine,
-            projection,
-            session_settings(reasoning_effort),
-            locations(&config),
-            agent_transport,
-        );
+        let agent = run_over(manager, factory, None, agent_transport);
 
         let client = Client
             .builder()
@@ -1002,12 +979,12 @@ async fn handshake_reports_the_route_a_resumed_session_runs_with() {
                     .send_request(InitializeRequest::new(ProtocolVersion::V1))
                     .block_task()
                     .await?;
-                connection
+                let launched = connection
                     .send_request(NewSessionRequest::new(
                         std::env::current_dir().expect("current directory"),
                     ))
                     .block_task()
-                    .await?;
+                    .await?.session_id;
 
                 let response =
                     send_prompt(&connection, &launched, &format!("/resume {resumable}"))
@@ -1059,19 +1036,12 @@ async fn handshake_creates_a_session_after_a_load() {
         let config_path = directory.path().join("letcode.toml");
         std::fs::write(&config_path, TEST_CONFIG).expect("write config");
         let config = AppConfig::load_from_path(&config_path).expect("load config");
-        let (engine, projection, reasoning_effort, _transcript) = start_engine(&config);
-        let launched = SessionId::new(projection.session_id.clone());
+        let (manager, factory) = sessions(&config);
         let resumable = write_resumable_session(&config.global.sessions_dir, "test/model", None);
 
         let (agent_transport, client_transport) = Channel::duplex();
         let (updates_tx, mut updates) = mpsc::unbounded_channel();
-        let agent = run_over(
-            engine,
-            projection,
-            session_settings(reasoning_effort),
-            locations(&config),
-            agent_transport,
-        );
+        let agent = run_over(manager, factory, None, agent_transport);
 
         let client = Client
             .builder()
@@ -1110,9 +1080,6 @@ async fn handshake_creates_a_session_after_a_load() {
                     "the load installs the session it replays"
                 );
 
-                // The session `session/new` used to serve belongs to the agent
-                // the load displaced, so asking for a new session creates one
-                // instead of handing the loaded session out again.
                 let created = connection
                     .send_request(NewSessionRequest::new(
                         std::env::current_dir().expect("current directory"),
@@ -1120,7 +1087,14 @@ async fn handshake_creates_a_session_after_a_load() {
                     .block_task()
                     .await?;
                 assert_ne!(created.session_id.0.to_string(), resumable);
-                assert_ne!(created.session_id, launched);
+                let loaded = connection.send_request(SetSessionConfigOptionRequest::new(
+                    SessionId::new(resumable), "mode", SessionConfigOptionValue::value_id("safe")
+                )).block_task().await?;
+                assert_eq!(config_value(&loaded.config_options, "mode").as_deref(), Some("safe"));
+                let created = connection.send_request(SetSessionConfigOptionRequest::new(
+                    created.session_id, "reasoning_effort", SessionConfigOptionValue::value_id("high")
+                )).block_task().await?;
+                assert_eq!(config_value(&created.config_options, "mode").as_deref(), Some("auto"));
                 Ok(())
             });
 
@@ -1130,4 +1104,111 @@ async fn handshake_creates_a_session_after_a_load() {
     })
     .await
     .expect("ACP new session after load handshake timed out");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancellation_and_approval_stay_with_their_own_sessions() {
+    use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
+    use crate::session::{
+        PermissionRequestEvent, PermissionResponse, SessionEngine, SessionEngineProjection,
+        SessionTransportEvent, StartedSession, TurnOutcome,
+    };
+    use agent_client_protocol::schema::v1::{
+        RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+        SelectedPermissionOutcome,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let manager = SessionManager::default();
+        let (sessions_tx, mut sessions_rx) = mpsc::unbounded_channel();
+        let next = AtomicUsize::new(1);
+        let factory_manager = manager.clone();
+        let factory: SessionFactory = Arc::new(move |_| {
+            let projection = SessionEngineProjection {
+                session_id: format!("test-{}", next.fetch_add(1, Ordering::Relaxed)),
+                permission_mode_label: "default".into(),
+                ..Default::default()
+            };
+            let (engine, controls, events) = SessionEngine::new_managed(factory_manager.clone(), projection.clone());
+            sessions_tx.send((controls, events)).unwrap();
+            Ok(StartedSession {
+                engine,
+                projection,
+                models: Vec::new(),
+                reasoning_effort: None,
+                restored: None,
+            })
+        });
+        let (agent_transport, client_transport) = Channel::duplex();
+        let (permissions, mut received) = mpsc::unbounded_channel();
+        let agent = run_over(manager.clone(), factory, None, agent_transport);
+        let client = Client.builder().on_receive_request(
+            async move |request: RequestPermissionRequest, responder, _connection| {
+                permissions.send((request.session_id, responder))
+                    .map_err(agent_client_protocol::Error::into_internal_error)?;
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        ).connect_with(client_transport, async move |connection| {
+            connection.send_request(InitializeRequest::new(ProtocolVersion::V1)).block_task().await?;
+            let cwd = std::env::current_dir().unwrap();
+            let a = connection.send_request(NewSessionRequest::new(cwd.clone())).block_task().await?.session_id;
+            let (mut a_controls, a_events) = sessions_rx.recv().await.unwrap();
+            let first = send_prompt(&connection, &a, "first");
+            let exercise = async {
+                let Some(SessionEngineControl::Command(SessionEngineCommand::Prompt(prompt))) = a_controls.recv().await else {
+                    panic!("expected first prompt")
+                };
+                a_events.send(SessionTransportEvent::QueuedPromptAccepted { prompt }).unwrap();
+                let (permission_tx, permission_rx) = tokio::sync::oneshot::channel();
+                a_events.send(SessionTransportEvent::PermissionRequested {
+                    id: manager.test_permission(permission_tx, false),
+                    event: PermissionRequestEvent::new("call", "shell__exec", "check"),
+                }).unwrap();
+                let (owner, approval) = received.recv().await.unwrap();
+                assert_eq!(owner, a);
+                let b = connection.send_request(NewSessionRequest::new(cwd)).block_task().await?.session_id;
+                assert_ne!(a, b);
+                let (mut b_controls, b_events) = sessions_rx.recv().await.unwrap();
+                let busy = send_prompt(&connection, &a, "still running").await.unwrap_err();
+                assert_eq!(busy.code, agent_client_protocol::ErrorCode::InvalidRequest);
+                let second = send_prompt(&connection, &b, "second");
+                let cancel = async {
+                    let Some(SessionEngineControl::Command(SessionEngineCommand::Prompt(prompt))) = b_controls.recv().await else {
+                        panic!("expected second prompt")
+                    };
+                    let id = prompt.id.clone();
+                    b_events.send(SessionTransportEvent::QueuedPromptAccepted { prompt }).unwrap();
+                    connection.send_notification(CancelNotification::new(b.clone()))?;
+                    assert!(matches!(
+                        b_controls.recv().await,
+                        Some(SessionEngineControl::Command(SessionEngineCommand::CancelPrompt(target))) if target == id
+                    ));
+                    let busy = send_prompt(&connection, &b, "cancelling").await.unwrap_err();
+                    assert_eq!(busy.code, agent_client_protocol::ErrorCode::InvalidRequest);
+                    b_events.send(SessionTransportEvent::TurnFinished { outcome: TurnOutcome::Interrupted }).unwrap();
+                    Ok::<_, agent_client_protocol::Error>(())
+                };
+                let (second, cancel) = tokio::join!(second, cancel);
+                cancel?;
+                assert_eq!(second?.stop_reason, StopReason::Cancelled);
+                assert!(a_controls.try_recv().is_err());
+                approval.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Selected(
+                    SelectedPermissionOutcome::new("allow_once"),
+                )))?;
+                assert_eq!(permission_rx.await.unwrap(), PermissionResponse::AllowOnce);
+                a_events.send(SessionTransportEvent::TurnFinished { outcome: TurnOutcome::Completed }).unwrap();
+                Ok::<_, agent_client_protocol::Error>(b_controls)
+            };
+            let (first, other) = tokio::join!(first, exercise);
+            assert_eq!(first?.stop_reason, StopReason::EndTurn);
+            Ok((a_controls, other?))
+        });
+        let (agent, client) = tokio::join!(agent, client);
+        agent.unwrap();
+        let (mut a, mut b) = client.unwrap();
+        assert!(matches!(a.recv().await, Some(SessionEngineControl::Shutdown)));
+        assert!(matches!(b.recv().await, Some(SessionEngineControl::Shutdown)));
+    }).await.expect("ACP sessions should progress independently");
 }

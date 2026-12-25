@@ -1,20 +1,7 @@
-//! ACP (Agent Client Protocol) frontend.
-//!
-//! Serves the session engine to external ACP clients over stdio, so an editor
-//! or remote-control hub can drive a letcode session without a terminal.
-//!
-//! Connection callbacks registered through `agent_client_protocol::Builder`
-//! run inside the SDK dispatch loop, which blocks until the callback returns.
-//! Awaiting a client response from inside such a callback therefore deadlocks;
-//! callbacks only forward requests to [`driver`], which owns the client round
-//! trips and runs as the connection's foreground future.
-
 mod driver;
 mod projection;
 mod session_state;
 mod slash;
-
-use std::path::PathBuf;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
@@ -27,41 +14,23 @@ use agent_client_protocol::{Agent, ConnectTo, Stdio};
 use anyhow::Result;
 use tokio::sync::mpsc;
 
-use crate::session::{SessionEngine, SessionEngineProjection};
+use crate::fake::FakeClient;
+use crate::session::{SessionFactory, SessionManager};
 
-use driver::DriverRequest;
-use session_state::SessionState;
-pub use session_state::{ModelSummary, SessionSettings};
+use driver::{DriverRequest, SessionRequest};
 
-/// Local directories the frontend serves session lifecycle requests from.
-pub struct SessionLocations {
-    /// Where session transcripts live; `session/list` and `session/load`
-    /// resolve session ids here.
-    pub sessions_dir: PathBuf,
-    /// The workspace sessions run in, reported as the working directory of a
-    /// listed session.
-    pub workspace_dir: PathBuf,
-}
-
-/// Serves `engine` to an ACP client over stdio until it disconnects.
-///
-/// The engine is started by the caller and already owns a session; that
-/// session backs the first `session/new` the client sends.
-pub async fn run(
-    engine: SessionEngine,
-    projection: SessionEngineProjection,
-    settings: SessionSettings,
-    locations: SessionLocations,
+pub(crate) async fn run(
+    manager: SessionManager,
+    factory: SessionFactory,
+    fake_client: Option<FakeClient>,
 ) -> Result<()> {
-    run_over(engine, projection, settings, locations, Stdio::new()).await
+    run_over(manager, factory, fake_client, Stdio::new()).await
 }
 
-/// Serves `engine` over `transport` until the client disconnects.
 async fn run_over<T: ConnectTo<Agent> + 'static>(
-    engine: SessionEngine,
-    projection: SessionEngineProjection,
-    settings: SessionSettings,
-    locations: SessionLocations,
+    manager: SessionManager,
+    factory: SessionFactory,
+    fake_client: Option<FakeClient>,
     transport: T,
 ) -> Result<()> {
     let (requests_tx, requests_rx) = mpsc::unbounded_channel();
@@ -153,19 +122,16 @@ async fn run_over<T: ConnectTo<Agent> + 'static>(
             {
                 let requests_tx = requests_tx.clone();
                 async move |request: PromptRequest, responder, _connection| {
-                    match driver::prompt_content(&request.prompt) {
-                        Ok(content) => forward(
-                            &requests_tx,
-                            DriverRequest::Prompt {
-                                session_id: request.session_id,
-                                content,
+                    forward(
+                        &requests_tx,
+                        DriverRequest::Session {
+                            session_id: request.session_id,
+                            request: SessionRequest::Prompt {
+                                prompt: request.prompt,
                                 responder,
                             },
-                        ),
-                        Err(error) => {
-                            let _ = responder.respond_with_error(error);
-                        }
-                    }
+                        },
+                    );
                     Ok(())
                 }
             },
@@ -177,10 +143,12 @@ async fn run_over<T: ConnectTo<Agent> + 'static>(
                 async move |request: SetSessionModeRequest, responder, _connection| {
                     forward(
                         &requests_tx,
-                        DriverRequest::SetMode {
+                        DriverRequest::Session {
                             session_id: request.session_id,
-                            mode_id: request.mode_id,
-                            responder,
+                            request: SessionRequest::SetMode {
+                                mode_id: request.mode_id,
+                                responder,
+                            },
                         },
                     );
                     Ok(())
@@ -194,11 +162,13 @@ async fn run_over<T: ConnectTo<Agent> + 'static>(
                 async move |request: SetSessionConfigOptionRequest, responder, _connection| {
                     forward(
                         &requests_tx,
-                        DriverRequest::SetConfigOption {
+                        DriverRequest::Session {
                             session_id: request.session_id,
-                            config_id: request.config_id,
-                            value: request.value,
-                            responder,
+                            request: SessionRequest::SetConfigOption {
+                                config_id: request.config_id,
+                                value: request.value,
+                                responder,
+                            },
                         },
                     );
                     Ok(())
@@ -212,8 +182,9 @@ async fn run_over<T: ConnectTo<Agent> + 'static>(
                 async move |notification: CancelNotification, _connection| {
                     forward(
                         &requests_tx,
-                        DriverRequest::Cancel {
+                        DriverRequest::Session {
                             session_id: notification.session_id,
+                            request: SessionRequest::Cancel,
                         },
                     );
                     Ok(())
@@ -222,23 +193,9 @@ async fn run_over<T: ConnectTo<Agent> + 'static>(
             agent_client_protocol::on_receive_notification!(),
         );
 
-    let state = SessionState::new(
-        &projection.permission_mode_label,
-        &projection.model_id,
-        &settings,
-    );
-    let initial_session_id = projection.session_id;
     builder
         .connect_with(transport, async move |connection| {
-            driver::run(
-                engine,
-                initial_session_id,
-                state,
-                locations,
-                connection,
-                requests_rx,
-            )
-            .await
+            driver::run(manager, factory, fake_client, connection, requests_rx).await
         })
         .await
         .map_err(|error| anyhow::anyhow!(error).context("ACP connection terminated with an error"))

@@ -1,10 +1,3 @@
-//! Session lifecycle helpers shared by TUI and line CLI.
-//!
-//! Phase I covers **new-session transcript bootstrap** (create + start record +
-//! swap). Phase K adds **resume resolve/open** helpers (prefix match + load +
-//! open existing). Context-scope prepare/apply and rich restore projection
-//! remain with the frontend until SessionEngine owns them end-to-end.
-
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -255,6 +248,10 @@ impl fmt::Display for ResolveSessionError {
 
 impl std::error::Error for ResolveSessionError {}
 
+pub(super) fn session_file_id(id: &str) -> bool {
+    Path::new(id).file_name() == Some(std::ffi::OsStr::new(id))
+}
+
 /// Resolve a unique session id under `sessions_dir` from a prefix query.
 ///
 /// Archived sessions are candidates like live ones, so a selection made from a
@@ -265,6 +262,11 @@ pub fn resolve_session_prefix(
 ) -> std::result::Result<String, ResolveSessionError> {
     if query.is_empty() {
         return Err(ResolveSessionError::EmptyQuery);
+    }
+    if !session_file_id(query) {
+        return Err(ResolveSessionError::NotFound {
+            query: query.to_owned(),
+        });
     }
     let sessions_dir = sessions_dir.as_ref();
     // Exact id (picker selection) must not pay for a full directory scan.

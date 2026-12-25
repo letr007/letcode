@@ -51,6 +51,7 @@ pub(crate) struct RestoredSession {
     pub context_branch: Option<String>,
     pub token_usage: Option<TokenUsageEvent>,
     pub records: Vec<TranscriptRecord>,
+    pub protocol_frames: Vec<crate::protocol_frames::ProtocolFrame>,
 }
 
 impl SessionManager {
@@ -232,6 +233,7 @@ impl SessionStartup {
                     .then_some(snapshot.branch_id),
                 token_usage,
                 records: snapshot.records,
+                protocol_frames: snapshot.protocol_frames,
             })
         } else {
             super::engine::rehydrate_agent_from_transcript(&mut agent, &recorder)?;

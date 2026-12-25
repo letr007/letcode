@@ -17,7 +17,7 @@ use web_push_native::p256::SecretKey;
 
 use super::auth::AuthManager;
 use super::bridge::{ServerBridge, ServerInitialState};
-use super::manager::SessionManager;
+use super::manager::WebSessions;
 use super::protocol::{HistorySkills, ModelOptionView};
 use super::push::{PushManager, PushNotificationPayload};
 use super::routes::{
@@ -30,11 +30,13 @@ use crate::fast_mode::FastModeTier;
 use crate::permission::PermissionMode;
 use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
 use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
-use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning};
+use crate::session::runner::{
+    ModelCatalogEntry, ModelCatalogReasoning, SessionTransportEventSender,
+};
 use crate::session::{
     AssistantDeltaEvent, InteractionOutcome, PermissionRequestEvent, PermissionResponse,
-    SessionEngine, SessionTransportEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent,
-    TurnOutcome,
+    SessionEngine, SessionEngineProjection, SessionManager, SessionTransportEvent,
+    ToolFinishedEvent, ToolOutcome, ToolStartedEvent, TurnOutcome,
 };
 use crate::session::{SessionFactory, SessionLaunch, StartedSession};
 use crate::tool::{QuestionOption, QuestionRequest, QuestionSpec};
@@ -73,13 +75,68 @@ fn wildcard_listeners_provide_a_loopback_url_for_local_access() {
     );
 }
 
+fn workspace_record(session_id: &str, workspace: &std::path::Path) -> TranscriptRecord {
+    TranscriptRecord {
+        session_id: session_id.to_owned(),
+        sequence: 1,
+        timestamp_ms: 99,
+        context_branch_id: None,
+        event: TranscriptEvent::SessionWorkspace {
+            root: crate::event_store::workspace_root(workspace),
+        },
+    }
+}
+
+fn test_manager(workspace: &std::path::Path, sessions: &std::path::Path) -> SessionManager {
+    std::fs::create_dir_all(sessions).unwrap();
+    SessionManager::new(
+        Arc::new(crate::workspace::Workspace::open(workspace).unwrap()),
+        sessions.to_path_buf(),
+    )
+}
+
+fn test_projection(initial: &ServerInitialState) -> SessionEngineProjection {
+    SessionEngineProjection {
+        session_id: initial.session_id.clone(),
+        session_title: initial.session_title.clone(),
+        model_id: initial.model_id.clone(),
+        model_label: initial.model_label.clone(),
+        permission_mode_label: initial.permission_mode.clone(),
+        fast_mode_tier: initial.fast_mode_tier,
+        api_key_configured: true,
+        fake_client: initial.fake_client,
+        redact_enabled: initial.redact_enabled,
+    }
+}
+
+fn test_bridge(
+    sessions: &std::path::Path,
+    initial: ServerInitialState,
+    push: Arc<PushManager>,
+) -> (
+    SessionEngine,
+    Arc<ServerBridge>,
+    SessionTransportEventSender,
+) {
+    let (engine, ingress, events) = SessionEngine::new_published_in(
+        test_manager(&initial.workspace_dir, sessions),
+        test_projection(&initial),
+    );
+    let details = ingress.handle().subscribe().unwrap().events;
+    (
+        engine,
+        ServerBridge::start(ingress, details, initial, push),
+        events,
+    )
+}
+
 struct TestHarness {
     base_url: String,
     token: String,
     auth: Arc<AuthManager>,
     engine: SessionEngine,
     bridge: Arc<ServerBridge>,
-    event_tx: crate::session::runner::SessionTransportEventSender,
+    event_tx: SessionTransportEventSender,
     _tmp: TempDir,
     server_task: tokio::task::JoinHandle<()>,
 }
@@ -91,9 +148,6 @@ impl TestHarness {
         std::fs::create_dir_all(&sessions_dir).unwrap();
         let workspace_dir = tmp.path().join("workspace");
         std::fs::create_dir_all(&workspace_dir).unwrap();
-
-        let (engine, ingress, event_tx) = SessionEngine::new_published("sess-test-1");
-        let event_rx = ingress.handle().subscribe().unwrap().events;
 
         let token = "test-master-token-123".to_string();
         let auth = Arc::new(AuthManager::new(Some(token.clone()), cors_origins).unwrap());
@@ -127,10 +181,10 @@ impl TestHarness {
             }],
         };
 
-        let bridge = ServerBridge::start(ingress, event_rx, initial, push.clone());
+        let (engine, bridge, event_tx) = test_bridge(&sessions_dir, initial, push.clone());
         let state = AppState {
             auth: auth.clone(),
-            sessions: SessionManager::from_single(bridge.clone()),
+            sessions: WebSessions::from_single(bridge.clone()),
             push,
             attachments: Arc::new(AttachmentStore::default()),
             config_path: tmp.path().join("letcode.toml"),
@@ -321,11 +375,9 @@ async fn prompt_composition_reaches_stream_and_snapshot_with_usage_updates() {
     use crate::session::event::TokenUsageEvent;
 
     let tmp = TempDir::new().unwrap();
-    let (engine, ingress, egress) = SessionEngine::new();
     let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
-    let bridge = ServerBridge::start(
-        ingress,
-        egress.into_receiver(),
+    let (_engine, bridge, event_tx) = test_bridge(
+        &tmp.path().join("sessions"),
         ServerInitialState {
             workspace_dir: tmp.path().to_path_buf(),
             session_id: "ctx-session".into(),
@@ -356,7 +408,6 @@ async fn prompt_composition_reaches_stream_and_snapshot_with_usage_updates() {
                 segments: 2,
             },
         ]);
-    let event_tx = engine.event_sender();
     for (event, expected_used) in [
         (
             SessionTransportEvent::PreparedTokenUsage(prepared.clone()),
@@ -698,7 +749,7 @@ async fn sse_coalescing_order_replay_and_resync() {
 async fn pending_permission_and_question_survive_reconnect_and_are_idempotent() {
     let harness = TestHarness::start(Vec::new(), false, 5).await;
     let client = harness.client();
-    let manager = harness.bridge.interaction_manager();
+    let manager = harness.bridge.session_manager();
     let (_, _, _, mut events) = harness.bridge.replay_and_subscribe(None, None);
     let (perm_tx, perm_rx) = oneshot::channel();
     let permission_id = manager.test_permission(perm_tx, false);
@@ -1193,12 +1244,10 @@ async fn embedded_web_serves_index_and_spa_fallback() {
     let workspace_dir = tmp.path().join("workspace");
     std::fs::create_dir_all(&workspace_dir).unwrap();
 
-    let (_engine, ingress, egress) = SessionEngine::new();
     let auth = Arc::new(AuthManager::new(Some("tok".to_string()), Vec::new()).unwrap());
     let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
-    let bridge = ServerBridge::start(
-        ingress,
-        egress.into_receiver(),
+    let (_engine, bridge, _events) = test_bridge(
+        &sessions_dir,
         ServerInitialState {
             workspace_dir: workspace_dir.clone(),
             session_id: "s-web".to_string(),
@@ -1217,7 +1266,7 @@ async fn embedded_web_serves_index_and_spa_fallback() {
     );
     let router = build_router(AppState {
         auth,
-        sessions: SessionManager::from_single(bridge),
+        sessions: WebSessions::from_single(bridge),
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: tmp.path().join("letcode.toml"),
@@ -1270,10 +1319,8 @@ async fn embedded_web_serves_index_and_spa_fallback() {
 #[tokio::test]
 async fn engine_exit_ends_detail_subscription_and_removes_the_active_session() {
     let tmp = TempDir::new().unwrap();
-    let (engine, ingress, egress) = SessionEngine::new();
-    let bridge = ServerBridge::start(
-        ingress,
-        egress.into_receiver(),
+    let (_engine, bridge, event_tx) = test_bridge(
+        &tmp.path().join("sessions"),
         ServerInitialState {
             workspace_dir: tmp.path().to_path_buf(),
             session_id: "stopped".into(),
@@ -1290,12 +1337,16 @@ async fn engine_exit_ends_detail_subscription_and_removes_the_active_session() {
         },
         Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap()),
     );
-    let sessions = SessionManager::from_single(bridge.clone());
+    let sessions = WebSessions::from_single(bridge.clone());
     let mut closed = bridge.subscribe_shutdown();
-    let mut changes = sessions.subscribe_global();
+    let manager = sessions.manager.clone();
+    let mut changes = tokio::task::spawn_blocking(move || manager.subscribe_list())
+        .await
+        .unwrap()
+        .unwrap()
+        .changes;
     let (_, _, _, mut events) = bridge.replay_and_subscribe(None, None);
-    engine
-        .event_sender()
+    event_tx
         .send(SessionTransportEvent::Error(
             crate::session::ErrorEvent::new("request failed"),
         ))
@@ -1303,13 +1354,12 @@ async fn engine_exit_ends_detail_subscription_and_removes_the_active_session() {
     tokio::time::timeout(Duration::from_secs(2), async {
         assert_eq!(events.recv().await.unwrap().event_type, "error");
         assert!(sessions.bridge_for(Some("stopped")).is_ok());
-        drop(engine);
+        let handle = sessions.manager.get("stopped").unwrap();
+        sessions.manager.close(&handle).unwrap();
         closed.wait_for(|&stopped| stopped).await.unwrap();
-        let super::manager::ListUpdate::Status(change) = changes.recv().await.unwrap() else {
-            panic!("expected inactive session");
-        };
-        assert_eq!(change.session_id, "stopped");
-        assert!(!change.active);
+        assert!(matches!(changes.recv().await.unwrap(),
+            crate::session::SessionListUpdate::Inactive { session_id, deleted: false } if session_id == "stopped"
+        ));
         assert!(sessions.bridge_for(Some("stopped")).is_err());
         sessions.join().await;
     })
@@ -1325,16 +1375,11 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
     std::fs::create_dir_all(&sessions_dir).unwrap();
     std::fs::create_dir_all(&workspace_dir).unwrap();
 
-    let (mut engine, ingress, egress) = SessionEngine::new();
-    let _leaked_event_tx = engine.event_sender();
-    let event_rx = egress.into_receiver();
-
     let token = "shutdown-test-token".to_string();
     let auth = Arc::new(AuthManager::new(Some(token.clone()), Vec::new()).unwrap());
     let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
-    let bridge = ServerBridge::start(
-        ingress,
-        event_rx,
+    let (mut engine, bridge, _leaked_event_tx) = test_bridge(
+        &sessions_dir,
         ServerInitialState {
             workspace_dir: workspace_dir.clone(),
             session_id: "sess-shutdown".to_string(),
@@ -1351,7 +1396,7 @@ async fn graceful_shutdown_closes_active_sse_and_bridge_promptly() {
         },
         push.clone(),
     );
-    let sessions = SessionManager::from_single(bridge.clone());
+    let sessions = WebSessions::from_single(bridge.clone());
     let router = build_router(AppState {
         auth,
         sessions: sessions.clone(),
@@ -1596,12 +1641,9 @@ async fn pending_settings_keep_their_order_around_a_queued_prompt_in_the_snapsho
 #[tokio::test]
 async fn projected_user_message_with_stable_id_is_echoed() {
     let tmp = TempDir::new().expect("temp dir");
-    let (engine, ingress, egress) = SessionEngine::new();
-    let event_tx = engine.event_sender();
     let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
-    let bridge = ServerBridge::start(
-        ingress,
-        egress.into_receiver(),
+    let (_engine, bridge, event_tx) = test_bridge(
+        &tmp.path().join("sessions"),
         ServerInitialState {
             workspace_dir: tmp.path().to_path_buf(),
             session_id: "sess-echo".to_string(),
@@ -1641,6 +1683,7 @@ async fn projected_user_message_with_stable_id_is_echoed() {
     event_tx
         .send(SessionTransportEvent::UserMessage(recorded))
         .unwrap();
+    assert_eq!(rx.recv().await.unwrap().event_type, "queue_changed");
     let echoed = tokio::time::timeout(Duration::from_secs(1), rx.recv())
         .await
         .unwrap()
@@ -2497,9 +2540,10 @@ async fn redacted_transcript_and_session_title_are_restored_in_web_api() {
     .unwrap();
 
     let records = [
+        workspace_record("sess-redacted", &h._tmp.path().join("workspace")),
         TranscriptRecord {
             session_id: "sess-redacted".into(),
-            sequence: 1,
+            sequence: 2,
             timestamp_ms: 100,
             context_branch_id: None,
             event: TranscriptEvent::SessionTitle {
@@ -2508,7 +2552,7 @@ async fn redacted_transcript_and_session_title_are_restored_in_web_api() {
         },
         TranscriptRecord {
             session_id: "sess-redacted".into(),
-            sequence: 2,
+            sequence: 3,
             timestamp_ms: 101,
             context_branch_id: None,
             event: TranscriptEvent::UserMessage {
@@ -2517,7 +2561,7 @@ async fn redacted_transcript_and_session_title_are_restored_in_web_api() {
         },
         TranscriptRecord {
             session_id: "sess-redacted".into(),
-            sequence: 3,
+            sequence: 4,
             timestamp_ms: 102,
             context_branch_id: None,
             event: TranscriptEvent::AssistantMessage {
@@ -3799,14 +3843,15 @@ async fn multi_session_concurrency_and_cross_session_routing() {
     };
     write_session_file("sess-1");
 
-    let (engine1, mut ctrl1, event_tx1) = SessionEngine::new_managed();
+    let manager = test_manager(&workspace_dir, &sessions_dir);
+    let factory_manager = manager.clone();
     let spawned_handles: Arc<
         std::sync::Mutex<
             std::collections::HashMap<
                 String,
                 (
                     mpsc::UnboundedReceiver<SessionEngineControl>,
-                    mpsc::UnboundedSender<SessionTransportEvent>,
+                    SessionTransportEventSender,
                 ),
             >,
         >,
@@ -3837,24 +3882,26 @@ async fn multi_session_concurrency_and_cross_session_routing() {
                 id
             }
         };
-        let (engine, ctrl_rx, event_tx) = SessionEngine::new_managed();
+        let projection = SessionEngineProjection {
+            session_id: session_id.clone(),
+            session_title: None,
+            model_id: "openai/gpt-5".to_string(),
+            model_label: "GPT-5".to_string(),
+            permission_mode_label: "default".to_string(),
+            fast_mode_tier: None,
+            api_key_configured: true,
+            fake_client: None,
+            redact_enabled: true,
+        };
+        let (engine, ctrl_rx, event_tx) =
+            SessionEngine::new_managed(factory_manager.clone(), projection.clone());
         handles_for_factory
             .lock()
             .unwrap()
-            .insert(session_id.clone(), (ctrl_rx, event_tx));
+            .insert(session_id, (ctrl_rx, event_tx));
         Ok(StartedSession {
             engine,
-            projection: crate::session::SessionEngineProjection {
-                session_id,
-                session_title: None,
-                model_id: "openai/gpt-5".to_string(),
-                model_label: "GPT-5".to_string(),
-                permission_mode_label: "default".to_string(),
-                fast_mode_tier: None,
-                api_key_configured: true,
-                fake_client: None,
-                redact_enabled: true,
-            },
+            projection,
             reasoning_effort: None,
             restored: None,
             models: vec![ModelCatalogEntry {
@@ -3898,7 +3945,9 @@ async fn multi_session_concurrency_and_cross_session_routing() {
         }],
     };
 
-    let sessions = SessionManager::new(engine1, initial, push.clone(), Some(factory));
+    let (engine1, mut ctrl1, event_tx1) =
+        SessionEngine::new_managed(manager, test_projection(&initial));
+    let sessions = WebSessions::new(engine1, initial, push.clone(), Some(factory));
     let router = build_router(AppState {
         auth,
         sessions: sessions.clone(),
@@ -4009,10 +4058,32 @@ async fn multi_session_concurrency_and_cross_session_routing() {
     let initial = sse.next("session_list").await;
     assert_eq!(initial["sessions"].as_array().unwrap().len(), 2);
     assert_eq!(sse.next("connected").await["instance_id"], instance2);
-    for _ in 0..=super::manager::GLOBAL_BROADCAST_CAPACITY {
-        first.notify_global_status();
+    for index in 0..512 {
+        event_tx1
+            .send(SessionTransportEvent::SessionTitleUpdated {
+                session_id: "sess-1".into(),
+                title: format!("Title {index}"),
+            })
+            .unwrap();
     }
-    assert_eq!(sse.next("session_list").await, initial);
+    let refreshed = sse.next("session_list").await;
+    assert!(
+        refreshed["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "sess-1" && item["title"] == "Title 511")
+    );
+    event_tx1
+        .send(SessionTransportEvent::SessionTitleUpdated {
+            session_id: "sess-1".into(),
+            title: "First".into(),
+        })
+        .unwrap();
+    let change = sse.next("session_status_changed").await;
+    assert_eq!(change["session_id"], "sess-1");
+    assert_eq!(change["session"]["title"], "First");
+    assert_eq!(change["session"]["is_empty_draft"], false);
 
     // Send prompts to both sessions independently.
     let p1 = client
@@ -4023,9 +4094,6 @@ async fn multi_session_concurrency_and_cross_session_routing() {
         .await
         .unwrap();
     assert_eq!(p1.status(), StatusCode::ACCEPTED);
-    let change = sse.next("session_status_changed").await;
-    assert_eq!(change["session_id"], "sess-1");
-    assert_eq!(change["session"]["is_empty_draft"], false);
     let p2 = client
         .post(format!("{base_url}/v1/prompts?instance_id={instance2}"))
         .bearer_auth(&token)
@@ -4059,7 +4127,7 @@ async fn multi_session_concurrency_and_cross_session_routing() {
                 can_allow_always: false,
                 grant_summary: None,
             },
-            id: first.interaction_manager().test_permission(perm_tx, false),
+            id: first.session_manager().test_permission(perm_tx, false),
         })
         .unwrap();
     tokio::time::sleep(Duration::from_millis(40)).await;
@@ -4155,9 +4223,10 @@ async fn session_list_includes_all_active_drafts() {
     std::fs::create_dir_all(&workspace_dir).unwrap();
 
     let disk_records = [
+        workspace_record("sess-disk", &workspace_dir),
         TranscriptRecord {
             session_id: "sess-disk".into(),
-            sequence: 1,
+            sequence: 2,
             timestamp_ms: 100,
             context_branch_id: None,
             event: TranscriptEvent::SessionStarted {
@@ -4166,7 +4235,7 @@ async fn session_list_includes_all_active_drafts() {
         },
         TranscriptRecord {
             session_id: "sess-disk".into(),
-            sequence: 2,
+            sequence: 3,
             timestamp_ms: 101,
             context_branch_id: None,
             event: TranscriptEvent::UserMessage {
@@ -4175,7 +4244,7 @@ async fn session_list_includes_all_active_drafts() {
         },
         TranscriptRecord {
             session_id: "sess-disk".into(),
-            sequence: 3,
+            sequence: 4,
             timestamp_ms: 102,
             context_branch_id: None,
             event: TranscriptEvent::SessionTitle {
@@ -4190,14 +4259,15 @@ async fn session_list_includes_all_active_drafts() {
         .join("\n");
     std::fs::write(sessions_dir.join("sess-disk.jsonl"), format!("{body}\n")).unwrap();
 
-    let (engine, _ctrl_rx, _event_tx) = SessionEngine::new_managed();
+    let manager = test_manager(&workspace_dir, &sessions_dir);
+    let factory_manager = manager.clone();
     let spawned_handles: Arc<
         std::sync::Mutex<
             std::collections::HashMap<
                 String,
                 (
                     mpsc::UnboundedReceiver<SessionEngineControl>,
-                    mpsc::UnboundedSender<SessionTransportEvent>,
+                    SessionTransportEventSender,
                 ),
             >,
         >,
@@ -4209,24 +4279,26 @@ async fn session_list_includes_all_active_drafts() {
             SessionLaunch::Resume(id) => id,
             SessionLaunch::Create(_) => format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed)),
         };
-        let (engine, ctrl_rx, event_tx) = SessionEngine::new_managed();
+        let projection = SessionEngineProjection {
+            session_id: session_id.clone(),
+            session_title: None,
+            model_id: "openai/gpt-5".to_string(),
+            model_label: "GPT-5".to_string(),
+            permission_mode_label: "default".to_string(),
+            fast_mode_tier: None,
+            api_key_configured: true,
+            fake_client: None,
+            redact_enabled: false,
+        };
+        let (engine, ctrl_rx, event_tx) =
+            SessionEngine::new_managed(factory_manager.clone(), projection.clone());
         handles_for_factory
             .lock()
             .unwrap()
-            .insert(session_id.clone(), (ctrl_rx, event_tx));
+            .insert(session_id, (ctrl_rx, event_tx));
         Ok(StartedSession {
             engine,
-            projection: crate::session::SessionEngineProjection {
-                session_id,
-                session_title: None,
-                model_id: "openai/gpt-5".to_string(),
-                model_label: "GPT-5".to_string(),
-                permission_mode_label: "default".to_string(),
-                fast_mode_tier: None,
-                api_key_configured: true,
-                fake_client: None,
-                redact_enabled: false,
-            },
+            projection,
             reasoning_effort: None,
             restored: None,
             models: Vec::new(),
@@ -4250,7 +4322,9 @@ async fn session_list_includes_all_active_drafts() {
         skills: Vec::new(),
         models: Vec::new(),
     };
-    let sessions = SessionManager::new(engine, initial, push.clone(), Some(factory));
+    let (engine, _ctrl_rx, _event_tx) =
+        SessionEngine::new_managed(manager, test_projection(&initial));
+    let sessions = WebSessions::new(engine, initial, push.clone(), Some(factory));
     let router = build_router(AppState {
         auth,
         sessions: sessions.clone(),
@@ -4530,13 +4604,10 @@ async fn worker_router_is_workspace_scoped_and_rejects_global_redact() {
     let workspace_dir = tmp.path().join("workspace");
     std::fs::create_dir_all(&workspace_dir).unwrap();
 
-    let (engine, ingress, egress) = SessionEngine::new();
-    let _engine = engine;
     let token = "worker-token".to_string();
     let push = Arc::new(PushManager::load_or_create(tmp.path(), false, 5).unwrap());
-    let bridge = ServerBridge::start(
-        ingress,
-        egress.into_receiver(),
+    let (_engine, bridge, _events) = test_bridge(
+        &sessions_dir,
         ServerInitialState {
             workspace_dir: workspace_dir.clone(),
             session_id: "sess-worker".to_string(),
@@ -4555,7 +4626,7 @@ async fn worker_router_is_workspace_scoped_and_rejects_global_redact() {
     );
     let router = build_worker_router(AppState {
         auth: Arc::new(AuthManager::new(Some(token.clone()), Vec::new()).unwrap()),
-        sessions: SessionManager::from_single(bridge),
+        sessions: WebSessions::from_single(bridge),
         push,
         attachments: Arc::new(AttachmentStore::default()),
         config_path: tmp.path().join("letcode.toml"),
@@ -5386,7 +5457,7 @@ async fn session_list_stays_available_after_closing_or_deleting_the_last_instanc
     let session_1_path = sessions_dir.join("sess-1.jsonl");
     let record = serde_json::to_string(&TranscriptRecord {
         session_id: "sess-1".into(),
-        sequence: 1,
+        sequence: 2,
         timestamp_ms: 100,
         context_branch_id: None,
         event: TranscriptEvent::UserMessage {
@@ -5394,16 +5465,18 @@ async fn session_list_stays_available_after_closing_or_deleting_the_last_instanc
         },
     })
     .unwrap();
-    std::fs::write(&session_1_path, format!("{record}\n")).unwrap();
+    let workspace = serde_json::to_string(&workspace_record("sess-1", &workspace_dir)).unwrap();
+    std::fs::write(&session_1_path, format!("{workspace}\n{record}\n")).unwrap();
 
-    let (engine1, _ctrl_rx1, _event_tx1) = SessionEngine::new_managed();
+    let manager = test_manager(&workspace_dir, &sessions_dir);
+    let factory_manager = manager.clone();
     let spawned_handles: Arc<
         std::sync::Mutex<
             std::collections::HashMap<
                 String,
                 (
                     tokio::sync::mpsc::UnboundedReceiver<SessionEngineControl>,
-                    tokio::sync::mpsc::UnboundedSender<SessionTransportEvent>,
+                    SessionTransportEventSender,
                 ),
             >,
         >,
@@ -5415,24 +5488,26 @@ async fn session_list_stays_available_after_closing_or_deleting_the_last_instanc
             SessionLaunch::Resume(id) => id,
             SessionLaunch::Create(_) => format!("sess-{}", next_id.fetch_add(1, Ordering::Relaxed)),
         };
-        let (engine, ctrl_rx, event_tx) = SessionEngine::new_managed();
+        let projection = SessionEngineProjection {
+            session_id: session_id.clone(),
+            session_title: None,
+            model_id: "openai/gpt-5".to_string(),
+            model_label: "GPT-5".to_string(),
+            permission_mode_label: "default".to_string(),
+            fast_mode_tier: None,
+            api_key_configured: true,
+            fake_client: None,
+            redact_enabled: false,
+        };
+        let (engine, ctrl_rx, event_tx) =
+            SessionEngine::new_managed(factory_manager.clone(), projection.clone());
         handles_for_factory
             .lock()
             .unwrap()
-            .insert(session_id.clone(), (ctrl_rx, event_tx));
+            .insert(session_id, (ctrl_rx, event_tx));
         Ok(StartedSession {
             engine,
-            projection: crate::session::SessionEngineProjection {
-                session_id,
-                session_title: None,
-                model_id: "openai/gpt-5".to_string(),
-                model_label: "GPT-5".to_string(),
-                permission_mode_label: "default".to_string(),
-                fast_mode_tier: None,
-                api_key_configured: true,
-                fake_client: None,
-                redact_enabled: false,
-            },
+            projection,
             reasoning_effort: None,
             restored: None,
             models: Vec::new(),
@@ -5456,7 +5531,9 @@ async fn session_list_stays_available_after_closing_or_deleting_the_last_instanc
         skills: Vec::new(),
         models: Vec::new(),
     };
-    let sessions = SessionManager::new(engine1, initial, push.clone(), Some(factory));
+    let (engine1, _ctrl_rx1, _event_tx1) =
+        SessionEngine::new_managed(manager, test_projection(&initial));
+    let sessions = WebSessions::new(engine1, initial, push.clone(), Some(factory));
     let router = build_router(AppState {
         auth,
         sessions: sessions.clone(),
@@ -5559,6 +5636,17 @@ async fn session_list_stays_available_after_closing_or_deleting_the_last_instanc
         .unwrap();
     assert_eq!(delete_resp.status(), StatusCode::NO_CONTENT);
     assert!(!session_1_path.exists());
+    assert_eq!(
+        list_stream.next("session_status_changed").await["active"],
+        true
+    );
+    assert_eq!(
+        list_stream.next("session_status_changed").await["active"],
+        false
+    );
+    let deleted = list_stream.next("session_status_changed").await;
+    assert_eq!(deleted["session_id"], "sess-1");
+    assert_eq!(deleted["deleted"], true);
     let state = client
         .get(&state_url)
         .bearer_auth(&token)
@@ -5644,9 +5732,18 @@ async fn session_list_stays_available_after_closing_or_deleting_the_last_instanc
         .await
         .unwrap();
     assert_eq!(close.status(), StatusCode::NO_CONTENT);
-    assert!(sessions.live_session_summaries().is_empty());
+    assert!(sessions.bridge_for(None).is_err());
     assert_eq!(stream.next("session_status_changed").await["active"], false);
-    assert_eq!(stream.next("session_list").await["sessions"], json!([]));
+    let empty: Value = client
+        .get(format!("{base_url}/v1/sessions"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty["sessions"], json!([]));
     sessions.shutdown();
     sessions.join().await;
     server_task.abort();

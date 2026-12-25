@@ -15,7 +15,7 @@ use crate::fake::FakeClient;
 use crate::guidance::skills::SkillCard;
 use crate::permission::PermissionMode;
 use crate::request_builder::{ModelReasoningEffort, ModelRequestMetadata};
-use crate::session::archive::merged_session_summaries;
+use crate::session::SessionScope;
 use crate::session::{
     InteractionId, PermissionRequestEvent, PermissionResponse, SessionCommand, SessionEngine,
     SessionEngineIngress, SessionEngineProjection, SessionManager, SessionTransportEvent,
@@ -424,9 +424,9 @@ pub async fn run_repl(
                     );
                 }
             }
-            ReplCommand::Sessions => print_sessions(&sessions_dir, &t)?,
+            ReplCommand::Sessions => print_sessions(ingress.manager(), &t)?,
             ReplCommand::ResumeShow => {
-                print_sessions(&sessions_dir, &t)?;
+                print_sessions(ingress.manager(), &t)?;
                 println!("{}", t.t("cli.resume_hint"));
             }
             ReplCommand::Resume(session_id) => {
@@ -2122,15 +2122,16 @@ fn print_repl_help(t: &Translator) {
     println!("  /sessions                {}", t.t("cli.sessions_help"));
 }
 
-fn print_sessions(base_dir: &Path, t: &Translator) -> Result<()> {
-    let sessions = merged_session_summaries(base_dir)?;
+fn print_sessions(manager: &SessionManager, t: &Translator) -> Result<()> {
+    let sessions = manager.list(SessionScope::All)?;
 
     if sessions.is_empty() {
         println!("{}", t.t("cli.no_sessions"));
         return Ok(());
     }
 
-    for session in sessions {
+    for item in sessions {
+        let session = item.summary;
         let model = session.model.unwrap_or_else(|| t.t("cli.unknown"));
         let first = session
             .first_timestamp_ms

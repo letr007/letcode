@@ -41,10 +41,12 @@ pub mod interrupt;
 pub(crate) mod jev_review;
 pub(crate) mod journal;
 pub mod lifecycle;
+mod list;
 mod manager;
 mod navigation;
 pub(crate) mod output;
 pub mod ports;
+mod query;
 mod queue;
 mod recorder;
 pub mod restore;
@@ -82,6 +84,9 @@ pub(crate) use recorder::{ContextScopeState, TranscriptRecorder, sync_recorder_b
 pub(crate) use interaction::{InteractionError, InteractionId, InteractionOutcome};
 pub(crate) use lifecycle::configured_sessions_dir;
 pub use lifecycle::{prepare_new_session_package, resolve_session_prefix, set_sessions_dir};
+pub(crate) use list::{
+    SessionListItem, SessionListSubscription, SessionListUpdate, SessionScope, SessionStatus,
+};
 pub(crate) use manager::SessionManager;
 pub use ports::SessionCommandHandler;
 pub(crate) use queue::{SessionQueue, SessionQueueItem, SessionSetting};

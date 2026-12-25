@@ -1,10 +1,13 @@
 use super::engine::{SessionEngineCommand, SessionEngineControl, SessionEngineProjection};
 use super::handle::SessionClosed;
+use super::list::Directory;
+use super::manager::CloseReason;
 use super::output::OutputState;
 use super::tasks::{SessionTaskKind, SessionTaskStatus, SessionTasks};
 use super::{InteractionId, SessionResumeSource, SessionTransportEvent};
 use super::{SessionQueue, SessionQueueItem};
 use crate::agent::Agent;
+use crate::event_store::{TranscriptRecord, unix_timestamp_ms};
 use crate::request_builder::ModelReasoningEffort;
 use crate::runtime_context::RuntimeActiveContext;
 use std::collections::BTreeMap;
@@ -20,6 +23,10 @@ pub(crate) struct SessionView {
     pub runtime_context: Option<RuntimeActiveContext>,
     pub reasoning_effort: Option<ModelReasoningEffort>,
     pub running: bool,
+    pub(super) compacting: bool,
+    pub(super) has_content: bool,
+    pub(super) updated_at_ms: u128,
+    pub(super) starting_prompt: bool,
     pub queue: SessionQueue,
     pub output: OutputState,
     pub tasks: SessionTasks,
@@ -35,6 +42,10 @@ impl SessionView {
             runtime_context: None,
             reasoning_effort: None,
             running: false,
+            compacting: false,
+            has_content: false,
+            updated_at_ms: unix_timestamp_ms(),
+            starting_prompt: false,
             queue: Default::default(),
             output: OutputState::default(),
             tasks: SessionTasks::default(),
@@ -68,14 +79,35 @@ impl SessionView {
         view
     }
 
+    pub(super) fn restore_history(&mut self, records: &[TranscriptRecord]) {
+        self.has_content = records
+            .iter()
+            .any(|record| record.event.is_session_content());
+        if let Some(last) = records.last() {
+            self.updated_at_ms = last.timestamp_ms;
+        }
+    }
+
     fn apply(&mut self, event: &SessionTransportEvent) {
         use SessionTransportEvent::*;
         self.output.apply(event);
         self.tasks.apply(event, &self.projection.session_id);
         match event {
-            TurnStarted | ManualCompactionStarted => self.running = true,
+            TurnStarted => self.running = true,
+            ManualCompactionStarted | CompactionStarted => self.compacting = true,
+            CompactionCommitted { .. }
+            | CompactionNoProgress { .. }
+            | CompactionFailed
+            | CompactionCancelled => {
+                self.compacting = false;
+            }
+            UserMessage(_) | AssistantPersisted { .. } => {
+                self.has_content = true;
+                self.updated_at_ms = unix_timestamp_ms();
+            }
             TurnFinished { .. } => {
                 self.running = false;
+                self.compacting = false;
                 self.tools.clear();
             }
             ToolPending(pending) => {
@@ -92,6 +124,8 @@ impl SessionView {
             }
             ToolBatchFinished => self.tools.clear(),
             UserShellStarted { id, .. } => {
+                self.has_content = true;
+                self.updated_at_ms = unix_timestamp_ms();
                 self.user_shells.insert(id.clone(), event.clone());
             }
             UserShellFinished { id, .. } => {
@@ -100,7 +134,9 @@ impl SessionView {
             SessionTitleUpdated { session_id, title }
                 if session_id == &self.projection.session_id =>
             {
-                self.projection.session_title = Some(title.clone());
+                self.updated_at_ms = unix_timestamp_ms();
+                self.projection.session_title =
+                    Some(crate::redact::restore_session_text(session_id, title));
             }
             ModelChanged { model_id } => self.projection.model_id = model_id.clone(),
             PermissionModeChanged { mode } => self.projection.permission_mode_label = mode.clone(),
@@ -158,7 +194,7 @@ pub(super) struct Published {
     view: SessionView,
     subscribers: Vec<Subscriber>,
     closed: bool,
-    starting_prompt: bool,
+    directory: Option<Directory>,
 }
 
 #[derive(Clone)]
@@ -166,6 +202,37 @@ pub(crate) struct Publication(Arc<Mutex<Published>>);
 
 impl Published {
     fn broadcast(&mut self, event: SessionTransportEvent) {
+        use SessionTransportEvent::*;
+        if let Some(directory) = &self.directory
+            && matches!(
+                &event,
+                TurnStarted
+                    | TurnFinished { .. }
+                    | UserMessage(_)
+                    | AssistantPersisted { .. }
+                    | SessionTitleUpdated { .. }
+                    | ModelChanged { .. }
+                    | QueueChanged(_)
+                    | QueuedPromptAccepted { .. }
+                    | UserShellStarted { .. }
+                    | UserShellFinished { .. }
+                    | PermissionRequested { .. }
+                    | QuestionRequested { .. }
+                    | ChildPermissionRequested { .. }
+                    | ChildQuestionRequested { .. }
+                    | InteractionEnded { .. }
+                    | CompactionStarted
+                    | ManualCompactionStarted
+                    | CompactionCommitted { .. }
+                    | CompactionNoProgress { .. }
+                    | CompactionFailed
+                    | CompactionCancelled
+                    | SessionStarted { .. }
+                    | SessionResumed { .. }
+            )
+        {
+            directory.update(&self.view);
+        }
         self.subscribers
             .retain(|subscriber| !subscriber.tx.is_closed());
         if let Some((last, others)) = self.subscribers.split_last() {
@@ -212,7 +279,10 @@ impl Publication {
         control: SessionEngineControl,
     ) -> Result<bool, SessionClosed> {
         let mut state = self.0.lock().expect("session publication poisoned");
-        let queued = state.view.running || state.starting_prompt || !state.view.queue.is_empty();
+        let queued = state.view.running
+            || state.view.compacting
+            || state.view.starting_prompt
+            || !state.view.queue.is_empty();
         let pending = match &control {
             SessionEngineControl::Command(command) => SessionQueueItem::pending(command),
             _ => None,
@@ -238,8 +308,14 @@ impl Publication {
             view,
             subscribers: Vec::new(),
             closed: false,
-            starting_prompt: false,
+            directory: None,
         })))
+    }
+
+    pub(super) fn attach(&self, directory: Directory) {
+        let mut state = self.0.lock().expect("session publication poisoned");
+        directory.update(&state.view);
+        state.directory = Some(directory);
     }
 
     pub(super) fn subscribe(&self, follow_selection: bool) -> SessionSubscription {
@@ -272,22 +348,31 @@ impl Publication {
                     .collect(),
             );
         }
-        state.starting_prompt = false;
+        if let Some(directory) = &state.directory {
+            directory.inactive(&state.view.projection.session_id, false);
+        }
         state.view = view;
+        if let Some(directory) = &state.directory {
+            directory.update(&state.view);
+        }
         if changed {
             state.queue_changed();
         }
     }
 
-    pub(super) fn close(&self, failure: Option<&str>) {
+    pub(super) fn close(&self, reason: CloseReason<'_>) -> bool {
         let mut state = self.0.lock().expect("session publication poisoned");
+        if matches!(reason, CloseReason::Delete) && (state.view.running || state.view.compacting) {
+            return false;
+        }
         state.closed = true;
-        if let Some(failure) = failure {
+        if let CloseReason::LogFailure(failure) = reason {
             state.broadcast(SessionTransportEvent::Error(super::ErrorEvent::new(
                 failure,
             )));
         }
         state.subscribers.clear();
+        true
     }
 
     pub(super) fn task_status(&self, kind: SessionTaskKind, id: &str) -> Option<SessionTaskStatus> {
@@ -312,12 +397,12 @@ impl Publication {
         update(&mut state.view);
         let remove_prompt = match &event {
             SessionTransportEvent::QueuedPromptAccepted { prompt } => {
-                state.starting_prompt = true;
+                state.view.starting_prompt = true;
                 Some(prompt.id.clone())
             }
             SessionTransportEvent::PromptCancelled { submission_id } => Some(submission_id.clone()),
             SessionTransportEvent::TurnStarted | SessionTransportEvent::TurnFinished { .. } => {
-                state.starting_prompt = false;
+                state.view.starting_prompt = false;
                 None
             }
             _ => None,

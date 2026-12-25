@@ -3,25 +3,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Result;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 
 use crate::session::settings::{InvalidInitialSetting, SessionInitialSettings};
-use crate::session::{SessionEngine, SessionFactory, SessionLaunch, StartedSession};
+use crate::session::{
+    SessionEngine, SessionFactory, SessionLaunch, SessionManager, StartedSession,
+};
 
 use super::bridge::{ServerBridge, ServerInitialState};
-use super::protocol::{
-    ApiError, PermissionDecisionKind, SessionActivatedResponse, SessionRunStatus,
-    SessionStatusChange, SessionSummaryView, SkillCardView,
-};
+use super::protocol::{ApiError, PermissionDecisionKind, SessionActivatedResponse, SkillCardView};
 use super::push::PushManager;
-
-pub(super) const GLOBAL_BROADCAST_CAPACITY: usize = 256;
-
-#[derive(Clone)]
-pub(super) enum ListUpdate {
-    Status(Arc<SessionStatusChange>),
-    Refresh,
-}
 
 struct ManagedSession {
     bridge: Arc<ServerBridge>,
@@ -51,21 +42,21 @@ struct SessionTemplate {
     push: Arc<PushManager>,
 }
 
-pub(crate) struct SessionManager {
+pub(crate) struct WebSessions {
     sessions: RwLock<HashMap<String, ManagedSession>>,
     default_session_id: RwLock<Option<String>>,
     closing: Mutex<HashMap<String, watch::Receiver<bool>>>,
     factory: Option<SessionFactory>,
     template: Option<SessionTemplate>,
-    global_tx: broadcast::Sender<ListUpdate>,
+    pub(super) manager: SessionManager,
     shutdown_tx: watch::Sender<bool>,
 }
 
-impl SessionManager {
+impl WebSessions {
     #[cfg(test)]
     pub(crate) fn from_single(bridge: Arc<ServerBridge>) -> Arc<Self> {
         let initial_id = bridge.current_session_id();
-        let global_tx = bridge.global_tx.clone();
+        let manager = bridge.session_manager();
         let (shutdown_tx, _) = watch::channel(false);
         let mut sessions = HashMap::new();
         sessions.insert(
@@ -81,7 +72,7 @@ impl SessionManager {
             closing: Mutex::new(HashMap::new()),
             factory: None,
             template: None,
-            global_tx,
+            manager,
             shutdown_tx,
         });
         bridge.attach(&manager);
@@ -94,7 +85,6 @@ impl SessionManager {
         push: Arc<PushManager>,
         factory: Option<SessionFactory>,
     ) -> Arc<Self> {
-        let (global_tx, _) = broadcast::channel(GLOBAL_BROADCAST_CAPACITY);
         let (shutdown_tx, _) = watch::channel(false);
         let template = SessionTemplate {
             workspace_dir: initial.workspace_dir.clone(),
@@ -103,9 +93,9 @@ impl SessionManager {
         };
         let session_id = initial.session_id.clone();
         let ingress = engine.take_ingress();
+        let manager = ingress.manager().clone();
         let event_rx = engine.take_event_egress().into_receiver();
-        let bridge =
-            ServerBridge::start_with_shared(ingress, event_rx, initial, push, global_tx.clone());
+        let bridge = ServerBridge::start(ingress, event_rx, initial, push);
         let mut sessions = HashMap::new();
         sessions.insert(
             session_id.clone(),
@@ -120,7 +110,7 @@ impl SessionManager {
             closing: Mutex::new(HashMap::new()),
             factory,
             template: Some(template),
-            global_tx,
+            manager,
             shutdown_tx,
         });
         bridge.attach(&manager);
@@ -209,7 +199,6 @@ impl SessionManager {
 
         let (_, bridge) = self.register_spawned_session(spawned)?;
         let snapshot = bridge.snapshot();
-        bridge.notify_global_status();
         Ok(Some(snapshot.into()))
     }
 
@@ -252,7 +241,6 @@ impl SessionManager {
 
         let (_, bridge) = self.register_spawned_session(spawned)?;
         let snapshot = bridge.snapshot();
-        bridge.notify_global_status();
         Ok(Some(snapshot.into()))
     }
 
@@ -289,13 +277,7 @@ impl SessionManager {
         );
         let ingress = spawned.engine.take_ingress();
         let event_rx = spawned.engine.take_event_egress().into_receiver();
-        let bridge = ServerBridge::start_with_shared(
-            ingress,
-            event_rx,
-            initial,
-            template.push.clone(),
-            self.global_tx.clone(),
-        );
+        let bridge = ServerBridge::start(ingress, event_rx, initial, template.push.clone());
         if let Some(restored) = spawned.restored {
             bridge.apply_resumed_metadata(restored);
         }
@@ -414,12 +396,8 @@ impl SessionManager {
         match removal {
             Removal::Close(instance_id) => entry.bridge.ensure_instance(instance_id)?,
             Removal::Exited(bridge) if !Arc::ptr_eq(&entry.bridge, bridge) => return Ok(None),
-            Removal::Delete if entry.bridge.status() != SessionRunStatus::Idle => {
-                return Err(ApiError::conflict(
-                    "cannot delete a session while a turn or compaction is running",
-                ));
-            }
-            Removal::Delete | Removal::Exited(_) => {}
+            Removal::Delete => entry.bridge.close_for_delete()?,
+            Removal::Exited(_) => {}
         }
         let key = key.clone();
         let removed = sessions.remove(&key).expect("matched session must exist");
@@ -430,50 +408,16 @@ impl SessionManager {
         if default_id.as_ref() == Some(&key) {
             *default_id = sessions.keys().next().cloned();
         }
-        removed.bridge.shutdown();
-        self.notify_inactive(id, false);
+        if !matches!(removal, Removal::Delete) {
+            removed.bridge.shutdown();
+        }
         let (finished, done) = watch::channel(false);
         closing.insert(id.to_owned(), done.clone());
-        let refresh = !matches!(removal, Removal::Delete) && !removed.bridge.has_content();
-        let updates = self.global_tx.clone();
         tokio::spawn(async move {
             removed.join().await;
-            if refresh {
-                let _ = updates.send(ListUpdate::Refresh);
-            }
             finished.send_replace(true);
         });
         Ok(Some(done))
-    }
-
-    pub(super) fn notify_inactive(&self, id: &str, deleted: bool) {
-        let _ = self
-            .global_tx
-            .send(ListUpdate::Status(Arc::new(SessionStatusChange {
-                session_id: id.to_owned(),
-                status: SessionRunStatus::Idle,
-                title: None,
-                pending_permissions_count: 0,
-                pending_questions_count: 0,
-                active: false,
-                deleted,
-                session: None,
-            })));
-    }
-
-    pub(crate) fn live_session_summaries(&self) -> HashMap<String, SessionSummaryView> {
-        let sessions = self.sessions.read().expect("sessions lock poisoned");
-        sessions
-            .values()
-            .map(|entry| {
-                let summary = entry.bridge.summary();
-                (summary.id.clone(), summary)
-            })
-            .collect()
-    }
-
-    pub(super) fn subscribe_global(&self) -> broadcast::Receiver<ListUpdate> {
-        self.global_tx.subscribe()
     }
 
     pub(crate) fn subscribe_shutdown(&self) -> watch::Receiver<bool> {

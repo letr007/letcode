@@ -41,7 +41,7 @@ impl ModelSummary {
         }
     }
 
-    fn from_catalog_entry(entry: &ModelCatalogEntry) -> Self {
+    pub(super) fn from_catalog_entry(entry: &ModelCatalogEntry) -> Self {
         Self::new(
             entry.id.clone(),
             entry.label.clone(),

@@ -213,7 +213,7 @@ Session 根据命令和执行结果生成事件，指定所属会话和分支，
 
 调用方通过 `SessionHandle` 查询绑定实例的当前视图、排队输入、活动任务和待处理交互。
 
-调用方通过 SessionManager 按 `SessionId` 查询会话记录。SessionManager 从 EventStore 读取已提交的事件，按需调用 Projection 生成历史消息、分支树或子会话记录。[历史检索工具](context-history.md#历史检索与原文展开)通过同一查询路径取得指定分支和游标范围内的内容。
+调用方通过 SessionManager 按 `SessionId` 查询会话记录。SessionManager 读取 EventStore 已提交的事件，按需调用 Projection 生成历史消息、分支树或子会话记录。查询归档时，EventStore 直接读取压缩日志，主会话和子会话仍保留在归档中。[历史检索工具](context-history.md#历史检索与原文展开)通过同一查询路径取得指定分支和游标范围内的内容。
 
 当前回合的实时用量随[会话事件](#原子订阅)发布。单个会话的历史用量和跨会话统计都由 [Observability](observability.md#用量与缓存) 直接提供。
 
@@ -422,6 +422,8 @@ SessionManager 从 EventStore 的[会话索引](storage.md#会话发现索引)�
 ## 当前源码入口
 
 - `src/session/manager.rs` 绑定工作区和会话目录，管理活动实例的登记、查找、替换和关闭。
+- `src/session/list.rs` 合并历史摘要和活动实例状态，向订阅方发布工作区的列表变化。
+- `src/session/query.rs` 查询主会话和子会话的已提交记录，按会话标识删除历史。
 - `src/session/startup.rs` 根据配置和初始设置创建主会话，恢复已有会话的历史与运行状态。
 - `src/session/handle.rs` 将命令和详情订阅绑定到指定的会话实例。
 - `src/session/subscription.rs` 维护会话视图，按发布顺序向订阅方交付事件。

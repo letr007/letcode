@@ -1,6 +1,7 @@
 use super::engine::SessionEngineControl;
 use super::handle::{Endpoint, SessionClosed, SessionHandle, SessionInstanceId};
 use super::interaction::PendingInteractions;
+use super::list::Directory;
 use super::subscription::SessionView;
 use crate::workspace::Workspace;
 use std::collections::HashMap;
@@ -9,6 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 type Registry = HashMap<String, Weak<Endpoint>>;
+
+#[derive(Clone, Copy)]
+pub(super) enum CloseReason<'a> {
+    Requested,
+    Delete,
+    LogFailure(&'a str),
+    Exited,
+}
 
 pub(super) fn next_id() -> u128 {
     static PROCESS: LazyLock<u64> = LazyLock::new(|| getrandom::u64().expect("process identifier"));
@@ -21,6 +30,7 @@ pub(crate) struct SessionManager {
     workspace: Arc<Workspace>,
     sessions_dir: Arc<Path>,
     sessions: Arc<Mutex<Registry>>,
+    pub(super) directory: Directory,
     pub(super) interactions: PendingInteractions,
 }
 
@@ -43,6 +53,7 @@ impl std::fmt::Debug for SessionManager {
 impl SessionManager {
     pub(crate) fn new(workspace: Arc<Workspace>, sessions_dir: PathBuf) -> Self {
         Self {
+            directory: Directory::new(workspace.root().to_string_lossy().into_owned()),
             workspace,
             sessions_dir: sessions_dir.into(),
             sessions: Default::default(),
@@ -60,10 +71,9 @@ impl SessionManager {
 
     pub(super) fn register(&self, endpoint: Endpoint) -> SessionHandle {
         let endpoint = Arc::new(endpoint);
-        self.sessions
-            .lock()
-            .expect("session registry poisoned")
-            .insert(endpoint.session_id.clone(), Arc::downgrade(&endpoint));
+        let mut sessions = self.sessions.lock().expect("session registry poisoned");
+        sessions.insert(endpoint.session_id.clone(), Arc::downgrade(&endpoint));
+        endpoint.publication.attach(self.directory.clone());
         SessionHandle(endpoint)
     }
 
@@ -96,6 +106,7 @@ impl SessionManager {
         current.0.publication.replace(view);
         let endpoint = Arc::new(Endpoint {
             manager: self.clone(),
+            transcript: current.0.transcript.clone(),
             session_id: id,
             instance_id: SessionInstanceId::new(),
             publication: current.0.publication.clone(),
@@ -109,37 +120,39 @@ impl SessionManager {
     }
 
     pub(crate) fn close(&self, handle: &SessionHandle) -> Result<(), SessionClosed> {
-        self.stop(handle, None)
+        self.stop(handle, CloseReason::Requested).map(|_| ())
+    }
+
+    pub(crate) fn close_for_delete(&self, handle: &SessionHandle) -> Result<bool, SessionClosed> {
+        self.stop(handle, CloseReason::Delete)
+    }
+
+    pub(super) fn release(&self, handle: &SessionHandle) {
+        let _ = self.stop(handle, CloseReason::Exited);
     }
 
     pub(super) fn stop(
         &self,
         handle: &SessionHandle,
-        failure: Option<&str>,
-    ) -> Result<(), SessionClosed> {
-        self.unregister(handle, failure)?;
-        handle
-            .0
-            .control
-            .send(SessionEngineControl::Shutdown)
-            .map_err(|_| SessionClosed)
-    }
-
-    pub(super) fn release(&self, handle: &SessionHandle) {
-        let _ = self.unregister(handle, None);
-    }
-
-    fn unregister(
-        &self,
-        handle: &SessionHandle,
-        failure: Option<&str>,
-    ) -> Result<(), SessionClosed> {
+        reason: CloseReason<'_>,
+    ) -> Result<bool, SessionClosed> {
         let mut sessions = self.sessions.lock().expect("session registry poisoned");
         ensure_active(&sessions, handle)?;
+        if !handle.0.publication.close(reason) {
+            return Ok(false);
+        }
         sessions.remove(handle.id());
         handle.0.interactions.close();
-        handle.0.publication.close(failure);
-        Ok(())
+        self.directory.inactive(handle.id(), false);
+        drop(sessions);
+        if !matches!(reason, CloseReason::Exited) {
+            handle
+                .0
+                .control
+                .send(SessionEngineControl::Shutdown)
+                .map_err(|_| SessionClosed)?;
+        }
+        Ok(true)
     }
 }
 

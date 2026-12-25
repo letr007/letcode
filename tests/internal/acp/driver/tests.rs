@@ -12,7 +12,7 @@ use tokio::sync::oneshot;
 
 use crate::acp::session_state::SessionSettings;
 use crate::request_builder::ModelReasoningEffort;
-use crate::session::TurnOutcome;
+use crate::session::{SessionEngine, TurnOutcome};
 use crate::tool::QuestionOption;
 
 /// `bGV0Y29kZQ==` is "letcode".
@@ -420,16 +420,23 @@ fn a_declined_or_cancelled_form_leaves_the_questions_unanswered() {
 /// test exercises directly.
 fn driver(elicitation_forms: bool) -> Driver {
     let settings = SessionSettings::new(Vec::new(), None);
-    let mut driver = Driver::new(
+    Driver::new(
         "session-1".to_string(),
         SessionState::new("auto", "test/model", &settings),
-        SessionLocations {
-            sessions_dir: PathBuf::from("sessions"),
-            workspace_dir: PathBuf::from("workspace"),
-        },
-    );
-    driver.elicitation_forms = elicitation_forms;
-    driver
+        elicitation_forms,
+    )
+}
+
+async fn drive_events(
+    driver: &mut Driver,
+    connection: &ConnectionTo<Client>,
+    ingress: &SessionEngineIngress,
+    events: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
+) -> Result<(), Error> {
+    while let Some(event) = std::future::poll_fn(|cx| driver.poll_event(cx, events)).await {
+        driver.handle_event(connection, ingress.manager(), event)?;
+    }
+    Ok(())
 }
 
 async fn ask_over_acp(
@@ -448,14 +455,13 @@ async fn ask_over_acp(
             let (_engine, ingress, _egress) = SessionEngine::new();
             let mut driver = driver(elicitation_forms);
             let (events, mut event_rx) = mpsc::unbounded_channel();
-            let (_requests, mut request_rx) = mpsc::unbounded_channel();
             let request = question_request();
             let id = ingress.manager().test_question(answers_tx, &request);
             events
                 .send(SessionTransportEvent::QuestionRequested { request, id })
                 .unwrap();
             tokio::select! {
-                result = driver.drive(&connection, &ingress, &mut event_rx, &mut request_rx) => {
+                result = drive_events(&mut driver, &connection, &ingress, &mut event_rx) => {
                     result?;
                     panic!("driver stopped before the question was answered");
                 }
@@ -508,9 +514,8 @@ mod integration_tests {
                     .on_receive_request(
                         async move |request: PromptRequest, responder, _connection| {
                             requests_tx
-                                .send(DriverRequest::Prompt {
-                                    session_id: request.session_id,
-                                    content: prompt_content(&request.prompt)?,
+                                .send(SessionRequest::Prompt {
+                                    prompt: request.prompt,
                                     responder,
                                 })
                                 .map_err(Error::into_internal_error)?;
@@ -522,7 +527,7 @@ mod integration_tests {
                         let (_engine, ingress, _egress) = SessionEngine::new();
                         let mut driver = driver(false);
                         let request = requests_rx.recv().await.unwrap();
-                        driver.handle_request(&connection, &ingress, request)?;
+                        assert!(driver.handle_request(&ingress, request).is_none());
                         for event in [
                             SessionTransportEvent::CompactionCommitted { summary: None },
                             SessionTransportEvent::CompactionNoProgress {
@@ -535,7 +540,7 @@ mod integration_tests {
                             SessionTransportEvent::Error(ErrorEvent::new("peer error")),
                             SessionTransportEvent::Done,
                         ] {
-                            driver.handle_event(&connection, &ingress, event)?;
+                            driver.handle_event(&connection, ingress.manager(), event)?;
                             assert!(
                                 driver
                                     .pending_command
@@ -545,12 +550,16 @@ mod integration_tests {
                         }
                         driver.handle_event(
                             &connection,
-                            &ingress,
+                            ingress.manager(),
                             SessionTransportEvent::ManualCompactionStarted,
                         )?;
                         assert!(driver.pending_command.as_ref().unwrap().accepted);
-                        driver.handle_event(&connection, &ingress, result)?;
-                        driver.handle_event(&connection, &ingress, SessionTransportEvent::Done)?;
+                        driver.handle_event(&connection, ingress.manager(), result)?;
+                        driver.handle_event(
+                            &connection,
+                            ingress.manager(),
+                            SessionTransportEvent::Done,
+                        )?;
                         assert!(driver.pending_command.is_none());
                         connection.incoming_closed().await;
                         Ok(())
@@ -638,7 +647,6 @@ mod integration_tests {
                 let (_engine, ingress, _egress) = SessionEngine::new();
                 let mut driver = driver(true);
                 let (events, mut event_rx) = mpsc::unbounded_channel();
-                let (_requests, mut request_rx) = mpsc::unbounded_channel();
                 let manager = ingress.manager();
                 let request = question_request();
                 let (child_tx, child_rx) = oneshot::channel();
@@ -665,7 +673,7 @@ mod integration_tests {
                     Ok(())
                 };
                 tokio::select! {
-                    result = driver.drive(&connection, &ingress, &mut event_rx, &mut request_rx) => {
+                    result = drive_events(&mut driver, &connection, &ingress, &mut event_rx) => {
                         result?;
                         panic!("driver stopped before the parent form was answered");
                     }
@@ -705,11 +713,9 @@ mod integration_tests {
                     {
                         let requests_tx = requests_tx.clone();
                         async move |request: PromptRequest, responder, _connection| {
-                            let content = prompt_content(&request.prompt)?;
                             requests_tx
-                                .send(DriverRequest::Prompt {
-                                    session_id: request.session_id,
-                                    content,
+                                .send(SessionRequest::Prompt {
+                                    prompt: request.prompt,
                                     responder,
                                 })
                                 .map_err(Error::into_internal_error)?;
@@ -722,13 +728,17 @@ mod integration_tests {
                     let (mut engine, ingress, _egress) = SessionEngine::new();
                     let mut driver = driver(false);
                     let request = requests_rx.recv().await.expect("the client sent a prompt");
-                    driver.handle_request(&connection, &ingress, request)?;
+                    assert!(driver.handle_request(&ingress, request).is_none());
                     driver.handle_event(
                         &connection,
-                        &ingress,
+                        ingress.manager(),
                         SessionTransportEvent::Error(ErrorEvent::new("peer failed")),
                     )?;
-                    driver.handle_event(&connection, &ingress, SessionTransportEvent::Done)?;
+                    driver.handle_event(
+                        &connection,
+                        ingress.manager(),
+                        SessionTransportEvent::Done,
+                    )?;
                     assert!(
                         driver
                             .turn
@@ -741,7 +751,7 @@ mod integration_tests {
                     else {
                         panic!("expected prompt command");
                     };
-                    driver.cancel(&ingress, SessionId::new("session-1"));
+                    driver.cancel(&ingress);
                     assert!(driver.turn.is_some());
                     assert!(matches!(
                         engine.recv_control().await,
@@ -751,17 +761,17 @@ mod integration_tests {
                     ));
                     driver.handle_event(
                         &connection,
-                        &ingress,
+                        ingress.manager(),
                         SessionTransportEvent::QueuedPromptAccepted { prompt },
                     )?;
                     driver.handle_event(
                         &connection,
-                        &ingress,
+                        ingress.manager(),
                         SessionTransportEvent::TurnFinished {
                             outcome: TurnOutcome::Interrupted,
                         },
                     )?;
-                    driver.cancel(&ingress, SessionId::new("session-1"));
+                    driver.cancel(&ingress);
                     assert!(matches!(
                         engine.try_recv_control(),
                         Err(mpsc::error::TryRecvError::Empty)

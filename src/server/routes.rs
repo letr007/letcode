@@ -24,16 +24,18 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
 use crate::event_store::{
-    TranscriptEvent, TranscriptRecord, read_child_session_records_allow_partial_tail, read_records,
+    TranscriptEvent, TranscriptRecord, read_child_session_records_allow_partial_tail,
 };
 use crate::projection::{
     SessionContextCursor, SessionHistoryEntryKind, project_session_history_tree,
     selected_source_records,
 };
-use crate::session::archive::{delete_session_family, merged_session_summaries};
 use crate::session::child_view::project_session_members;
 use crate::session::lifecycle::ResolveSessionError;
-use crate::session::resolve_session_prefix;
+use crate::session::{
+    SessionListSubscription, SessionListUpdate, SessionManager, SessionScope,
+    resolve_session_prefix,
+};
 use crate::user_content::{
     AttachmentMedia, MAX_BINARY_ATTACHMENT_BYTES, UserAttachment, UserMessageContent,
     UserMessagePart,
@@ -46,7 +48,7 @@ use super::auth::{
     random_token,
 };
 use super::bridge::{ReplayResult, ServerBridge};
-use super::manager::{ListUpdate, SessionManager};
+use super::manager::WebSessions;
 use super::protocol::{
     AgentsCatalogResponse, ApiError, AttachmentUploadResponse, ChildSessionMessagesResponse,
     ChildSessionView, ChildSessionsResponse, ConfigEdits, ConfigEntryView, ConfigSnapshotResponse,
@@ -56,10 +58,9 @@ use super::protocol::{
     ProviderModelsResponse, PushSubscriptionRequest, PushUnsubscribeRequest, QuestionAnswerRequest,
     RemoteModelView, RenameSessionRequest, RetryMessageRequest, SelectHistoryRequest,
     SelectHistoryResponse, SessionHistoryResponse, SessionListResponse, SessionMessagesResponse,
-    SessionRunStatus, SessionSummaryView, ShellListResponse, ShellStatus, ShellView,
-    SubagentResultView, SubmitPromptRequest, SubmitShellRequest, UpdateConfigRequest,
-    UpdateExpertModelsRequest, UpdateSettingsRequest, UpsertProviderRequest,
-    VapidPublicKeyResponse,
+    SessionStatusChange, ShellListResponse, ShellStatus, ShellView, SubagentResultView,
+    SubmitPromptRequest, SubmitShellRequest, UpdateConfigRequest, UpdateExpertModelsRequest,
+    UpdateSettingsRequest, UpsertProviderRequest, VapidPublicKeyResponse,
 };
 use super::push::PushManager;
 
@@ -72,7 +73,7 @@ const MAX_MESSAGES_LIMIT: usize = 200;
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub auth: Arc<AuthManager>,
-    pub sessions: Arc<SessionManager>,
+    pub sessions: Arc<WebSessions>,
     #[cfg(test)]
     pub push: Arc<PushManager>,
     pub attachments: Arc<AttachmentStore>,
@@ -472,17 +473,16 @@ async fn ensure_session_id_in_workspace(
         }
         return Ok(());
     }
-    let sessions_dir = state.sessions_dir.clone();
+    let manager = state.sessions.manager.clone();
     let query = session_id.to_string();
-    let workspace =
-        tokio::task::spawn_blocking(move || session_record_workspace(&sessions_dir, &query))
-            .await
-            .map_err(|error| {
-                ApiError::internal(format!("session workspace check join failed: {error}"))
-            })?
-            .map_err(|error| {
-                ApiError::internal(format!("failed to resolve session workspace: {error:#}"))
-            })?;
+    let workspace = tokio::task::spawn_blocking(move || session_record_workspace(&manager, &query))
+        .await
+        .map_err(|error| {
+            ApiError::internal(format!("session workspace check join failed: {error}"))
+        })?
+        .map_err(|error| {
+            ApiError::internal(format!("failed to resolve session workspace: {error:#}"))
+        })?;
     if let Some(workspace) = workspace
         && workspace != expected
     {
@@ -502,29 +502,22 @@ fn session_ids_from_params(params: &HashMap<String, String>) -> Vec<String> {
     ids
 }
 
-fn session_record_workspace(sessions_dir: &Path, query: &str) -> anyhow::Result<Option<String>> {
-    let resolved = if sessions_dir.join(format!("{query}.jsonl")).is_file() {
-        query.to_string()
-    } else {
-        match resolve_session_prefix(sessions_dir, query) {
-            Ok(session_id) => session_id,
-            Err(ResolveSessionError::ListFailed(error)) => return Err(error),
-            Err(_) => return Ok(None),
-        }
+fn session_record_workspace(
+    manager: &SessionManager,
+    query: &str,
+) -> anyhow::Result<Option<String>> {
+    let resolved = match resolve_session_prefix(manager.sessions_dir(), query) {
+        Ok(session_id) => session_id,
+        Err(ResolveSessionError::ListFailed(error)) => return Err(error),
+        Err(_) => return Ok(None),
     };
-    let path = sessions_dir.join(format!("{resolved}.jsonl"));
-    if path.is_file() {
-        return Ok(read_records(&path)?
-            .into_iter()
-            .find_map(|record| match record.event {
-                TranscriptEvent::SessionWorkspace { root } => Some(root),
-                _ => None,
-            }));
-    }
-    Ok(merged_session_summaries(sessions_dir)?
+    Ok(manager
+        .history(&resolved)?
         .into_iter()
-        .find(|summary| summary.session_id == resolved)
-        .and_then(|summary| summary.workspace))
+        .find_map(|record| match record.event {
+            TranscriptEvent::SessionWorkspace { root } => Some(root),
+            _ => None,
+        }))
 }
 
 #[cfg(test)]
@@ -712,28 +705,46 @@ async fn sse_events(
 
 async fn subscribe_list(
     state: &AppState,
-) -> Result<(Event, broadcast::Receiver<ListUpdate>), ApiError> {
-    let changes = state.sessions.subscribe_global();
-    let list = session_list(state).await?;
-    let event = Event::default()
-        .event("session_list")
-        .json_data(list)
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-    Ok((event, changes))
+) -> Result<(Event, broadcast::Receiver<SessionListUpdate>), ApiError> {
+    let manager = state.sessions.manager.clone();
+    tokio::task::spawn_blocking(move || {
+        let SessionListSubscription { items, changes } = manager
+            .subscribe_list()
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let event = Event::default()
+            .event("session_list")
+            .json_data(SessionListResponse::from(items))
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        Ok((event, changes))
+    })
+    .await
+    .map_err(|error| {
+        ApiError::internal(format!("session list subscription join failed: {error}"))
+    })?
+}
+
+fn session_status_event(change: SessionStatusChange) -> Event {
+    Event::default()
+        .event("session_status_changed")
+        .json_data(change)
+        .expect("serializable session status")
 }
 
 async fn stream_session_list(
     state: &AppState,
     tx: &mpsc::Sender<Result<Event, Infallible>>,
-    mut changes: broadcast::Receiver<ListUpdate>,
+    mut changes: broadcast::Receiver<SessionListUpdate>,
 ) {
     loop {
         let event = match changes.recv().await {
-            Ok(ListUpdate::Status(change)) => Event::default()
-                .event("session_status_changed")
-                .json_data(change.as_ref())
-                .expect("serializable session status"),
-            Ok(ListUpdate::Refresh) | Err(RecvError::Lagged(_)) => {
+            Ok(SessionListUpdate::Changed(item)) => {
+                session_status_event(SessionStatusChange::changed(&item))
+            }
+            Ok(SessionListUpdate::Inactive {
+                session_id,
+                deleted,
+            }) => session_status_event(SessionStatusChange::inactive(session_id, deleted)),
+            Ok(SessionListUpdate::Refresh) | Err(RecvError::Lagged(_)) => {
                 match subscribe_list(state).await {
                     Ok((list, next)) => {
                         changes = next;
@@ -905,9 +916,9 @@ async fn submit_prompt(
             if let Some(source) = &payload.history_skills {
                 let owner = session_id.clone();
                 let entry_id = source.entry_id.clone();
-                let sessions_dir = state.sessions_dir.clone();
+                let manager = state.sessions.manager.clone();
                 let original = tokio::task::spawn_blocking(move || {
-                    history_user_message(&sessions_dir, &owner, &entry_id)
+                    history_user_message(&manager, &owner, &entry_id)
                         .map(|content| content.map(|content| content.skill_material))
                 })
                 .await
@@ -1020,10 +1031,10 @@ async fn list_shells(
     let resolved_id = state
         .sessions
         .resolve_session_id(query.session_id.as_deref())?;
-    let sessions_dir = state.sessions_dir.clone();
+    let manager = state.sessions.manager.clone();
     let id_for_task = resolved_id.clone();
     let mut shells =
-        tokio::task::spawn_blocking(move || load_session_shell_views(&sessions_dir, &id_for_task))
+        tokio::task::spawn_blocking(move || load_session_shell_views(&manager, &id_for_task))
             .await
             .map_err(|error| {
                 ApiError::internal(format!("shell history read join failed: {error}"))
@@ -1121,56 +1132,16 @@ async fn get_usage_report(
 async fn list_sessions(
     State(state): State<AppState>,
 ) -> Result<Json<SessionListResponse>, ApiError> {
-    session_list(&state).await.map(Json)
-}
-
-async fn session_list(state: &AppState) -> Result<SessionListResponse, ApiError> {
-    let sessions_dir = state.sessions_dir.clone();
-    let workspace_root = crate::event_store::workspace_root(&state.workspace_dir);
-    let summaries = tokio::task::spawn_blocking(move || merged_session_summaries(&sessions_dir))
-        .await
-        .map_err(|error| ApiError::internal(format!("session list join failed: {error}")))?
-        .map_err(|error| ApiError::internal(error.to_string()))?;
-
-    let mut live_summaries = state.sessions.live_session_summaries();
-
-    let sessions = summaries
-        .into_iter()
-        .filter(|summary| {
-            summary
-                .workspace
-                .as_deref()
-                .is_none_or(|ws| ws == workspace_root)
-        })
-        .map(|summary| {
-            let live_path = state
-                .sessions_dir
-                .join(format!("{}.jsonl", summary.session_id));
-            let disk_title = summary
-                .title
-                .map(|title| crate::redact::restore_session_text(&summary.session_id, &title));
-            let live = live_summaries.remove(&summary.session_id);
-            let live = live.as_ref();
-            let title = live.and_then(|status| status.title.clone()).or(disk_title);
-            SessionSummaryView {
-                id: summary.session_id,
-                title,
-                model: summary.model,
-                workspace_root: summary.workspace,
-                updated_at_ms: summary.last_timestamp_ms.map(|ts| ts as u64),
-                archived: !live_path.exists(),
-                status: live.map(|s| s.status).unwrap_or(SessionRunStatus::Idle),
-                pending_permissions_count: live.map(|s| s.pending_permissions_count).unwrap_or(0),
-                pending_questions_count: live.map(|s| s.pending_questions_count).unwrap_or(0),
-                active: live.is_some(),
-                is_empty_draft: false,
-            }
-        })
-        .collect::<Vec<_>>();
-    let mut active: Vec<_> = live_summaries.into_values().collect();
-    active.sort_by_key(|item| std::cmp::Reverse(item.updated_at_ms));
-    active.extend(sessions);
-    Ok(SessionListResponse { sessions: active })
+    let manager = state.sessions.manager.clone();
+    tokio::task::spawn_blocking(move || {
+        manager
+            .list(SessionScope::Workspace)
+            .map(SessionListResponse::from)
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("session list join failed: {error}")))?
+    .map(Json)
+    .map_err(|error| ApiError::internal(error.to_string()))
 }
 
 async fn create_session(
@@ -1233,9 +1204,8 @@ async fn delete_session(
         return Err(ApiError::bad_request("session_id must not be empty"));
     }
     let removed_live = state.sessions.prepare_delete_session(&session_id).await?;
-    let sessions_dir = state.sessions_dir.clone();
-    let delete_id = session_id.clone();
-    tokio::task::spawn_blocking(move || delete_session_family(&sessions_dir, &delete_id))
+    let manager = state.sessions.manager.clone();
+    tokio::task::spawn_blocking(move || manager.delete_history(&session_id))
         .await
         .map_err(|error| ApiError::internal(format!("session delete join failed: {error}")))?
         .or_else(|error| {
@@ -1255,7 +1225,6 @@ async fn delete_session(
                 ApiError::internal(message)
             }
         })?;
-    state.sessions.notify_inactive(&session_id, true);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1271,14 +1240,13 @@ async fn get_session_messages(
     Query(query): Query<MessagesQuery>,
 ) -> Result<Json<SessionMessagesResponse>, ApiError> {
     let resolved_id = state.sessions.resolve_session_id(Some(&session_id))?;
-    let sessions_dir = state.sessions_dir.clone();
+    let manager = state.sessions.manager.clone();
     let id_for_task = resolved_id.clone();
-    let all_messages = tokio::task::spawn_blocking(move || {
-        load_session_history_messages(&sessions_dir, &id_for_task)
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("history read join failed: {error}")))?
-    .map_err(map_session_load_error)?;
+    let all_messages =
+        tokio::task::spawn_blocking(move || load_session_history_messages(&manager, &id_for_task))
+            .await
+            .map_err(|error| ApiError::internal(format!("history read join failed: {error}")))?
+            .map_err(map_session_load_error)?;
 
     let total = all_messages.len();
     let limit = query
@@ -1422,9 +1390,9 @@ async fn get_session_history(
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<Json<SessionHistoryResponse>, ApiError> {
     let session_id = state.sessions.resolve_session_id(Some(&session_id))?;
-    let sessions_dir = state.sessions_dir.clone();
+    let manager = state.sessions.manager.clone();
     let history = tokio::task::spawn_blocking(move || {
-        let records = load_session_records(&sessions_dir, &session_id)?;
+        let records = load_session_records(&manager, &session_id)?;
         let entries = project_session_history_tree(&records);
         let current_entry_id = entries
             .iter()
@@ -1460,7 +1428,7 @@ async fn get_session_history(
 }
 
 fn history_user_message(
-    sessions_dir: &Path,
+    manager: &SessionManager,
     session_id: &str,
     entry_id: &str,
 ) -> Result<Option<UserMessageContent>, ApiError> {
@@ -1471,7 +1439,7 @@ fn history_user_message(
     else {
         return Ok(None);
     };
-    let records = load_session_records(sessions_dir, session_id).map_err(map_session_load_error)?;
+    let records = load_session_records(manager, session_id).map_err(map_session_load_error)?;
     let Some(record) = records
         .into_iter()
         .find(|record| record.sequence == sequence)
@@ -1488,11 +1456,11 @@ fn history_user_message(
 }
 
 fn prepare_history_attachments(
-    sessions_dir: &Path,
+    manager: &SessionManager,
     session_id: &str,
     entry_id: &str,
 ) -> Result<Vec<PreparedAttachment>, ApiError> {
-    let Some(content) = history_user_message(sessions_dir, session_id, entry_id)? else {
+    let Some(content) = history_user_message(manager, session_id, entry_id)? else {
         return Ok(Vec::new());
     };
     if content.attachments.len() > MAX_STORED_ATTACHMENTS {
@@ -1520,11 +1488,11 @@ async fn select_history_entry(
     let bridge = state
         .sessions
         .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
-    let sessions_dir = state.sessions_dir.clone();
+    let manager = state.sessions.manager.clone();
     let owner = session_id.clone();
     let entry_id = payload.entry_id;
     let prepared = tokio::task::spawn_blocking(move || {
-        prepare_history_attachments(&sessions_dir, &owner, &entry_id)
+        prepare_history_attachments(&manager, &owner, &entry_id)
             .map(|attachments| (entry_id, attachments))
     })
     .await
@@ -1572,11 +1540,11 @@ async fn retry_message(
     Arc::clone(&bridge)
         .submit_once(&key, async move {
             let resolved_id = session_id.clone();
-            let sessions_dir = state.sessions_dir.clone();
+            let manager = state.sessions.manager.clone();
             let (target_entry_id, content) = tokio::task::spawn_blocking(move || {
                 let sequence = parse_history_message_sequence(&message_id)?;
-                let records = load_session_records(&sessions_dir, &resolved_id)
-                    .map_err(map_session_load_error)?;
+                let records =
+                    load_session_records(&manager, &resolved_id).map_err(map_session_load_error)?;
                 let record = records
                     .iter()
                     .find(|record| record.sequence == sequence)
@@ -3838,10 +3806,10 @@ fn unsubscribe_push_inner(
 }
 
 fn load_session_history_messages(
-    sessions_dir: &Path,
+    manager: &SessionManager,
     session_id: &str,
 ) -> anyhow::Result<Vec<HistoryMessageView>> {
-    let records = load_session_records(sessions_dir, session_id)?;
+    let records = load_session_records(manager, session_id)?;
     let selected = selected_source_records(
         &records,
         SessionContextCursor {
@@ -3853,10 +3821,10 @@ fn load_session_history_messages(
 }
 
 fn load_session_shell_views(
-    sessions_dir: &Path,
+    manager: &SessionManager,
     session_id: &str,
 ) -> anyhow::Result<Vec<ShellView>> {
-    let records = load_session_records(sessions_dir, session_id)?;
+    let records = load_session_records(manager, session_id)?;
     let selected = selected_source_records(
         &records,
         SessionContextCursor {
@@ -4017,9 +3985,9 @@ async fn get_session_attachment(
     AxumPath((session_id, attachment_id)): AxumPath<(String, String)>,
 ) -> Result<Response, ApiError> {
     let resolved_id = state.sessions.resolve_session_id(Some(&session_id))?;
-    let sessions_dir = state.sessions_dir.clone();
+    let manager = state.sessions.manager.clone();
     let attachment = tokio::task::spawn_blocking(move || {
-        let records = load_session_records(&sessions_dir, &resolved_id)?;
+        let records = load_session_records(&manager, &resolved_id)?;
         for record in records {
             if let TranscriptEvent::UserMessage { content } = record.event
                 && let Some(attachment) = content
@@ -4075,17 +4043,11 @@ async fn get_session_attachment(
 }
 
 fn load_session_records(
-    sessions_dir: &Path,
+    manager: &SessionManager,
     session_id: &str,
 ) -> anyhow::Result<Vec<TranscriptRecord>> {
-    let direct = sessions_dir.join(format!("{session_id}.jsonl"));
-    let path = if direct.is_file() {
-        direct
-    } else {
-        let resolved = resolve_session_prefix(sessions_dir, session_id)?;
-        sessions_dir.join(format!("{resolved}.jsonl"))
-    };
-    let mut records = read_records(&path)?;
+    let resolved = resolve_session_prefix(manager.sessions_dir(), session_id)?;
+    let mut records = manager.history(&resolved)?;
     restore_transcript_records(&mut records);
     Ok(records)
 }

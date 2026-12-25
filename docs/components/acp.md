@@ -1,8 +1,8 @@
 # ACP 服务端
 
-letcode 实现了 Agent Client Protocol（ACP）协议服务端。外部编辑器（如 Zed）或自动化调度中心可通过标准输入输出（stdio）直接对接 letcode，无需借助终端界面即可驱动完整会话。
+编辑器和自动化客户端通过标准输入输出（stdio）与 letcode 的 Agent Client Protocol（ACP）服务端通信。
 
-通过以下命令启动 ACP 模式：
+在工作区目录启动服务端。
 
 ```sh
 letcode acp
@@ -33,7 +33,9 @@ ACP 使用标准输入输出通信。协议回调只转交请求。驱动器在�
 - `session/prompt`、`session/set_mode` 或 `session/set_config_option` 指向当前连接尚未绑定的会话。
 - `session/load` 指定的会话不存在。
 
-客户端按 `sessionId` 调整权限模式、模型和思考深度。权限模式支持 `safe`、`default`、`auto` 和 `yolo`。思考深度支持 `none`、`low`、`medium`、`high` 和 `max`。
+`session/list` 每页最多返回 100 个会话。响应包含 `nextCursor` 时，客户端用它作为下一次请求的 `cursor`。新建会话或显式加载会话后，客户端可按 `sessionId` 调整设置。
+
+权限模式支持 `safe`、`default`、`auto` 和 `yolo`。当前模型决定可选的思考深度。驱动器在切换模型后更新可用选项。
 
 ACP Server 向客户端公布可用的[斜杠命令](../architecture.md#斜杠命令)，自行解析纯文本提示中的命令和参数。驱动器通过目标会话的句柄提交 `/compact` 等操作，调用 SessionManager 处理 `/new` 和 `/resume`。带附件的输入按普通消息处理。
 
@@ -49,23 +51,21 @@ ACP Server 向客户端公布可用的[斜杠命令](../architecture.md#斜杠�
 
 ACP Server 通过每个句柄[订阅初始视图和后续事件](session.md#原子订阅)，将其转换为客户端支持的更新。每条更新携带所属会话的 `sessionId`。不同会话的更新可以交错发送，同一会话的更新保持事件顺序。
 
-- 助手回复：增量推送文本分块，客户端逐块渲染；
-- 思考过程：将思考增量映射为思考块更新，支持折叠与耗时记录；
-- 工具调用：实时同步工具启动、参数填充、执行状态与返回结果；
-- 待办计划：将内部待办快照转换为 ACP 任务计划（Plan），按状态映射为待处理、执行中或已完成；
-- 回合结束时，驱动器在原 `session/prompt` 的响应中返回结束原因。
+驱动器逐块发送助手回复和思考内容。工具更新包含调用参数、执行状态和返回结果。待办列表映射为 ACP 任务计划（Plan），各项状态为待处理、执行中或已完成。回合结束时，驱动器在原 `session/prompt` 的响应中返回结束原因。
 
 ## 人机交互与审批桥接
 
 ACP Server 发起审批或问答时，记录协议请求与所属会话、`InteractionId` 的对应关系。收到客户端答复后，驱动器按原请求找到对应的 SessionManager，提交交互标识和答复内容。SessionManager 将答复转交给[发起请求的实例](session.md#审批与问答)。
 
-- 权限审批：工具执行触发拦截时，驱动器发起 `session/request_permission` 请求。客户端弹窗展示工具详情与操作参数，用户可选择单次允许（`allow_once`）、始终允许（`allow_always`）或拒绝执行（`reject_once`）；
-- 模型调用 `question` 时，驱动器通过 ACP 表单交互机制（Elicitation）创建输入表单。客户端不支持表单交互时，系统向模型返回相应提示。
+工具调用需要审批时，驱动器发起 `session/request_permission` 请求。用户可以单次允许（`allow_once`）或拒绝（`reject_once`）。当次请求允许授予会话权限时，客户端还会收到始终允许（`allow_always`）选项。
+
+模型调用 `question` 时，驱动器通过 ACP 表单交互机制（Elicitation）创建输入表单。客户端未声明表单能力时，驱动器向模型报告表单不可用。
 
 ## 当前源码入口
 
-- `src/acp/mod.rs`：定义 ACP 服务端启动入口、生命周期参数与外部连接处理。
-- `src/acp/driver.rs`：实现前台驱动器主循环，桥接协议请求与引擎命令通道。
-- `src/acp/projection.rs`：将内部会话传输事件投影为 ACP 协议格式的更新。
-- `src/acp/session_state.rs`：维护客户端可见的会话配置状态与模型摘要。
-- `src/acp/slash.rs`：解析客户端输入中的斜杠命令并分发处理。
+- `src/acp/mod.rs` 启动 ACP 服务端，接收客户端请求和通知。
+- `src/acp/driver/connection.rs` 按会话标识分发请求，轮询各会话的订阅和交互答复，在断开连接时关闭实例。
+- `src/acp/driver.rs` 跟踪单个会话的提示请求、取消和命令答复。
+- `src/acp/projection.rs` 将会话事件转换为 ACP 更新。
+- `src/acp/session_state.rs` 维护客户端可见的设置和模型摘要。
+- `src/acp/slash.rs` 解析客户端输入中的斜杠命令。

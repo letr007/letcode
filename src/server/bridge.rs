@@ -25,14 +25,14 @@ use crate::tool::{QuestionRequest, QuestionResponse};
 use crate::user_content::{UserMessageContent, UserMessageSubmission};
 use crate::workflow_state::TodoStatus;
 
-use super::manager::{ListUpdate, SessionManager};
+use super::manager::WebSessions;
 use super::protocol::{
     ActiveToolView, ActiveTurnStepView, ActiveTurnView, ApiError, ChildSessionView, HistorySkills,
     McpServerView, McpToolView, ModelOptionView, PROTOCOL_VERSION, PendingPermissionView,
     PendingQuestionView, PermissionDecisionKind, PromptCompositionView, QueueItemView,
     QueuedPromptView, ServerEventEnvelope, ServerSnapshot, SessionMetaView, SessionRunStatus,
-    SessionStatusChange, SessionSummaryView, SettingsSnapshotView, ShellStatus, ShellView,
-    SkillCardView, TodoItemView, TokenUsageView, UpdateSettingsRequest,
+    SettingsSnapshotView, ShellStatus, ShellView, SkillCardView, TodoItemView, TokenUsageView,
+    UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
 use super::running_tasks::task_views;
@@ -125,8 +125,6 @@ struct ShellSubmission {
 
 struct BridgeState {
     instance_id: String,
-    updated_at_ms: u64,
-    has_content: bool,
     latest_seq: u64,
     oldest_seq: u64,
     workspace_dir: String,
@@ -168,8 +166,6 @@ impl BridgeState {
         let git_branch = read_workspace_git_branch(&initial.workspace_dir);
         Self {
             instance_id,
-            updated_at_ms: now_unix_ms(),
-            has_content: false,
             latest_seq: 0,
             oldest_seq: 1,
             workspace_dir: dunce::simplified(&initial.workspace_dir)
@@ -433,8 +429,7 @@ pub(crate) struct ServerBridge {
     ingress: SessionEngineIngress,
     state: Arc<RwLock<BridgeState>>,
     broadcast_tx: broadcast::Sender<Arc<ServerEventEnvelope>>,
-    owner: OnceLock<Weak<SessionManager>>,
-    pub(super) global_tx: broadcast::Sender<ListUpdate>,
+    owner: OnceLock<Weak<WebSessions>>,
     shutdown_tx: watch::Sender<bool>,
     active_sse_clients: Arc<AtomicUsize>,
     push: Arc<PushManager>,
@@ -442,23 +437,11 @@ pub(crate) struct ServerBridge {
 }
 
 impl ServerBridge {
-    #[cfg(test)]
-    pub(crate) fn start(
+    pub(super) fn start(
         ingress: SessionEngineIngress,
         event_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
         initial: ServerInitialState,
         push: Arc<PushManager>,
-    ) -> Arc<Self> {
-        let (global_tx, _) = broadcast::channel(super::manager::GLOBAL_BROADCAST_CAPACITY);
-        Self::start_with_shared(ingress, event_rx, initial, push, global_tx)
-    }
-
-    pub(super) fn start_with_shared(
-        ingress: SessionEngineIngress,
-        event_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
-        initial: ServerInitialState,
-        push: Arc<PushManager>,
-        global_tx: broadcast::Sender<ListUpdate>,
     ) -> Arc<Self> {
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (shutdown_tx, _) = watch::channel(false);
@@ -468,7 +451,6 @@ impl ServerBridge {
             state: Arc::new(RwLock::new(BridgeState::new(initial, instance_id))),
             broadcast_tx,
             owner: OnceLock::new(),
-            global_tx,
             shutdown_tx,
             active_sse_clients: Arc::new(AtomicUsize::new(0)),
             push,
@@ -482,7 +464,7 @@ impl ServerBridge {
         bridge
     }
 
-    pub(super) fn attach(self: &Arc<Self>, manager: &Arc<SessionManager>) {
+    pub(super) fn attach(self: &Arc<Self>, manager: &Arc<WebSessions>) {
         self.owner.get_or_init(|| Arc::downgrade(manager));
         let stopped = *self.shutdown_tx.borrow();
         if stopped {
@@ -490,23 +472,24 @@ impl ServerBridge {
         }
     }
 
-    pub(super) fn has_content(&self) -> bool {
-        self.state
-            .read()
-            .expect("bridge state lock poisoned")
-            .has_content
-    }
-
-    pub(crate) fn status(&self) -> SessionRunStatus {
-        self.state
-            .read()
-            .expect("bridge state lock poisoned")
-            .session
-            .status
+    pub(super) fn close_for_delete(&self) -> Result<(), ApiError> {
+        match self
+            .ingress
+            .manager()
+            .close_for_delete(&self.ingress.handle())
+        {
+            Ok(false) => Err(ApiError::conflict(
+                "cannot delete a session while a turn or compaction is running",
+            )),
+            Ok(true) | Err(_) => {
+                self.shutdown_tx.send_replace(true);
+                Ok(())
+            }
+        }
     }
 
     #[cfg(test)]
-    pub(super) fn interaction_manager(&self) -> crate::session::SessionManager {
+    pub(super) fn session_manager(&self) -> crate::session::SessionManager {
         self.ingress.manager().clone()
     }
 
@@ -528,72 +511,21 @@ impl ServerBridge {
             .any(|view| view.request_id == request_id)
     }
 
-    pub(super) fn summary(&self) -> SessionSummaryView {
-        let state = self.state.read().expect("bridge state lock poisoned");
-        let is_empty_draft = !state.has_content
-            && state.session.title.is_none()
-            && state.session.status == SessionRunStatus::Idle
-            && state.active_turn.is_none()
-            && state.shells.is_empty()
-            && state.queued_prompts.is_empty()
-            && state.pending_permissions.is_empty()
-            && state.pending_questions.is_empty()
-            && state.projected_user_submissions.is_empty()
-            && state.pending_shells.is_empty();
-        SessionSummaryView {
-            id: state.session.id.clone(),
-            title: state.session.title.clone(),
-            model: Some(state.settings.model_id.clone()),
-            workspace_root: Some(state.workspace_dir.clone()),
-            updated_at_ms: Some(state.updated_at_ms),
-            archived: false,
-            status: state.session.status,
-            pending_permissions_count: state.pending_permissions.len(),
-            pending_questions_count: state.pending_questions.len(),
-            active: true,
-            is_empty_draft,
-        }
-    }
-
     pub(super) fn apply_resumed_metadata(&self, restored: RestoredSession) {
         let RestoredSession {
             context_branch,
             token_usage,
             mut records,
+            ..
         } = restored;
         let todos = restored_todos(&self.current_session_id(), &records);
         super::routes::restore_transcript_records(&mut records);
         let shells = super::routes::project_shell_views(&records);
         let mut state = self.state.write().expect("bridge state lock poisoned");
-        state.has_content = records
-            .iter()
-            .any(|record| record.event.is_session_content());
-        if let Some(last) = records.last() {
-            state.updated_at_ms = last.timestamp_ms as u64;
-        }
         state.shells = shells;
         state.context_branch = context_branch;
         state.todos = todos;
         state.token_usage = token_usage.map(TokenUsageView::from);
-    }
-
-    pub(super) fn notify_global_status(&self) {
-        let stopped = self.shutdown_tx.borrow();
-        if !*stopped {
-            let session = self.summary();
-            let _ = self
-                .global_tx
-                .send(ListUpdate::Status(Arc::new(SessionStatusChange {
-                    session_id: session.id.clone(),
-                    status: session.status,
-                    title: session.title.clone(),
-                    pending_permissions_count: session.pending_permissions_count,
-                    pending_questions_count: session.pending_questions_count,
-                    active: true,
-                    deleted: false,
-                    session: Some(session),
-                })));
-        }
     }
 
     pub(crate) fn snapshot(&self) -> ServerSnapshot {
@@ -803,7 +735,6 @@ impl ServerBridge {
             };
             let _ = self.broadcast_tx.send(envelope);
         }
-        self.notify_global_status();
         Ok(())
     }
 
@@ -997,8 +928,6 @@ impl ServerBridge {
         };
         if let Some(envelope) = envelope {
             let _ = self.broadcast_tx.send(envelope);
-            drop(state);
-            self.notify_global_status();
         }
     }
 
@@ -1310,7 +1239,6 @@ impl ServerBridge {
                     state.push_event("turn_started", json!({}))
                 };
                 let _ = self.broadcast_tx.send(envelope);
-                self.notify_global_status();
             }
             SessionTransportEvent::UserMessage(ev) => {
                 let attachments = ev
@@ -1324,8 +1252,6 @@ impl ServerBridge {
                     state
                         .queued_prompts
                         .retain(|item| item.submission_id != ev.submission_id);
-                    state.has_content = true;
-                    state.updated_at_ms = now_unix_ms();
                     let projected = state.projected_user_submissions.remove(&ev.submission_id);
                     if projected && ev.message_id.is_none() {
                         None
@@ -1355,8 +1281,6 @@ impl ServerBridge {
             } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
-                    state.has_content = true;
-                    state.updated_at_ms = now_unix_ms();
                     state.pending_shells.remove(&id);
                     state.resolve_shell_submission(&id, Ok(()));
                     state
@@ -1385,7 +1309,6 @@ impl ServerBridge {
                     )
                 };
                 let _ = self.broadcast_tx.send(envelope);
-                self.notify_global_status();
             }
             SessionTransportEvent::UserShellOutput {
                 id,
@@ -1867,7 +1790,6 @@ impl ServerBridge {
                     state.push_event("compaction_state", json!({ "phase": "started" }))
                 };
                 let _ = self.broadcast_tx.send(envelope);
-                self.notify_global_status();
             }
             SessionTransportEvent::CompactionPreviewDelta { delta } => {
                 let envelope = {
@@ -1894,7 +1816,6 @@ impl ServerBridge {
                     )
                 };
                 let _ = self.broadcast_tx.send(envelope);
-                self.notify_global_status();
             }
             SessionTransportEvent::CompactionNoProgress { blockers } => {
                 let envelope = {
@@ -1908,7 +1829,6 @@ impl ServerBridge {
                     )
                 };
                 let _ = self.broadcast_tx.send(envelope);
-                self.notify_global_status();
             }
             SessionTransportEvent::CompactionFailed => {
                 let envelope = {
@@ -1919,7 +1839,6 @@ impl ServerBridge {
                     state.push_event("compaction_state", json!({ "phase": "failed" }))
                 };
                 let _ = self.broadcast_tx.send(envelope);
-                self.notify_global_status();
             }
             SessionTransportEvent::CompactionCancelled => {
                 let envelope = {
@@ -1930,7 +1849,6 @@ impl ServerBridge {
                     state.push_event("compaction_state", json!({ "phase": "cancelled" }))
                 };
                 let _ = self.broadcast_tx.send(envelope);
-                self.notify_global_status();
             }
             SessionTransportEvent::ModelChanged { model_id } => {
                 let envelope = {
@@ -2125,8 +2043,6 @@ impl ServerBridge {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.bind_instance(self.ingress.instance_id().to_string());
-                    state.has_content = false;
-                    state.updated_at_ms = now_unix_ms();
                     state.session = SessionMetaView {
                         id: session_id.clone(),
                         title: None,
@@ -2147,7 +2063,6 @@ impl ServerBridge {
                     )
                 };
                 let _ = self.broadcast_tx.send(envelope);
-                self.notify_global_status();
             }
             SessionTransportEvent::SessionResumed {
                 source,
@@ -2181,12 +2096,6 @@ impl ServerBridge {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     if loaded {
                         state.bind_instance(self.ingress.instance_id().to_string());
-                        state.has_content = history_records
-                            .iter()
-                            .any(|record| record.event.is_session_content());
-                        state.updated_at_ms = history_records
-                            .last()
-                            .map_or_else(now_unix_ms, |record| record.timestamp_ms as u64);
                     }
                     state.context_branch = (!branch_id.trim().is_empty()).then_some(branch_id);
                     state.todos = restored_todos;
@@ -2244,7 +2153,6 @@ impl ServerBridge {
                     )
                 };
                 let _ = self.broadcast_tx.send(envelope);
-                self.notify_global_status();
             }
             SessionTransportEvent::SessionTitleUpdated { session_id, title } => {
                 let title = crate::redact::restore_session_text(&session_id, &title);
@@ -2259,7 +2167,6 @@ impl ServerBridge {
                     )
                 };
                 let _ = self.broadcast_tx.send(envelope);
-                self.notify_global_status();
             }
             SessionTransportEvent::ChildSessionEvent {
                 child_session_id,
@@ -2613,7 +2520,6 @@ impl ServerBridge {
                     (env, state.workspace_name.clone(), state.session.id.clone())
                 };
                 let _ = self.broadcast_tx.send(envelope);
-                self.notify_global_status();
                 if self.active_sse_clients.load(Ordering::Acquire) == 0 {
                     let body = match outcome {
                         TurnOutcome::Completed => "任务已完成",
@@ -2686,7 +2592,6 @@ impl ServerBridge {
             let _ = self.broadcast_tx.send(envelope);
             (state.workspace_name.clone(), state.session.id.clone())
         };
-        self.notify_global_status();
 
         let body = match agent_name {
             Some(agent) => format!("子代理 {agent} 请求权限：{}", event.tool_name),
@@ -2751,7 +2656,6 @@ impl ServerBridge {
             let _ = self.broadcast_tx.send(envelope);
             (state.workspace_name.clone(), state.session.id.clone())
         };
-        self.notify_global_status();
 
         self.schedule_interaction_push(
             InteractionKind::Question,

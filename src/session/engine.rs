@@ -84,7 +84,7 @@ pub struct SessionEngine {
     engine_task: Option<JoinHandle<()>>,
     mcp_discovery_task: Option<JoinHandle<()>>,
     config_subscription: Option<ConfigSubscription>,
-    transcript: Option<Arc<StdMutex<TranscriptRecorder>>>,
+    transcript: Option<(Arc<StdMutex<TranscriptRecorder>>, super::list::Directory)>,
 }
 
 /// Backend-only startup settings for an interactive session engine.
@@ -162,19 +162,32 @@ impl SessionEngine {
     pub(crate) fn new_published(
         session_id: &str,
     ) -> (Self, SessionEngineIngress, SessionTransportEventSender) {
+        Self::new_published_in(
+            Default::default(),
+            SessionEngineProjection {
+                session_id: session_id.to_owned(),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_published_in(
+        manager: super::SessionManager,
+        projection: SessionEngineProjection,
+    ) -> (Self, SessionEngineIngress, SessionTransportEventSender) {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
-        let publication = Publication::new(SessionView::new(SessionEngineProjection {
-            session_id: session_id.to_owned(),
-            ..Default::default()
-        }));
+        let session_id = projection.session_id.clone();
+        let publication = Publication::new(SessionView::new(projection));
         let event_tx = SessionTransportEventSender::Live(publication.clone());
         let ingress = SessionEngineIngress::new(
-            session_id.to_owned(),
-            Default::default(),
+            session_id,
+            manager,
             event_tx.clone(),
             publication,
             control_tx,
             SubagentPool::new(),
+            std::sync::Weak::new(),
         );
         (
             Self {
@@ -193,35 +206,19 @@ impl SessionEngine {
     }
 
     #[cfg(test)]
-    pub(crate) fn new_managed() -> (
+    pub(crate) fn new_managed(
+        manager: super::SessionManager,
+        projection: SessionEngineProjection,
+    ) -> (
         Self,
         mpsc::UnboundedReceiver<SessionEngineControl>,
-        mpsc::UnboundedSender<SessionTransportEvent>,
+        SessionTransportEventSender,
     ) {
-        let (control_tx, control_rx) = mpsc::unbounded_channel();
-        let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let ingress = SessionEngineIngress::new(
-            "test".into(),
-            Default::default(),
-            event_tx.clone().into(),
-            Publication::new(SessionView::new(Default::default())),
-            control_tx.clone(),
-            SubagentPool::new(),
-        );
-        (
-            Self {
-                control_rx: None,
-                event_tx: Some(event_tx.clone()),
-                ingress: Some(ingress),
-                event_rx: Some(event_rx),
-                engine_task: None,
-                mcp_discovery_task: None,
-                config_subscription: None,
-                transcript: None,
-            },
-            control_rx,
-            event_tx,
-        )
+        let (mut engine, ingress, event_tx) = Self::new_published_in(manager, projection);
+        let control_rx = engine.control_rx.take().unwrap();
+        engine.event_rx = Some(ingress.handle().subscribe().unwrap().events);
+        engine.ingress = Some(ingress);
+        (engine, control_rx, event_tx)
     }
 
     #[cfg(test)]
@@ -245,7 +242,7 @@ impl SessionEngine {
     ) -> Result<(Self, SessionEngineProjection)> {
         agent.set_redaction_enabled(snapshot.config.global.redact);
         let (session_id, session_title) = initial_session_metadata(&transcript)?;
-        let view = SessionView::installed(
+        let mut view = SessionView::installed(
             &agent,
             session_id.clone(),
             session_title,
@@ -256,7 +253,14 @@ impl SessionEngine {
                 &agent.route_display_name(),
             ),
         );
+        view.restore_history(
+            transcript
+                .lock()
+                .map_err(|_| anyhow!("transcript recorder poisoned"))?
+                .records(),
+        );
         let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let directory = config.manager.directory.clone();
         let publication = Publication::new(view);
         let event_tx = SessionTransportEventSender::Live(publication.clone());
         let subagent_runtime = SubagentPool::new();
@@ -267,7 +271,9 @@ impl SessionEngine {
             publication.clone(),
             control_tx.clone(),
             subagent_runtime.clone(),
+            Arc::downgrade(&transcript),
         );
+        let lease = Lease(ingress.clone());
         ingress.handle().bind_writer(
             &mut *transcript
                 .lock()
@@ -321,7 +327,7 @@ impl SessionEngine {
             agent,
             Arc::clone(&transcript),
             config,
-            Lease(ingress.clone()),
+            lease,
             jev_reviewer,
             mcp_tools_rx,
             control_rx,
@@ -343,7 +349,7 @@ impl SessionEngine {
                 engine_task: Some(task),
                 mcp_discovery_task: Some(mcp_discovery_task),
                 config_subscription: Some(config_subscription),
-                transcript: Some(transcript),
+                transcript: Some((transcript, directory)),
             },
             projection,
         ))
@@ -389,7 +395,7 @@ impl SessionEngine {
                 failure = Some(anyhow!("MCP discovery task failed: {error}"));
             }
         }
-        if let Some(transcript) = self.transcript.take() {
+        if let Some((transcript, directory)) = self.transcript.take() {
             let cleanup = (|| -> Result<()> {
                 let recorder = transcript
                     .lock()
@@ -397,7 +403,10 @@ impl SessionEngine {
                 if let Some(failure) = recorder.io_failure() {
                     return Err(anyhow!("{failure}"));
                 }
-                remove_empty_session_file(recorder.path()).map(|_| ())
+                if remove_empty_session_file(recorder.path())? {
+                    directory.refresh();
+                }
+                Ok(())
             })();
             if let Err(error) = cleanup
                 && failure.is_none()
@@ -429,14 +438,6 @@ impl SessionEngine {
             .as_mut()
             .expect("test engine control receiver unavailable")
             .try_recv()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn event_sender(&self) -> mpsc::UnboundedSender<SessionTransportEvent> {
-        self.event_tx
-            .as_ref()
-            .expect("test engine event sender unavailable")
-            .clone()
     }
 
     /// Transfer internal control and event endpoints to the session executor.
@@ -2316,7 +2317,7 @@ async fn run_engine_loop(
                         let restored_fake_client =
                             crate::projection::restore_latest_fake_client(&resumed_event_records);
                         agent.set_fake_client(restored_fake_client);
-                        let view = SessionView::installed(
+                        let mut view = SessionView::installed(
                             &agent,
                             resumed_event_session_id.clone(),
                             session_title_from_records(&resumed_event_records),
@@ -2324,6 +2325,7 @@ async fn run_engine_loop(
                             config.model_label(&agent),
                             active_route_has_api_key(&agent, &route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner())),
                         );
+                        view.restore_history(transcript.lock().expect("transcript recorder poisoned").records());
                         interactions = match lease.replace(
                             view,
                             &mut transcript.lock().expect("transcript recorder poisoned"),
@@ -2498,7 +2500,7 @@ async fn run_engine_loop(
                         let new_session_fake_client = agent.fake_client();
                         prepared_install.commit(&mut agent, &transcript);
                         agent.set_fake_client(new_session_fake_client);
-                        let view = SessionView::installed(
+                        let mut view = SessionView::installed(
                             &agent,
                             new_session_id,
                             None,
@@ -2506,6 +2508,7 @@ async fn run_engine_loop(
                             config.model_label(&agent),
                             active_route_has_api_key(&agent, &route_api_key_configured.lock().unwrap_or_else(|error| error.into_inner())),
                         );
+                        view.restore_history(transcript.lock().expect("transcript recorder poisoned").records());
                         interactions = match lease.replace(
                             view,
                             &mut transcript.lock().expect("transcript recorder poisoned"),
@@ -3547,7 +3550,7 @@ pub(crate) fn format_background_subagent_completion(
 #[path = "../../tests/internal/session/engine/tests.rs"]
 mod tests;
 
-fn restored_redacted_messages(
+pub(crate) fn restored_redacted_messages(
     session_id: &str,
     frames: &[crate::protocol_frames::ProtocolFrame],
 ) -> Vec<crate::agent::ConversationMessage> {

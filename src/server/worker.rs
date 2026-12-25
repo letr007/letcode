@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use super::auth::AuthManager;
 use super::bridge::ServerInitialState;
-use super::manager::SessionManager;
+use super::manager::WebSessions;
 use super::protocol::{ModelOptionView, SkillCardView};
 use super::push::PushManager;
 use super::routes::{AppState, AttachmentStore, build_worker_router};
@@ -124,7 +124,7 @@ pub(crate) async fn run(fast_preferences: fn(&Path) -> (Option<String>, bool)) -
         spawned.models,
         spawned.reasoning_effort,
     );
-    let sessions = SessionManager::new(spawned.engine, initial, push.clone(), Some(factory));
+    let sessions = WebSessions::new(spawned.engine, initial, push.clone(), Some(factory));
     let router = build_worker_router(AppState {
         auth,
         sessions: sessions.clone(),

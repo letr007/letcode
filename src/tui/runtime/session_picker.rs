@@ -75,12 +75,9 @@ impl TuiRuntime {
 
         let (tx, rx) = mpsc::unbounded_channel();
         self.session_list_rx = Some(rx);
-        let sessions_dir = self.sessions_dir.clone();
-        // ponytail: std thread + try_recv keeps the frame loop free without a
-        // dedicated async worker type; swap to spawn_blocking if we already hold
-        // a Handle in more places.
+        let manager = self.manager.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(merged_session_summaries(&sessions_dir));
+            let _ = tx.send(list_sessions(&manager));
         });
         Ok(Some(SubmittedCommand::LocalOnly))
     }
@@ -387,4 +384,12 @@ impl TuiRuntime {
         }
         Ok(Some(RuntimeCommand::ToggleMcpServer(server_name)))
     }
+}
+
+pub(super) fn list_sessions(manager: &SessionManager) -> Result<Vec<SessionSummary>> {
+    Ok(manager
+        .list(crate::session::SessionScope::All)?
+        .into_iter()
+        .map(|item| item.summary)
+        .collect())
 }

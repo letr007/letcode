@@ -8,7 +8,7 @@ use crate::fake::FakeClient;
 use crate::fast_mode::FastModeTier;
 use crate::permission::PermissionMode;
 use crate::session::settings::SessionInitialSettings;
-use crate::session::{SessionQueueItem, SessionSetting};
+use crate::session::{SessionListItem, SessionQueueItem, SessionSetting, SessionStatus};
 use crate::subagent::StructuredSubagentResult;
 use crate::tool::QuestionSpec;
 
@@ -641,6 +641,38 @@ pub(crate) struct SessionSummaryView {
     pub active: bool,
 }
 
+impl From<&SessionListItem> for SessionSummaryView {
+    fn from(item: &SessionListItem) -> Self {
+        let summary = &item.summary;
+        let active = item.active.as_ref();
+        let title = summary.title.as_ref().map(|title| {
+            if active.is_some() {
+                title.clone()
+            } else {
+                crate::redact::restore_session_text(&summary.session_id, title)
+            }
+        });
+        Self {
+            id: summary.session_id.clone(),
+            title,
+            model: summary.model.clone(),
+            workspace_root: summary.workspace.clone(),
+            updated_at_ms: summary.last_timestamp_ms.map(|timestamp| timestamp as u64),
+            archived: item.archived,
+            status: match active.map(|activity| activity.status) {
+                None | Some(SessionStatus::Idle) => SessionRunStatus::Idle,
+                Some(SessionStatus::Running) => SessionRunStatus::Running,
+                Some(SessionStatus::Compacting) => SessionRunStatus::Compacting,
+            },
+            pending_permissions_count: active
+                .map_or(0, |activity| activity.pending_permissions_count),
+            pending_questions_count: active.map_or(0, |activity| activity.pending_questions_count),
+            active: active.is_some(),
+            is_empty_draft: active.is_some_and(|activity| activity.is_empty_draft),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct SessionActivatedResponse {
     pub instance_id: String,
@@ -672,9 +704,46 @@ pub(crate) struct SessionStatusChange {
     pub session: Option<SessionSummaryView>,
 }
 
+impl SessionStatusChange {
+    pub(super) fn changed(item: &SessionListItem) -> Self {
+        let session = SessionSummaryView::from(item);
+        Self {
+            session_id: session.id.clone(),
+            status: session.status,
+            title: session.title.clone(),
+            pending_permissions_count: session.pending_permissions_count,
+            pending_questions_count: session.pending_questions_count,
+            active: session.active,
+            deleted: false,
+            session: Some(session),
+        }
+    }
+
+    pub(super) fn inactive(session_id: String, deleted: bool) -> Self {
+        Self {
+            session_id,
+            status: SessionRunStatus::Idle,
+            title: None,
+            pending_permissions_count: 0,
+            pending_questions_count: 0,
+            active: false,
+            deleted,
+            session: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct SessionListResponse {
     pub sessions: Vec<SessionSummaryView>,
+}
+
+impl From<Vec<SessionListItem>> for SessionListResponse {
+    fn from(items: Vec<SessionListItem>) -> Self {
+        Self {
+            sessions: items.iter().map(SessionSummaryView::from).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

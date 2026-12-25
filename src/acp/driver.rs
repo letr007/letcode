@@ -1,14 +1,10 @@
-//! Drives a letcode session engine from ACP client requests.
-//!
-//! The driver owns the engine command ingress, the transport event stream, and
-//! every round trip to the client. It runs as the connection's foreground
-//! future, which is the only place where awaiting a client response is safe:
-//! the SDK dispatch loop that runs the `on_receive_request` callbacks is
-//! blocked until those callbacks return.
+mod connection;
+
+pub(super) use connection::run;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::task::Poll;
+use std::path::PathBuf;
+use std::task::{Context, Poll};
 
 use agent_client_protocol::schema::v1::{
     ClientCapabilities, ContentBlock, CreateElicitationRequest, CreateElicitationResponse,
@@ -28,15 +24,13 @@ use tokio::sync::mpsc;
 
 use crate::agent::{ConversationMessage, ConversationRole};
 use crate::permission::PermissionMode;
-use crate::session::archive::merged_session_summaries;
 use crate::session::{
     ErrorEvent, InteractionError, InteractionId, PermissionRequestEvent, PermissionResponse,
-    SessionCommand, SessionEngine, SessionEngineIngress, SessionManager, SessionTransportEvent,
+    SessionCommand, SessionEngineIngress, SessionLaunch, SessionManager, SessionTransportEvent,
 };
 use crate::tool::{QuestionRequest, QuestionResponse, QuestionSpec};
 use crate::user_content::{UserAttachment, UserMessageContent, UserMessageSubmission};
 
-use super::SessionLocations;
 use super::projection::{AcpUpdateProjection, message_chunk};
 use super::session_state::{
     CONFIG_MODEL, CONFIG_REASONING_EFFORT, CONFIG_SESSION_MODE, SessionState,
@@ -71,34 +65,33 @@ pub(super) enum DriverRequest {
         cursor: Option<String>,
         responder: Responder<ListSessionsResponse>,
     },
-    Prompt {
+    Session {
         session_id: SessionId,
-        content: UserMessageContent,
-        responder: Responder<PromptResponse>,
+        request: SessionRequest,
     },
-    SetMode {
-        session_id: SessionId,
-        mode_id: SessionModeId,
-        responder: Responder<SetSessionModeResponse>,
-    },
-    SetConfigOption {
-        session_id: SessionId,
-        config_id: SessionConfigId,
-        value: SessionConfigOptionValue,
-        responder: Responder<SetSessionConfigOptionResponse>,
-    },
-    Cancel {
-        session_id: SessionId,
-    },
-    /// The capabilities the client advertised in its handshake. They decide
-    /// which of the engine's questions this frontend can ask it.
     Initialized {
         capabilities: ClientCapabilities,
     },
 }
 
+pub(super) enum SessionRequest {
+    Prompt {
+        prompt: Vec<ContentBlock>,
+        responder: Responder<PromptResponse>,
+    },
+    SetMode {
+        mode_id: SessionModeId,
+        responder: Responder<SetSessionModeResponse>,
+    },
+    SetConfigOption {
+        config_id: SessionConfigId,
+        value: SessionConfigOptionValue,
+        responder: Responder<SetSessionConfigOptionResponse>,
+    },
+    Cancel,
+}
+
 impl DriverRequest {
-    /// Answers a request that never reached the driver.
     pub(super) fn fail(self, message: &str) {
         let error = Error::new(ErrorCode::InternalError.into(), message);
         match self {
@@ -111,6 +104,15 @@ impl DriverRequest {
             Self::ListSessions { responder, .. } => {
                 let _ = responder.respond_with_error(error);
             }
+            Self::Session { request, .. } => request.fail(error),
+            Self::Initialized { .. } => {}
+        }
+    }
+}
+
+impl SessionRequest {
+    fn fail(self, error: Error) {
+        match self {
             Self::Prompt { responder, .. } => {
                 let _ = responder.respond_with_error(error);
             }
@@ -120,118 +122,28 @@ impl DriverRequest {
             Self::SetConfigOption { responder, .. } => {
                 let _ = responder.respond_with_error(error);
             }
-            Self::Cancel { .. } => {}
-            Self::Initialized { .. } => {}
+            Self::Cancel => {}
         }
     }
 }
 
-/// Serves the engine to `connection` until the client disconnects.
-pub(super) async fn run(
-    mut engine: SessionEngine,
-    initial_session_id: String,
-    state: SessionState,
-    locations: SessionLocations,
-    connection: ConnectionTo<Client>,
-    mut requests: mpsc::UnboundedReceiver<DriverRequest>,
-) -> Result<(), Error> {
-    let ingress = engine.take_ingress();
-    let mut events = engine.take_event_egress().into_receiver();
-    let mut driver = Driver::new(initial_session_id, state, locations);
-    let outcome = driver
-        .drive(&connection, &ingress, &mut events, &mut requests)
-        .await;
-    drop(driver);
-
-    let _ = ingress.shutdown();
-    match engine.join().await {
-        Ok(()) => outcome,
-        Err(error) => {
-            tracing::warn!(%error, "ACP session engine shutdown failed");
-            outcome
-        }
-    }
-}
-
-/// Session state the frontend tracks across ACP requests.
 struct Driver {
-    /// Whether the client advertised form elicitation, the mode a question is
-    /// asked through.
     elicitation_forms: bool,
-    /// Engine session currently installed in the engine. ACP clients hold this
-    /// id as their session id.
-    active_session: String,
-    /// An ACP session has been handed to the client, so the pre-created engine
-    /// session is no longer available for a later `session/new`.
-    session_issued: bool,
+    session_id: String,
     projection: AcpUpdateProjection,
-    /// Mode and configuration state mirrored from the engine.
     state: SessionState,
     turn: Option<ActiveTurn>,
     interactions: HashMap<InteractionId, BoxFuture<'static, Result<(), InteractionError>>>,
-    pending_new_session: Option<Responder<NewSessionResponse>>,
-    pending_resume: Option<PendingResume>,
-    /// The command a client sent, and the engine report that answers it.
     pending_command: Option<PendingCommand>,
-    /// A mode the engine announced while installing a session. The session that
-    /// runs with it is not installed yet, so the report waits for it.
-    pending_mode_report: bool,
-    /// Where the frontend resolves the sessions a client can load.
-    sessions_dir: PathBuf,
-    /// The workspace sessions run in, reported as the working directory of a
-    /// listed session.
-    workspace_dir: PathBuf,
 }
 
 struct ActiveTurn {
     submission_id: String,
     accepted: bool,
     responder: Responder<PromptResponse>,
+    cancel_requested: bool,
     cancelled: bool,
     error: Option<String>,
-}
-
-/// A request waiting for its session to be installed in the engine.
-struct PendingResume {
-    session_id: SessionId,
-    action: ResumeAction,
-}
-
-enum ResumeAction {
-    /// A prompt that resumes the session it targets.
-    Prompt {
-        content: UserMessageContent,
-        responder: Responder<PromptResponse>,
-    },
-    /// A `session/load` that replays the session before it is answered.
-    Load {
-        responder: Responder<LoadSessionResponse>,
-    },
-}
-
-impl PendingResume {
-    fn session_id(&self) -> &str {
-        session_id_text(&self.session_id)
-    }
-
-    /// Answers a resume that never completed.
-    fn fail(self, error: Error) {
-        match self.action {
-            ResumeAction::Prompt { responder, .. } => {
-                let _ = responder.respond_with_error(error);
-            }
-            ResumeAction::Load { responder } => {
-                let _ = responder.respond_with_error(error);
-            }
-        }
-    }
-}
-
-/// The engine's installation of a resumed session.
-struct ResumedSession {
-    session_id: String,
-    messages: Vec<ConversationMessage>,
-    model_id: Option<String>,
 }
 
 /// A command a client sent, and the client waiting for the engine's report.
@@ -300,343 +212,123 @@ impl CommandResponder {
 }
 
 impl Driver {
-    fn new(active_session: String, state: SessionState, locations: SessionLocations) -> Self {
+    fn new(session_id: String, state: SessionState, elicitation_forms: bool) -> Self {
         Self {
-            elicitation_forms: false,
-            active_session,
-            session_issued: false,
-            projection: AcpUpdateProjection::new(),
+            session_id,
             state,
+            elicitation_forms,
+            projection: AcpUpdateProjection::new(),
             turn: None,
             interactions: HashMap::new(),
-            pending_new_session: None,
-            pending_resume: None,
             pending_command: None,
-            pending_mode_report: false,
-            sessions_dir: locations.sessions_dir,
-            workspace_dir: locations.workspace_dir,
-        }
-    }
-
-    async fn drive(
-        &mut self,
-        connection: &ConnectionTo<Client>,
-        ingress: &SessionEngineIngress,
-        events: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
-        requests: &mut mpsc::UnboundedReceiver<DriverRequest>,
-    ) -> Result<(), Error> {
-        loop {
-            tokio::select! {
-                request = requests.recv() => {
-                    match request {
-                        Some(request) => self.handle_request(connection, ingress, request)?,
-                        // Every callback sender is gone, so the connection is over.
-                        None => return Ok(()),
-                    }
-                }
-                event = events.recv() => {
-                    match event {
-                        Some(event) => self.handle_event(connection, ingress, event)?,
-                        None => return Ok(()),
-                    }
-                }
-                () = self.complete_interaction(), if !self.interactions.is_empty() => {}
-                () = connection.incoming_closed() => return Ok(()),
-            }
         }
     }
 
     fn handle_request(
         &mut self,
-        connection: &ConnectionTo<Client>,
         ingress: &SessionEngineIngress,
-        request: DriverRequest,
-    ) -> Result<(), Error> {
+        request: SessionRequest,
+    ) -> Option<SessionLaunch> {
         match request {
-            DriverRequest::NewSession { responder } => {
-                self.start_session(connection, ingress, responder)?;
+            SessionRequest::Prompt { prompt, responder } => {
+                if self.turn.is_some()
+                    || self.pending_command.as_ref().is_some_and(|pending| {
+                        matches!(pending.responder, CommandResponder::Prompt(_))
+                    })
+                {
+                    let _ = responder.respond_with_error(Error::new(
+                        ErrorCode::InvalidRequest.into(),
+                        "a prompt turn is already running",
+                    ));
+                    return None;
+                }
+                let content = match prompt_content(&prompt) {
+                    Ok(content) => content,
+                    Err(error) => {
+                        let _ = responder.respond_with_error(error);
+                        return None;
+                    }
+                };
+                if content.attachments.is_empty() {
+                    match slash::request(&content.text) {
+                        SlashRequest::Prompt => {}
+                        SlashRequest::Command(command) => {
+                            return self.submit_slash_command(ingress, command, responder);
+                        }
+                        SlashRequest::Rejected(message) => {
+                            let _ = responder.respond_with_error(invalid_params(message));
+                            return None;
+                        }
+                    }
+                }
+                self.submit_prompt(ingress, content, responder);
             }
-            DriverRequest::Load {
-                session_id,
-                responder,
-            } => {
-                self.start_load(ingress, session_id, responder);
+            SessionRequest::SetMode { mode_id, responder } => {
+                self.set_mode(ingress, mode_id, responder)
             }
-            DriverRequest::ListSessions {
-                cwd,
-                cursor,
-                responder,
-            } => {
-                self.list_sessions(cwd, cursor, responder);
-            }
-            DriverRequest::Prompt {
-                session_id,
-                content,
-                responder,
-            } => {
-                self.start_prompt(ingress, session_id, content, responder);
-            }
-            DriverRequest::SetMode {
-                session_id,
-                mode_id,
-                responder,
-            } => {
-                self.set_mode(ingress, session_id, mode_id, responder);
-            }
-            DriverRequest::SetConfigOption {
-                session_id,
+            SessionRequest::SetConfigOption {
                 config_id,
                 value,
                 responder,
-            } => {
-                self.set_config_option(ingress, session_id, config_id, value, responder);
-            }
-            DriverRequest::Cancel { session_id } => {
-                self.cancel(ingress, session_id);
-            }
-            DriverRequest::Initialized { capabilities } => {
-                self.adopt_client_capabilities(&capabilities);
-            }
+            } => self.set_config_option(ingress, config_id, value, responder),
+            SessionRequest::Cancel => self.cancel(ingress),
         }
-        Ok(())
+        None
     }
 
-    fn start_session(
-        &mut self,
-        connection: &ConnectionTo<Client>,
-        ingress: &SessionEngineIngress,
-        responder: Responder<NewSessionResponse>,
-    ) -> Result<(), Error> {
-        if self.turn.is_some() || self.pending_resume.is_some() {
-            let _ = responder.respond_with_error(Error::new(
-                ErrorCode::InvalidRequest.into(),
-                "a prompt turn is already running",
-            ));
-            return Ok(());
-        }
-        if self.pending_new_session.is_some() {
-            let _ = responder.respond_with_error(Error::new(
-                ErrorCode::InvalidRequest.into(),
-                "a session is already being created",
-            ));
-            return Ok(());
-        }
-        if !self.session_issued {
-            self.session_issued = true;
-            let _ = responder.respond(self.new_session_response());
-            return self.announce_available_commands(connection);
-        }
-        // The engine owns the session lifecycle, so a new ACP session installs
-        // a new engine session and adopts the id the engine reports back.
-        if let Err(error) = ingress.submit(SessionCommand::NewSession) {
-            let _ = responder.respond_with_error(Error::new(
-                ErrorCode::InternalError.into(),
-                error.to_string(),
-            ));
-            return Ok(());
-        }
-        self.pending_new_session = Some(responder);
-        Ok(())
-    }
-
-    /// Starts a `session/load`: the engine installs the session, so the client
-    /// is answered once the engine reports the state it restored.
-    fn start_load(
-        &mut self,
-        ingress: &SessionEngineIngress,
-        session_id: SessionId,
-        responder: Responder<LoadSessionResponse>,
-    ) {
-        if self.turn.is_some() {
-            let _ = responder.respond_with_error(Error::new(
-                ErrorCode::InvalidRequest.into(),
-                "a prompt turn is already running",
-            ));
-            return;
-        }
-        if self.pending_resume.is_some() {
-            let _ = responder.respond_with_error(Error::new(
-                ErrorCode::InvalidRequest.into(),
-                "another session is already being resumed",
-            ));
-            return;
-        }
-        let target = session_id_text(&session_id).to_string();
-        if let Err(error) = ingress.submit(SessionCommand::ResumeSession(target)) {
-            let _ = responder.respond_with_error(Error::new(
-                ErrorCode::InternalError.into(),
-                error.to_string(),
-            ));
-            return;
-        }
-        self.pending_resume = Some(PendingResume {
-            session_id,
-            action: ResumeAction::Load { responder },
-        });
-    }
-
-    /// Lists the sessions a client can load.
-    ///
-    /// A cold listing reads every transcript it does not have a cached summary
-    /// for, so it runs off the connection future that also carries engine
-    /// events.
-    fn list_sessions(
-        &self,
-        cwd: Option<PathBuf>,
-        cursor: Option<String>,
-        responder: Responder<ListSessionsResponse>,
-    ) {
-        if cursor.is_some() {
-            let _ = responder.respond_with_error(invalid_params(
-                "letcode lists sessions in one page and issues no cursor",
-            ));
-            return;
-        }
-        let sessions_dir = self.sessions_dir.clone();
-        let workspace_dir = self.workspace_dir.clone();
-        tokio::spawn(async move {
-            let listed = tokio::task::spawn_blocking(move || {
-                session_infos(&sessions_dir, &workspace_dir, cwd.as_deref())
-            })
-            .await;
-            match listed {
-                Ok(Ok(sessions)) => {
-                    let _ = responder.respond(ListSessionsResponse::new(sessions));
-                }
-                Ok(Err(error)) => {
-                    let _ = responder.respond_with_error(Error::new(
-                        ErrorCode::InternalError.into(),
-                        error.to_string(),
-                    ));
-                }
-                Err(error) => {
-                    let _ = responder.respond_with_error(Error::new(
-                        ErrorCode::InternalError.into(),
-                        format!("session listing failed: {error}"),
-                    ));
-                }
-            }
-        });
-    }
-
-    fn start_prompt(
-        &mut self,
-        ingress: &SessionEngineIngress,
-        session_id: SessionId,
-        content: UserMessageContent,
-        responder: Responder<PromptResponse>,
-    ) {
-        if self.turn.is_some() {
-            let _ = responder.respond_with_error(Error::new(
-                ErrorCode::InvalidRequest.into(),
-                "a prompt turn is already running",
-            ));
-            return;
-        }
-        if session_id_text(&session_id) != self.active_session {
-            // Only one engine session is installed at a time; switching back
-            // resumes the transcript that owns this ACP session id.
-            if self.pending_resume.is_some() {
-                let _ = responder.respond_with_error(Error::new(
-                    ErrorCode::InvalidRequest.into(),
-                    "another session is already being resumed",
-                ));
-                return;
-            }
-            let target = session_id_text(&session_id).to_string();
-            if let Err(error) = ingress.submit(SessionCommand::ResumeSession(target.clone())) {
-                let _ = responder.respond_with_error(Error::new(
-                    ErrorCode::InternalError.into(),
-                    error.to_string(),
-                ));
-                return;
-            }
-            self.pending_resume = Some(PendingResume {
-                session_id,
-                action: ResumeAction::Prompt { content, responder },
-            });
-            return;
-        }
-        self.submit_prompt(ingress, content, responder);
-    }
-
-    /// Starts the turn a prompt asks for, or dispatches the command it carries.
-    ///
-    /// A command is prompt text and nothing else: content with attachments is
-    /// what the client composed, so it keeps reaching the engine as a turn.
     fn submit_prompt(
         &mut self,
         ingress: &SessionEngineIngress,
         content: UserMessageContent,
         responder: Responder<PromptResponse>,
     ) {
-        if content.attachments.is_empty() {
-            match slash::request(&content.text) {
-                SlashRequest::Prompt => {}
-                SlashRequest::Command(command) => {
-                    self.submit_slash_command(ingress, command, responder);
-                    return;
-                }
-                SlashRequest::Rejected(message) => {
-                    let _ = responder.respond_with_error(invalid_params(message));
-                    return;
-                }
-            }
-        }
         let submission = UserMessageSubmission::new(submission_id(), content);
         let submission_id = submission.id.clone();
-        if let Err(error) = ingress.submit(SessionCommand::SubmitPrompt(submission)) {
-            let _ = responder.respond_with_error(Error::new(
-                ErrorCode::InternalError.into(),
-                error.to_string(),
-            ));
+        if ingress
+            .submit(SessionCommand::SubmitPrompt(submission))
+            .is_err()
+        {
+            let _ = responder.respond_with_error(unknown_session(&self.session_id));
             return;
         }
         self.turn = Some(ActiveTurn {
             submission_id,
             accepted: false,
             responder,
+            cancel_requested: false,
             cancelled: false,
             error: None,
         });
     }
 
-    /// Dispatches a slash command and answers it from the engine's report.
     fn submit_slash_command(
         &mut self,
         ingress: &SessionEngineIngress,
         command: SessionCommand,
         responder: Responder<PromptResponse>,
-    ) {
+    ) -> Option<SessionLaunch> {
         let Some(outcome) = command_outcome(&command) else {
-            // Only commands the engine reports are advertised; reaching this
-            // means the advertised set and the dispatch table disagree.
             let _ = responder.respond_with_error(Error::new(
                 ErrorCode::InternalError.into(),
                 "letcode cannot report the outcome of that command",
             ));
-            return;
+            return None;
         };
         self.submit_command(
             ingress,
             command,
             outcome,
             CommandResponder::Prompt(responder),
-        );
+        )
     }
 
     fn set_mode(
         &mut self,
         ingress: &SessionEngineIngress,
-        session_id: SessionId,
         mode_id: SessionModeId,
         responder: Responder<SetSessionModeResponse>,
     ) {
         let responder = CommandResponder::Mode(responder);
-        if session_id_text(&session_id) != self.active_session {
-            responder.fail(unknown_session(&session_id));
-            return;
-        }
         let Some(mode) = PermissionMode::parse(&mode_id.0) else {
             responder.fail(invalid_params(format!(
                 "unknown session mode: {}",
@@ -644,7 +336,7 @@ impl Driver {
             )));
             return;
         };
-        self.submit_command(
+        let _ = self.submit_command(
             ingress,
             SessionCommand::SetPermissionMode(mode),
             CommandOutcome::Mode,
@@ -655,16 +347,11 @@ impl Driver {
     fn set_config_option(
         &mut self,
         ingress: &SessionEngineIngress,
-        session_id: SessionId,
         config_id: SessionConfigId,
         value: SessionConfigOptionValue,
         responder: Responder<SetSessionConfigOptionResponse>,
     ) {
         let responder = CommandResponder::ConfigOption(responder);
-        if session_id_text(&session_id) != self.active_session {
-            responder.fail(unknown_session(&session_id));
-            return;
-        }
         let Some(value) = value.as_value_id() else {
             responder.fail(invalid_params(format!(
                 "session config option '{}' expects a value id",
@@ -696,41 +383,40 @@ impl Driver {
                 return;
             }
         };
-        self.submit_command(ingress, command, outcome, responder);
+        let _ = self.submit_command(ingress, command, outcome, responder);
     }
 
-    /// Submits a command the engine owns and remembers the client waiting for
-    /// it.
-    ///
-    /// The engine applies these commands asynchronously, so the client is
-    /// answered when the engine reports the outcome — or the failure — rather
-    /// than from this frontend's own bookkeeping.
     fn submit_command(
         &mut self,
         ingress: &SessionEngineIngress,
         command: SessionCommand,
         outcome: CommandOutcome,
         responder: CommandResponder,
-    ) {
+    ) -> Option<SessionLaunch> {
         if self.pending_command.is_some() {
             responder.fail(Error::new(
                 ErrorCode::InvalidRequest.into(),
                 "a session command is already in flight",
             ));
-            return;
+            return None;
         }
-        if let Err(error) = ingress.submit(command) {
-            responder.fail(Error::new(
-                ErrorCode::InternalError.into(),
-                error.to_string(),
-            ));
-            return;
-        }
+        let launch = match command {
+            SessionCommand::NewSession => Some(SessionLaunch::Create(Default::default())),
+            SessionCommand::ResumeSession(id) => Some(SessionLaunch::Resume(id)),
+            command => {
+                if ingress.submit(command).is_err() {
+                    responder.fail(unknown_session(&self.session_id));
+                    return None;
+                }
+                None
+            }
+        };
         self.pending_command = Some(PendingCommand {
             outcome,
             responder,
             accepted: outcome != CommandOutcome::Compaction,
         });
+        launch
     }
 
     /// Answers a pending command once the engine reports an outcome for it.
@@ -751,61 +437,37 @@ impl Driver {
         }
     }
 
-    fn cancel(&mut self, ingress: &SessionEngineIngress, session_id: SessionId) {
-        if session_id_text(&session_id) != self.active_session {
-            tracing::debug!(
-                session_id = session_id_text(&session_id),
-                "ignoring cancel for a session that is not installed"
-            );
-            return;
-        }
-        if let Some(turn) = self.turn.as_ref() {
-            let _ = ingress.cancel_prompt(turn.submission_id.clone());
+    fn cancel(&mut self, ingress: &SessionEngineIngress) {
+        if let Some(turn) = self.turn.as_mut()
+            && !turn.cancel_requested
+        {
+            turn.cancel_requested = ingress.cancel_prompt(turn.submission_id.clone()).is_ok();
         }
     }
 
     fn handle_event(
         &mut self,
         connection: &ConnectionTo<Client>,
-        ingress: &SessionEngineIngress,
+        manager: &SessionManager,
         event: SessionTransportEvent,
     ) -> Result<(), Error> {
         match event {
-            SessionTransportEvent::SessionStarted { session_id, .. } => {
-                self.adopt_session(connection, session_id)?;
-                // `/new` asked for the session the engine just installed.
-                self.settle_command(&[CommandOutcome::Session], None);
-            }
-            SessionTransportEvent::SessionResumed {
-                session_id,
-                messages,
-                model_id,
-                ..
-            } => {
-                self.resume_session(
-                    connection,
-                    ingress,
-                    ResumedSession {
-                        session_id,
-                        messages,
-                        model_id,
-                    },
-                )?;
-                // `/resume` asked for this session, and `/undo` and `/redo`
-                // reach the same report because history navigation installs a
-                // session rather than continuing one.
-                self.settle_command(&[CommandOutcome::Session, CommandOutcome::History], None);
+            SessionTransportEvent::SessionResumed { model_id, .. } => {
+                if let Some(model_id) = model_id
+                    && self.state.adopt_model(&model_id)
+                {
+                    notify(
+                        connection,
+                        &self.session_id,
+                        self.state.config_option_update(),
+                    )?;
+                }
+                self.announce_available_commands(connection)?;
+                self.settle_command(&[CommandOutcome::History], None);
             }
             SessionTransportEvent::PermissionModeChanged { mode } => {
                 if self.state.adopt_mode(&mode) {
-                    // A session install announces the mode it restored before it
-                    // reports the session that runs with it, so the report waits
-                    // for that session instead of naming the installed one.
-                    if self.session_install_in_flight() {
-                        self.pending_mode_report = true;
-                    } else {
-                        self.report_mode_change(connection, &self.active_session)?;
-                    }
+                    self.report_mode_change(connection, &self.session_id)?;
                 }
                 self.settle_command(&[CommandOutcome::Mode], None);
             }
@@ -813,7 +475,7 @@ impl Driver {
                 self.state.adopt_model(&model_id);
                 notify(
                     connection,
-                    &self.active_session,
+                    &self.session_id,
                     self.state.config_option_update(),
                 )?;
                 self.settle_command(&[CommandOutcome::Model], None);
@@ -822,7 +484,7 @@ impl Driver {
                 self.state.adopt_reasoning_effort(effort);
                 notify(
                     connection,
-                    &self.active_session,
+                    &self.session_id,
                     self.state.config_option_update(),
                 )?;
                 self.settle_command(&[CommandOutcome::ReasoningEffort], None);
@@ -875,7 +537,7 @@ impl Driver {
                 self.state.adopt_catalog(&catalog);
                 notify(
                     connection,
-                    &self.active_session,
+                    &self.session_id,
                     self.state.config_option_update(),
                 )?;
             }
@@ -891,7 +553,7 @@ impl Driver {
                 }
             }
             SessionTransportEvent::PermissionRequested { event, id } => {
-                self.ask_permission(connection, ingress.manager().clone(), id, event, None);
+                self.ask_permission(connection, manager.clone(), id, event, None);
             }
             SessionTransportEvent::ChildPermissionRequested {
                 event,
@@ -899,11 +561,11 @@ impl Driver {
                 agent_name,
                 ..
             } => {
-                self.ask_permission(connection, ingress.manager().clone(), id, event, agent_name);
+                self.ask_permission(connection, manager.clone(), id, event, agent_name);
             }
             SessionTransportEvent::QuestionRequested { request, id }
             | SessionTransportEvent::ChildQuestionRequested { request, id, .. } => {
-                self.ask_question(connection, ingress.manager().clone(), id, request);
+                self.ask_question(connection, manager.clone(), id, request);
             }
             SessionTransportEvent::InteractionEnded { id, .. } => {
                 self.interactions.remove(&id);
@@ -946,7 +608,7 @@ impl Driver {
             event => {
                 if let Some(update) = self.projection.project(&event) {
                     connection.send_notification(SessionNotification::new(
-                        self.active_session.clone(),
+                        self.session_id.clone(),
                         update,
                     ))?;
                 }
@@ -955,137 +617,16 @@ impl Driver {
         Ok(())
     }
 
-    /// Reports the engine's session, mode, and configuration state.
-    ///
-    /// The engine owns the session, so the client adopts its id; this frontend
-    /// reports the mode and configuration the engine is running with.
     fn new_session_response(&self) -> NewSessionResponse {
-        NewSessionResponse::new(self.active_session.clone())
+        NewSessionResponse::new(self.session_id.clone())
             .modes(self.state.modes())
             .config_options(self.state.config_options())
     }
 
-    fn adopt_session(
-        &mut self,
-        connection: &ConnectionTo<Client>,
-        session_id: String,
-    ) -> Result<(), Error> {
-        let previous = std::mem::replace(&mut self.active_session, session_id.clone());
-        match self.pending_new_session.take() {
-            Some(responder) => {
-                let _ = responder.respond(self.new_session_response());
-            }
-            None => {
-                tracing::debug!(previous, session_id, "engine switched sessions");
-            }
-        }
-        self.announce_available_commands(connection)
-    }
-
-    /// Tells the client which slash commands the installed session dispatches.
     fn announce_available_commands(&self, connection: &ConnectionTo<Client>) -> Result<(), Error> {
-        notify(connection, &self.active_session, slash::update())
+        notify(connection, &self.session_id, slash::update())
     }
 
-    /// Whether this frontend is waiting for the engine to install a session.
-    ///
-    /// `session/load` and a prompt that resumes another session install one, and
-    /// the reports answering `/resume`, `/new`, `/undo`, and `/redo` are reports
-    /// of installed sessions.
-    fn session_install_in_flight(&self) -> bool {
-        self.pending_resume.is_some()
-            || self
-                .pending_command
-                .as_ref()
-                .is_some_and(|pending| pending.outcome.installs_session())
-    }
-
-    /// Adopts the session the engine installed and reports the settings it
-    /// restored for it.
-    ///
-    /// The engine announces a restored mode before it reports the session it
-    /// restored, and it reports the route the session runs with in that report,
-    /// so both are reported to the session adopted here.
-    fn adopt_resumed_session(
-        &mut self,
-        connection: &ConnectionTo<Client>,
-        session_id: &str,
-        model_id: Option<&str>,
-    ) -> Result<(), Error> {
-        self.active_session = session_id.to_string();
-        // The client now holds this session, so the session this frontend
-        // launched with is no longer the one a later `session/new` serves.
-        self.session_issued = true;
-        if std::mem::take(&mut self.pending_mode_report) {
-            self.report_mode_change(connection, session_id)?;
-        }
-        if let Some(model_id) = model_id
-            && self.state.adopt_model(model_id)
-        {
-            notify(connection, session_id, self.state.config_option_update())?;
-        }
-        Ok(())
-    }
-
-    /// Adopts the capabilities the client advertised in its handshake.
-    fn adopt_client_capabilities(&mut self, capabilities: &ClientCapabilities) {
-        self.elicitation_forms = elicitation_form_supported(capabilities);
-    }
-
-    /// Adopts the session the engine installed and finishes the request that
-    /// asked for it.
-    fn resume_session(
-        &mut self,
-        connection: &ConnectionTo<Client>,
-        ingress: &SessionEngineIngress,
-        resumed: ResumedSession,
-    ) -> Result<(), Error> {
-        let ResumedSession {
-            session_id,
-            messages,
-            model_id,
-        } = resumed;
-        let pending = self.pending_resume.take();
-        self.adopt_resumed_session(connection, &session_id, model_id.as_deref())?;
-        let Some(pending) = pending else {
-            // A command switched the session, so the client learns which one the
-            // engine installed and addresses that session from now on.
-            return self.announce_available_commands(connection);
-        };
-        if pending.session_id() != session_id {
-            let requested = pending.session_id().to_string();
-            pending.fail(Error::new(
-                ErrorCode::InvalidParams.into(),
-                format!("session {requested} is not available"),
-            ));
-            return Ok(());
-        }
-        match pending.action {
-            ResumeAction::Prompt { content, responder } => {
-                self.submit_prompt(ingress, content, responder);
-                Ok(())
-            }
-            ResumeAction::Load { responder } => self.finish_load(connection, &messages, responder),
-        }
-    }
-
-    /// Replays the resumed conversation and answers `session/load`.
-    ///
-    /// The mode and the route the session restored are reported before the
-    /// replay, so a client receiving both knows how the session runs while it
-    /// replays what happened in it.
-    fn finish_load(
-        &mut self,
-        connection: &ConnectionTo<Client>,
-        messages: &[ConversationMessage],
-        responder: Responder<LoadSessionResponse>,
-    ) -> Result<(), Error> {
-        replay_history(connection, &self.active_session, messages)?;
-        let _ = responder.respond(self.load_response());
-        self.announce_available_commands(connection)
-    }
-
-    /// Reports the mode the engine runs with to the session that runs it.
     fn report_mode_change(
         &self,
         connection: &ConnectionTo<Client>,
@@ -1102,26 +643,18 @@ impl Driver {
             .config_options(self.state.config_options())
     }
 
+    fn closed(&mut self) {
+        let error = unknown_session(&self.session_id);
+        if let Some(turn) = self.turn.take() {
+            let _ = turn.responder.respond_with_error(error.clone());
+        }
+        if let Some(command) = self.pending_command.take() {
+            command.responder.fail(error);
+        }
+        self.interactions.clear();
+    }
+
     fn fail_turn(&mut self, event: ErrorEvent) {
-        if let Some(pending) = self.pending_resume.take() {
-            tracing::debug!(
-                session_id = pending.session_id(),
-                message = %event.message,
-                "session resume failed"
-            );
-            // The engine installed no session, so the mode it announced while
-            // preparing one belongs to no session this client knows.
-            self.pending_mode_report = false;
-            pending.fail(Error::new(ErrorCode::InternalError.into(), event.message));
-            return;
-        }
-        if let Some(responder) = self.pending_new_session.take() {
-            let _ = responder.respond_with_error(Error::new(
-                ErrorCode::InternalError.into(),
-                event.message.clone(),
-            ));
-            return;
-        }
         match self.turn.as_mut() {
             Some(turn) if turn.accepted => {
                 if turn.error.is_none() {
@@ -1133,15 +666,13 @@ impl Driver {
             }
             // A command the engine failed is answered here: the engine's reason
             // is its outcome, and no further report is coming.
-            None => match self.pending_command.take_if(|pending| pending.accepted) {
-                Some(pending) => {
-                    if pending.outcome.installs_session() {
-                        self.pending_mode_report = false;
-                    }
-                    pending
-                        .responder
-                        .fail(Error::new(ErrorCode::InternalError.into(), event.message))
-                }
+            None => match self
+                .pending_command
+                .take_if(|pending| pending.accepted && pending.outcome != CommandOutcome::Session)
+            {
+                Some(pending) => pending
+                    .responder
+                    .fail(Error::new(ErrorCode::InternalError.into(), event.message)),
                 None => {
                     tracing::warn!(message = %event.message, "session engine reported an error")
                 }
@@ -1154,15 +685,16 @@ impl Driver {
             let ActiveTurn {
                 responder,
                 cancelled,
+                cancel_requested,
                 error,
                 ..
             } = turn;
             match error {
-                Some(message) => {
+                Some(message) if !cancelled || !cancel_requested => {
                     let _ = responder
                         .respond_with_error(Error::new(ErrorCode::InternalError.into(), message));
                 }
-                None => {
+                _ => {
                     let stop_reason = if cancelled {
                         StopReason::Cancelled
                     } else {
@@ -1174,20 +706,22 @@ impl Driver {
         }
     }
 
-    async fn complete_interaction(&mut self) {
-        let (id, result) = std::future::poll_fn(|cx| {
-            for (&id, reply) in &mut self.interactions {
-                if let Poll::Ready(result) = reply.as_mut().poll(cx) {
-                    return Poll::Ready((id, result));
+    fn poll_event(
+        &mut self,
+        cx: &mut Context<'_>,
+        events: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
+    ) -> Poll<Option<SessionTransportEvent>> {
+        self.interactions
+            .retain(|id, reply| match reply.as_mut().poll(cx) {
+                Poll::Pending => true,
+                Poll::Ready(result) => {
+                    if let Err(error) = result {
+                        tracing::warn!(%id, %error, "interaction response discarded");
+                    }
+                    false
                 }
-            }
-            Poll::Pending
-        })
-        .await;
-        self.interactions.remove(&id);
-        if let Err(error) = result {
-            tracing::warn!(%id, %error, "interaction response discarded");
-        }
+            });
+        events.poll_recv(cx)
     }
 
     fn ask_permission(
@@ -1199,7 +733,7 @@ impl Driver {
         origin: Option<String>,
     ) {
         let request = RequestPermissionRequest::new(
-            self.active_session.clone(),
+            self.session_id.clone(),
             permission_tool_call(&event, origin.as_deref()),
             permission_options(&event),
         );
@@ -1246,7 +780,7 @@ impl Driver {
             }
             return;
         }
-        let reply = connection.send_request(question_elicitation(&self.active_session, &request));
+        let reply = connection.send_request(question_elicitation(&self.session_id, &request));
         self.interactions.insert(
             id,
             Box::pin(async move {
@@ -1272,11 +806,6 @@ impl Driver {
 }
 
 impl CommandOutcome {
-    /// Whether the report answering this command installs a session.
-    fn installs_session(self) -> bool {
-        matches!(self, Self::Session | Self::History)
-    }
-
     fn label(self) -> &'static str {
         match self {
             Self::Mode => "mode",
@@ -1357,33 +886,6 @@ fn replay_history(
     Ok(())
 }
 
-/// Describes every session a client can load.
-///
-/// Sessions belong to the workspace this frontend serves, so a request that
-/// filters on another working directory matches nothing.
-fn session_infos(
-    sessions_dir: &Path,
-    workspace_dir: &Path,
-    cwd: Option<&Path>,
-) -> anyhow::Result<Vec<SessionInfo>> {
-    if cwd.is_some_and(|cwd| cwd != workspace_dir) {
-        return Ok(Vec::new());
-    }
-    Ok(merged_session_summaries(sessions_dir)?
-        .into_iter()
-        .map(|summary| {
-            let mut info = SessionInfo::new(summary.session_id, workspace_dir.to_path_buf());
-            if let Some(title) = summary.title {
-                info = info.title(title);
-            }
-            if let Some(timestamp_ms) = summary.last_timestamp_ms {
-                info = info.updated_at(iso8601_utc(timestamp_ms));
-            }
-            info
-        })
-        .collect())
-}
-
 /// Formats an epoch-millisecond instant as an ISO 8601 UTC timestamp.
 fn iso8601_utc(timestamp_ms: u128) -> String {
     let seconds = i64::try_from(timestamp_ms / 1000).unwrap_or(i64::MAX);
@@ -1417,11 +919,9 @@ fn civil_date(days: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
-fn unknown_session(session_id: &SessionId) -> Error {
-    invalid_params(format!(
-        "session {} is not installed",
-        session_id_text(session_id)
-    ))
+fn unknown_session(id: &str) -> Error {
+    Error::new(ErrorCode::ResourceNotFound.into(), "Unknown session")
+        .data(serde_json::json!({ "sessionId": id }))
 }
 
 fn invalid_params(message: impl Into<String>) -> Error {
