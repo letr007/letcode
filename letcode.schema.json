@@ -21,7 +21,7 @@
     "tools": { "$ref": "#/definitions/tools" },
     "mcp": {
       "type": "object",
-      "description": "Model Context Protocol servers, one table per server name.",
+      "description": "Model Context Protocol servers, one table per server name. Session tools use mcp__<server>__<tool>.",
       "additionalProperties": { "$ref": "#/definitions/mcpServer" }
     },
     "agents": { "$ref": "#/definitions/agents" },

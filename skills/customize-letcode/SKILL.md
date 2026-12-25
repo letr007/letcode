@@ -227,6 +227,7 @@ protocol = "responses"
 - `protocol_settings.anthropic.anthropic_thinking.display` 可取 `summarized`、`omitted` 或 `updates`，省略时沿用服务商默认值，不能与 `mode = "disabled"` 同时使用。`summarized` 把推理摘要和进度说明都显示在思考区；`omitted` 两者都不显示；`updates` 隐藏推理，把进度说明显示为正文，并自动发送 `thinking-display-updates-2026-08-18` beta header。
 - `[tools.parallelism]` 只能**收窄**已声明 `Parallel` 的工具（例如强制
   `exclusive`）。把 exclusive 工具提成 `parallel` 会被拒绝。
+- MCP 工具在会话中的名称为 `mcp__<服务名>__<工具名>`。配置表使用服务名，例如 `[mcp.docs]` 中的 `search` 对应 `mcp__docs__search`。
 - MCP 使用 `local` 或 `remote` 子表，二者只能选一个。本地 `local.command` 必须是字符串数组，不能是单个字符串。旧式顶层 `type`/`command`/`url` 等字段仍可读取，但新配置应使用子表。
 - 内置 expert agent 键固定为：`explorer`、`fixer`、`oracle`、`designer`、
   `librarian`、`general`、`reviewer`、`historian`。其中六个可委派 expert 是 explorer/fixer/oracle/designer/librarian/general，reviewer 仅用于权限自动审查，historian 仅用于历史整理；没有自由形式的 agent map。

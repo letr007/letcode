@@ -1743,8 +1743,8 @@ fn mcp_diagnostics_follow_the_active_language() {
         ),
         (
             NoticeId::McpToolRegistrationFailed,
-            "MCP tool 'search__query' could not be loaded and is unavailable.\nconnection refused",
-            "MCP 工具“search__query”加载失败，暂时无法调用。\nconnection refused",
+            "MCP tool 'mcp__search__query' could not be loaded and is unavailable.\nconnection refused",
+            "MCP 工具“mcp__search__query”加载失败，暂时无法调用。\nconnection refused",
         ),
     ];
     let mut runtime = runtime();
@@ -1756,7 +1756,7 @@ fn mcp_diagnostics_follow_the_active_language() {
                     .with_message_id(message_id)
                     .with_args([
                         ("server", "search"),
-                        ("tool", "search__query"),
+                        ("tool", "mcp__search__query"),
                         ("error", "connection refused"),
                     ]),
             ));

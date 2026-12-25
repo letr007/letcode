@@ -62,10 +62,10 @@ async fn mcp_read_only_hint_controls_scope_and_permission_class() {
     }
 
     assert_eq!(
-        registry.permission_class("web__lookup"),
+        registry.permission_class("mcp__web__lookup"),
         ToolPermissionClass::Read
     );
-    for name in ["web__click", "web__submit"] {
+    for name in ["mcp__web__click", "mcp__web__submit"] {
         assert_eq!(
             registry.permission_class(name),
             ToolPermissionClass::Unknown
@@ -78,20 +78,20 @@ async fn mcp_read_only_hint_controls_scope_and_permission_class() {
         .into_iter()
         .map(|spec| spec.name)
         .collect::<Vec<_>>();
-    assert_eq!(names, vec!["web__lookup".to_string()]);
+    assert_eq!(names, vec!["mcp__web__lookup".to_string()]);
 }
 
 #[tokio::test]
-async fn mcp_tool_names_use_the_context_prefix() {
+async fn mcp_names_keep_builtin_tools_and_delegations_distinct() {
     let server = McpLocalServerConfig {
         command: vec!["server".into()],
         environment: IndexMap::new(),
     };
-    let mut registry = ToolRegistry::new();
+    let mut registry = ToolRegistry::default_tools();
 
-    for tool_name in ["checkpoint", "return"] {
+    for (server_name, tool_name) in [("memory", "read"), ("agent", "send"), ("fs", "read")] {
         let tool = McpTool::from_discovered(
-            "context",
+            server_name,
             McpSession::new(
                 McpTransportConfig::Local(server.clone()),
                 5_000,
@@ -107,10 +107,15 @@ async fn mcp_tool_names_use_the_context_prefix() {
         .expect("MCP tool should map before registration");
         let name = tool.name().to_string();
 
-        assert_eq!(name, format!("context__{tool_name}"));
+        assert_eq!(name, format!("mcp__{server_name}__{tool_name}"));
+        assert_eq!(tool.catalog_entry().name, name);
         registry
             .try_register(tool)
             .expect("MCP tool registers under its prefixed name");
+        assert_eq!(
+            registry.permission_class(&name),
+            ToolPermissionClass::Unknown
+        );
         assert!(registry.specs().iter().any(|spec| {
             spec.name == name && spec.origin == crate::request_builder::ToolOrigin::Mcp
         }));
@@ -203,6 +208,8 @@ while IFS= read -r line; do
     *'"method":"tools/call"'*)
       case "$line" in
         *'"die":true'*) exit 0 ;;
+        *'"name":"probe"'*) ;;
+        *) exit 1 ;;
       esac
       printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"}]}}\n' "$id" "$workspace"
       ;;
@@ -234,6 +241,7 @@ done
             .as_ref()
             .expect("connected during discovery");
         let tool = &discovery.tools[0];
+        assert_eq!(tool.name(), "mcp__local__probe");
         let initial = tool.execute(json!({})).await.unwrap();
         assert_eq!(initial["content"][0]["text"], expected);
         let error = session

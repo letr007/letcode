@@ -239,16 +239,18 @@ test("parseToolOutput parses workflow, question, skill, config, context, peers, 
   );
   assert.equal(jobs?.kind, "agent_jobs");
 
-  const mcp = parseToolOutput(
-    "docs__search",
-    okEnvelope("docs__search", {
-      server: "docs",
-      tool: "search",
-      content: [{ type: "text", text: "Result body" }],
-    }),
-  );
-  assert.equal(mcp?.kind, "mcp");
-  assert.equal(mcp?.blocks[0].text, "Result body");
+  for (const name of ["mcp__docs__search", "docs__search"]) {
+    const mcp = parseToolOutput(
+      name,
+      okEnvelope(name, {
+        server: "docs",
+        tool: "search",
+        content: [{ type: "text", text: "Result body" }],
+      }),
+    );
+    assert.equal(mcp?.kind, "mcp");
+    assert.equal(mcp?.blocks[0].text, "Result body");
+  }
 
   const generic = parseToolOutput(
     "fs__mkdir",

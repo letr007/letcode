@@ -241,7 +241,7 @@ fn format_mcp_tool_result(server: &str, tool: &str, result: &Value) -> Value {
 impl McpTool {
     pub fn catalog_entry(&self) -> McpToolCatalogEntry {
         McpToolCatalogEntry {
-            name: self.tool_name.clone(),
+            name: self.name.clone(),
             description: self.description.clone(),
         }
     }
@@ -263,7 +263,7 @@ impl McpTool {
         };
 
         Ok(Self {
-            name: format!("{server_component}__{tool_component}"),
+            name: format!("mcp__{server_component}__{tool_component}"),
             description,
             parameters: tool.input_schema,
             server_name: server_name.to_string(),
