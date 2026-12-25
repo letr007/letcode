@@ -140,8 +140,14 @@ Session 根据错误类别、剩余预算和输入策略[决定是否恢复](ses
 
 ## 当前源码入口
 
+- `src/agent/runtime.rs` 维护当前 Agent 的模型、工具目录和运行设置。
+- `src/agent/factory.rs` 按专家模板创建子代理，定义委派和任务控制接口。
+- `src/agent/route.rs` 准备模型路由和请求参数。
+- `src/agent/snapshot.rs` 将已提交的上下文投影应用到 Agent。
+- `src/agent/prelude.rs` 将指令、技能和记忆编入回合前言。
 - `src/agent/iteration.rs` 执行一次迭代，向 Session 返回回复、工具批次或断流的处理结果。
 - `src/agent/turn_context.rs` 保存本回合的前言、受保护的历史起点和已提交的请求前缀。
 - `src/agent/protocol_stream.rs` 构建请求，处理流式响应和部分输出恢复。
 - `src/agent/tool_execution.rs` 编排普通工具和子代理的调用批次。
+- `src/agent/usage.rs` 估算请求用量，记录相邻请求共用的前缀。
 - `src/session/scheduler.rs` 管理回合预算，根据迭代结果决定下一步操作。

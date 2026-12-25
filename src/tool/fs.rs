@@ -12,10 +12,11 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 use super::args::{optional_usize, required_string};
 use super::paths::{display_workspace_relative, existing_workspace_path, new_workspace_path};
+use super::writable_leaf::{secure_write_writable_leaf, writable_leaf_for_execution};
 use super::{
     DEFAULT_READ_LINE_LIMIT, MAX_READ_BYTES, MAX_READ_IMAGE_BYTES, MAX_READ_LINE_LIMIT,
     MAX_READ_PDF_BYTES, ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry,
-    ToolResult, secure_write_writable_leaf, writable_leaf_for_execution,
+    ToolResult,
 };
 
 /// Entries per `fs__list` page unless the caller asks for fewer.
@@ -576,11 +577,10 @@ async fn write_file(root: &Path, args: Value, context: ToolExecutionContext) -> 
     let raw_path = required_string(&args, "path")?;
     let content = required_string(&args, "content")?;
     let prepared = writable_leaf_for_execution(root, raw_path, &context)?;
-    let path = prepared.destination.clone();
     secure_write_writable_leaf(&prepared, content.as_bytes(), false).await?;
 
     Ok(json!({
-        "path": display_workspace_relative(root, &path)?,
+        "path": display_workspace_relative(root, prepared.destination())?,
         "bytes_written": content.len(),
     }))
 }
@@ -589,11 +589,10 @@ async fn append_file(root: &Path, args: Value, context: ToolExecutionContext) ->
     let raw_path = required_string(&args, "path")?;
     let content = required_string(&args, "content")?;
     let prepared = writable_leaf_for_execution(root, raw_path, &context)?;
-    let path = prepared.destination.clone();
     secure_write_writable_leaf(&prepared, content.as_bytes(), true).await?;
 
     Ok(json!({
-        "path": display_workspace_relative(root, &path)?,
+        "path": display_workspace_relative(root, prepared.destination())?,
         "bytes_appended": content.len(),
     }))
 }

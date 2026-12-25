@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::request_builder::{ModelRequestMetadata, PromptMessage};
+use serde_json::Value;
 
 #[test]
 fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {

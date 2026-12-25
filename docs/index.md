@@ -32,7 +32,7 @@
 | Workspace | `src/workspace.rs`、`src/workspace/paths.rs` |
 | Guidance | `src/guidance.rs`、`src/guidance/` |
 | Session | `src/session/manager.rs`、`src/session/engine.rs`、`src/session/scheduler.rs` |
-| Agent | `src/agent.rs`、`src/agent/protocol_stream.rs` |
+| Agent | `src/agent/runtime.rs`、`src/agent/iteration.rs`、`src/agent/protocol_stream.rs` |
 | Model | `src/model.rs`、`src/model/` |
 | 模型请求 | `src/agent/request_builder.rs`、`src/agent/request_builder/prompt_plan.rs` |
 | EventStore | `src/event_store.rs`、`src/event_store/writer.rs` |

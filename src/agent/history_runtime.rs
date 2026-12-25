@@ -1,12 +1,21 @@
 //! Incremental Historian orchestration at request boundaries.
-use super::*;
+use crate::agent::catalog::{AgentFactory, AgentTemplate};
+use crate::agent::events::AgentEvent;
 use crate::agent::historian::{
     FailureClass, HistorianAttempt, HistorianRun, parse_publication, payload_bytes, repair_input,
 };
+use crate::agent::prelude::prepend_fake_claude_client_blocks;
+use crate::agent::request_builder::{HistoryItem, effective_input_budget_tokens};
+use crate::agent::runtime::Agent;
+use crate::agent::{compaction, history_compact, protocol_stream};
+use crate::configuration::ModelRoute;
 use crate::projection::context_history::{
     HistoryApplication, HistoryCompartment, HistorySelection, HistoryTier, select_tiers,
 };
+use crate::projection::runtime_context::RuntimeSnapshot;
 use crate::projection::user_content::UserMessageContent;
+use anyhow::{Result, anyhow};
+use std::future::Future;
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -168,7 +177,7 @@ fn work_for_route(
         0
     } else {
         agent
-            .compaction_config
+            .compaction_config()
             .preserve_recent_tokens
             .unwrap_or_else(|| compaction::default_preserve_recent_budget(budget))
     };
@@ -272,7 +281,7 @@ fn work_for_route(
     // Use the configured Historian route's actual preparation budget. Never
     // retire a message which did not fit into the producer input.
     let mut prelude = helper.static_prelude();
-    super::prepend_fake_claude_client_blocks(&helper, &route.protocol_id, &mut prelude);
+    prepend_fake_claude_client_blocks(&helper, &route.protocol_id, &mut prelude);
     let decorator = protocol_stream::fake_request_decorator(&helper, route);
     while end > start {
         let source_ids = frames[start..end]
@@ -811,18 +820,6 @@ where
     Ok(false)
 }
 
-#[cfg(test)]
-#[path = "../../tests/internal/agent/history_runtime/history_runtime_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "../../tests/internal/agent/history_runtime/wire_tests.rs"]
-mod wire_tests;
-
-#[cfg(test)]
-#[path = "../../tests/internal/agent/history_runtime/live_source_tests.rs"]
-mod live_source_tests;
-
 pub(crate) async fn run_historian_with_repair<F, Fut, A>(
     agent: &Agent,
     id: &str,
@@ -906,3 +903,58 @@ where
         }
     }
 }
+
+impl Agent {
+    /// One non-tool model call for the historian. The episode contract lives in
+    /// the prompt and the host parser.
+    ///
+    /// `on_delta` receives provisional text from every attempt; a retried
+    /// attempt starts a fresh observation, so callers that display deltas must
+    /// treat a retry as a new message rather than appended text.
+    pub(crate) async fn run_historian<F, Fut>(
+        &self,
+        user_input: &UserMessageContent,
+        on_delta: F,
+        usage: &mut Vec<crate::agent::historian::UsageUpdate>,
+    ) -> Result<String>
+    where
+        F: FnMut(&str) -> Fut + Send,
+        Fut: std::future::Future<Output = Result<(), crate::model::ModelFailure>> + Send,
+    {
+        let route = self
+            .resolved_model_route()
+            .ok_or_else(|| anyhow!("historian oneshot requires a resolved route"))?;
+        let mut prelude = self.static_prelude();
+        prepend_fake_claude_client_blocks(self, &route.protocol_id, &mut prelude);
+        let decorator = protocol_stream::fake_request_decorator(self, route);
+        let (_, request) = protocol_stream::prepare_resolved_oneshot_request(
+            route,
+            self.active_model_metadata(),
+            &prelude,
+            user_input,
+            decorator.as_ref(),
+            false,
+        )?;
+        let (text, attempts) = crate::model::runtime::ModelRuntime::default()
+            .execute_prepared_text_oneshot_with_usage(request, on_delta, || async { Ok(()) })
+            .await;
+        usage.extend(
+            attempts
+                .into_iter()
+                .flat_map(crate::agent::historian::UsageUpdate::from_attempt),
+        );
+        text.map_err(anyhow::Error::new)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/internal/agent/history_runtime/history_runtime_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/internal/agent/history_runtime/wire_tests.rs"]
+mod wire_tests;
+
+#[cfg(test)]
+#[path = "../../tests/internal/agent/history_runtime/live_source_tests.rs"]
+mod live_source_tests;

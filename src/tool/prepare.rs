@@ -1,9 +1,10 @@
 use super::bound_path::BoundPath;
+use super::resource::PermissionResource;
 use super::subagent::{is_subagent_control_tool_name, is_subagent_tool_name};
 use super::{
-    ExternalWorkspaceAccess, PermissionResource, PreparedApplyPatch, PreparedWritableLeaf,
-    SubagentPathScope, ToolExecutionContext, ToolPermissionClass, ToolRegistry,
-    delegation_scope_denial, external_workspace_access_for_tool, is_delegation_path_scoped_tool,
+    ExternalWorkspaceAccess, PreparedApplyPatch, PreparedWritableLeaf, SubagentPathScope,
+    ToolExecutionContext, ToolPermissionClass, ToolRegistry, delegation_scope_denial,
+    external_workspace_access_for_tool, is_delegation_path_scoped_tool,
     permission_resource_for_tool, prepare_apply_patch_targets, prepare_writable_leaf,
 };
 use super::{ToolHandler, ToolSubagentCall, classify_tool};

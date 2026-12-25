@@ -181,7 +181,8 @@ swarm 子 run 的总时限依次取请求、专家模板或可选的 `run_timeou
 
 ## 源码索引
 
-- `src/agent/catalog.rs` 定义专家模板和创建方式。
+- `src/agent/catalog.rs` 定义专家模板。
+- `src/agent/factory.rs` 根据模板和模型路由创建子代理。
 - `src/tool/subagent.rs` 提供委派和任务控制工具的目录，解析模型提交的调用参数。
 - `src/tool/delegation.rs` 实现委派输入规范化、路径作用域检查与工具模式。
 - `src/session/subagent/route_factory.rs` 负责子代理路由准备、模型白名单、专家设置与接管校验。

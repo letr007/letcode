@@ -1,18 +1,38 @@
 use super::*;
+use crate::agent::compaction::{
+    COMPACTION_TOOL_OUTPUT_CHAR_CAP, COMPACTION_TOOL_OUTPUT_TRUNCATION_MARKER,
+    default_preserve_recent_budget,
+};
+use crate::agent::events::{
+    LlmRequestTelemetry, LlmRequestTelemetryPhase, TokenUsageEstimate, ToolExecutionSummaryEvent,
+    TurnFinalizedEvent, TurnStartedEvent,
+};
+use crate::agent::request_builder::{HistoryToolCall, observe_logical_request};
 use crate::agent::request_builder::{
     ModelRequestMetadata, TestRequestBuilderInput, build_test_request,
 };
+use crate::agent::turn::{PressureCompactionFrontier, PressureCompactionState};
+use crate::agent::turn_context::{
+    ActiveEpochPreparation, ActiveEpochPreview, ActiveEpochTransition, AgentTurnContext,
+    ColdRequiredReason,
+};
+use crate::agent::usage::{estimate_trailing_history_item_tokens, protocol_prefix_digest};
 use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord, read_records};
 use crate::model::runtime::ModelRuntime;
+use crate::observability::{
+    ToolEffects, ToolExecutionRecord, ToolExecutionRejection, ToolExecutionStatus,
+};
 use crate::projection::context_tree::state::{ContextNodeStatus, ContextTreeState};
 use crate::projection::context_view::{ContextBlockId, ContextViewProjection};
 use crate::projection::protocol_frames::AssistantPart;
 use crate::projection::protocol_frames::ProtocolFrameItem;
+use crate::projection::runtime_context::runtime_frame_from_protocol_frame;
 use crate::projection::runtime_context::{
     FrameVisibility, PromptContributorKind, PromptContributorPlaceholder, RuntimeChildSession,
     RuntimeFrame, RuntimeFrameIdSeed, RuntimeFrameKind, RuntimeFrameProvenance, RuntimeSource,
     SourceSpan,
 };
+use crate::projection::workflow_state::{TodoItem, TodoStatus};
 use crate::projection::{
     SessionContextCursor, project_context_tree, project_context_view,
     project_runtime_restore_snapshot,
@@ -20,11 +40,16 @@ use crate::projection::{
 use crate::projection::{restore_runtime_snapshot, restore_session_history};
 use crate::session::journal::persist_agent_event;
 use crate::session::permission::{AutoReviewOutcome, AutoReviewResolution};
+use crate::session::permission::{PermissionApproval, PermissionRequest};
 use crate::session::{ActiveContextExperiment, TranscriptRecorder};
+use crate::tool::subagent::is_subagent_tool_name;
+use crate::tool::{NormalizedSubagentInput, SubagentInvocation, ToolEffectKind, ToolParallelism};
 use async_trait::async_trait;
+use serde_json::Value;
 use serde_json::json;
 use std::fs;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -334,9 +359,9 @@ fn session_title_request_follows_the_fake_client_state() {
     let route = title_agent
         .resolved_model_route()
         .expect("the title helper shares the session route");
-    let decorator = super::protocol_stream::fake_request_decorator(&title_agent, route)
+    let decorator = crate::agent::protocol_stream::fake_request_decorator(&title_agent, route)
         .expect("the title request carries the active fake");
-    let (_, request) = super::protocol_stream::prepare_resolved_oneshot_request(
+    let (_, request) = crate::agent::protocol_stream::prepare_resolved_oneshot_request(
         route,
         title_agent.active_model_metadata(),
         &title_agent.prelude,
@@ -373,8 +398,10 @@ fn session_title_request_follows_the_fake_client_state() {
     let plain_route = plain_title
         .resolved_model_route()
         .expect("the title helper shares the session route");
-    assert!(super::protocol_stream::fake_request_decorator(&plain_title, plain_route).is_none());
-    let (_, plain_request) = super::protocol_stream::prepare_resolved_oneshot_request(
+    assert!(
+        crate::agent::protocol_stream::fake_request_decorator(&plain_title, plain_route).is_none()
+    );
+    let (_, plain_request) = crate::agent::protocol_stream::prepare_resolved_oneshot_request(
         plain_route,
         plain_title.active_model_metadata(),
         &plain_title.prelude,
@@ -1050,7 +1077,7 @@ async fn active_epoch_cold_rebuilds_on_provider_identity_changes() {
                     )
                 ));
             }
-            let prepared = super::compaction::prepare_request_build(
+            let prepared = crate::agent::compaction::prepare_request_build(
                 &mut agent,
                 protocol,
                 &turn,
@@ -2555,7 +2582,7 @@ fn child_fast_mode_inherits_value_without_sharing_changes() {
 
 #[test]
 fn child_permission_session_inherits_mode_without_grants() {
-    let resource = crate::session::permission::PermissionResource::Exact {
+    let resource = crate::tool::PermissionResource::Exact {
         tool: "shell__exec".into(),
         value: "curl --version".into(),
     };
@@ -4445,7 +4472,7 @@ mod integration_tests {
         let command = "curl --version";
         agent
             .authorization
-            .grant(crate::session::permission::PermissionResource::Exact {
+            .grant(crate::tool::PermissionResource::Exact {
                 tool: "shell__exec".into(),
                 value: command.into(),
             });
@@ -4584,7 +4611,7 @@ mod integration_tests {
             name: "shell__exec".into(),
             arguments_json: json!({"command": command}).to_string(),
         };
-        let resource = crate::session::permission::PermissionResource::Exact {
+        let resource = crate::tool::PermissionResource::Exact {
             tool: "shell__exec".into(),
             value: command.into(),
         };
@@ -5892,7 +5919,7 @@ impl Drop for RedactGlobals {
 
 #[test]
 fn request_assembly_never_masks() {
-    let source = include_str!("../../../src/agent/protocol_stream.rs");
+    let source = include_str!("../../../../src/agent/protocol_stream.rs");
     for needle in ["mask_input", "mask_tracked", "mask_json", "mask_text"] {
         assert!(
             !source.contains(needle),

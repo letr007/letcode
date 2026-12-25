@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::events::TokenUsageEstimate;
+use crate::agent::request_builder::{HistoryToolCall, ModelRequestMetadata};
 use crate::event_store::TranscriptEvent;
 use crate::session::TranscriptRecorder;
 use std::sync::{Arc, Mutex};

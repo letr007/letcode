@@ -109,10 +109,14 @@ Tool 报告操作的执行状态。已执行（`Executed`）表示处理器运�
 ## 源码索引
 
 - `src/tool/registry.rs` 注册工具，按作用域提供目录，分发流式调用。
+- `src/tool/handler.rs` 定义单次调用的处理接口和执行上下文。
+- `src/tool/output.rs` 定义输出流和工具结果的构造方法。
 - `src/tool/peer.rs` 定义本机会话发现和消息发送接口。
 - `src/tool/context_history.rs` 在 SessionManager 返回的历史条目中检索和展开原文。
 - `src/tool/classification.rs` 定义工具类别和调用作用域。
 - `src/tool/prepare.rs` 解析调用参数，为权限判定和实际执行准备同一组目标资源。
+- `src/tool/resource.rs` 根据操作和目标路径生成授权资源。
+- `src/tool/writable_leaf.rs` 绑定写入目标，按平台执行文件写入。
 - `src/tool/subagent.rs` 生成当前会话可用的委派和任务控制工具定义，解析调用参数。
 - `src/tool/delegation.rs` 规范化委派输入，检查操作路径的作用域。
 - `src/tool/fs.rs`、`src/tool/apply_patch.rs` 提供文件系统操作与代码补丁处理器。

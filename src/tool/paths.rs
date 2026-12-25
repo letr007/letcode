@@ -2,7 +2,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use super::ToolExecutionContext;
 
@@ -197,4 +197,31 @@ pub(crate) fn canonical_destination_path(root: &Path, path: &str) -> Option<Path
     }
     let parent = candidate.parent()?.canonicalize().ok()?;
     Some(parent.join(candidate.file_name()?))
+}
+
+pub(crate) fn canonical_subagent_observed_path(root: &Path, path: &str) -> Result<PathBuf> {
+    let candidate = join_workspace_path(root, path);
+    if let Ok(canonical) = candidate.canonicalize() {
+        return Ok(canonical);
+    }
+    let mut current = candidate.clone();
+    let mut suffix = Vec::new();
+    loop {
+        if current.exists() {
+            let mut canonical = current.canonicalize()?;
+            for component in suffix.iter().rev() {
+                canonical.push(component);
+            }
+            return Ok(canonical);
+        }
+        let name = current
+            .file_name()
+            .ok_or_else(|| anyhow!("cannot resolve subagent changed path: {path}"))?
+            .to_os_string();
+        suffix.push(name);
+        current = current
+            .parent()
+            .ok_or_else(|| anyhow!("cannot resolve subagent changed path: {path}"))?
+            .to_path_buf();
+    }
 }

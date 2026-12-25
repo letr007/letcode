@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
-use crate::session::permission::path_preview;
+use super::resource::path_preview;
 use crate::tool::names;
 
 use super::paths::{join_workspace_path, outside_new_workspace_path, outside_workspace_label};

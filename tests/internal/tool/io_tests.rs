@@ -1,8 +1,9 @@
 use super::apply_patch::ApplyPatchWorkerPoint;
+use super::writable_leaf::secure_write_writable_leaf;
 use super::{
     ToolExecutionContext, ToolRegistry, external_workspace_access_for_tool,
     permission_resource_for_tool, prepare_apply_patch_targets, prepare_writable_leaf,
-    secure_write_writable_leaf, test_workspace,
+    test_workspace,
 };
 use crate::guidance::skills::{SkillEntry, SkillRegistry};
 use crate::tool::ToolScope;
@@ -356,7 +357,7 @@ mod reads {
                     args["path"].as_str().expect("path"),
                 )
                 .expect("prepare resolved leaf");
-                assert_eq!(prepared.destination, target);
+                assert_eq!(prepared.destination(), target);
                 assert_eq!(
                     prepared.permission_resource("fs__write"),
                     permission_resource_for_tool(test_workspace().root(), "fs__write", &args)

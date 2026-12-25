@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::request_builder::HistoryToolCall;
 
 #[test]
 fn incremental_agent_append_matches_cold_rebuild_with_metadata() {

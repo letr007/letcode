@@ -1,14 +1,39 @@
 use super::iteration::{AgentIterationDriver, failure_with_cleanup};
 use super::model_request::{model_request_from_prompt_plan, observe_prepared_model_request};
-use super::*;
+use crate::agent::events::{
+    AgentEvent, LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase,
+    LlmRetryLifecycle, ModelStreamIssueKind, ProviderUsageCompleteness, TokenUsageEstimate,
+};
+use crate::agent::request_builder::{
+    HistoryItem, HistoryToolCall, ModelRequestMetadata, PromptMessage, ProtectedContextPolicy,
+    RequestBuilderInput, build_request_with_policy,
+};
+use crate::agent::runtime::Agent;
+use crate::agent::tool_execution::ToolCallRecordOutcome;
+use crate::agent::turn::PressureCompactionFrontier;
+use crate::agent::turn_context::{ActiveEpochPreview, AgentTurnContext};
+use crate::agent::usage::{AdjacentRequestObservation, protocol_prefix_digest};
+use crate::agent::{compaction, tool_execution};
+use crate::configuration::ApiProtocol;
+use crate::model::ResolvedModelRoute;
 use crate::model::runtime::{
     AttemptOutcome, ModelAttemptObserver, ModelAttemptSnapshot, ModelPreparedRequest,
     ModelPromptSource, ModelPromptSourceKind, ModelRuntime, ModelToolArguments, ModelToolCall,
     ModelTurnContext,
 };
 use crate::model::{ModelEvent, ModelFailure, ModelMessage, TerminalStatus};
+use crate::observability::CacheUsageReport;
+use crate::projection::runtime_context::{
+    FrameVisibility, RuntimeFrame, RuntimeFrameIdSeed, RuntimeFrameKind, RuntimeFrameProvenance,
+    RuntimeSnapshot, RuntimeSource,
+};
 use crate::projection::user_content::UserMessageContent;
+use crate::session::permission::{PermissionApproval, PermissionRequest};
+use crate::tool::ToolPreparation;
+use anyhow::{Result, anyhow};
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::sync::Arc;
 use tokio::time::Instant;
 
 const STREAM_INTERRUPT_MESSAGE: &str = "Model stream interrupted";
@@ -177,7 +202,7 @@ fn failure_error_class(failure: &ModelFailure) -> LlmRequestErrorClass {
 
 struct PreparedResolvedIteration {
     build: crate::agent::request_builder::BuildResult,
-    epoch_preview: crate::agent::ActiveEpochPreview,
+    epoch_preview: ActiveEpochPreview,
     telemetry: LlmRequestTelemetry,
     observation: crate::agent::request_builder::LogicalRequestObservation,
 }
@@ -323,7 +348,7 @@ where
                 name,
                 arguments_json: arguments.to_string(),
             };
-            let within_limit = self.agent.max_tool_calls.is_none_or(|limit| {
+            let within_limit = self.agent.max_tool_calls_limit().is_none_or(|limit| {
                 self.tool_call_count
                     .saturating_add(self.pending_async_tools.len())
                     .saturating_add(1)

@@ -796,6 +796,234 @@ pub(crate) fn group_16_runtime_snapshot() -> RuntimeSnapshot {
     snapshot
 }
 
+pub(crate) fn runtime_frame_from_protocol_frame(
+    frame: &crate::projection::protocol_frames::ProtocolFrame,
+    ordinal: u32,
+    redaction_enabled: bool,
+) -> RuntimeFrame {
+    let (kind, stable_key, summary) = match &frame.item {
+        crate::projection::protocol_frames::ProtocolFrameItem::ContextSummary { text } => (
+            RuntimeFrameKind::Summary,
+            format!("context-summary:{}", frame.history_index),
+            Some(text.clone()),
+        ),
+        crate::projection::protocol_frames::ProtocolFrameItem::UserMessage { content } => (
+            RuntimeFrameKind::User,
+            format!("user:{}", frame.history_index),
+            Some(content.prompt_plan_text()),
+        ),
+        crate::projection::protocol_frames::ProtocolFrameItem::UserShell { text } => (
+            RuntimeFrameKind::User,
+            format!("user-shell:{}", frame.history_index),
+            Some(text.clone()),
+        ),
+        crate::projection::protocol_frames::ProtocolFrameItem::InternalContinuation { text } => (
+            RuntimeFrameKind::Metadata,
+            format!("internal-continuation:{}", frame.history_index),
+            Some(text.clone()),
+        ),
+        item @ crate::projection::protocol_frames::ProtocolFrameItem::AssistantTurn { parts } => {
+            let calls = crate::projection::protocol_frames::assistant_parts_calls(parts)
+                .collect::<Vec<_>>();
+            (
+                if calls.is_empty() {
+                    RuntimeFrameKind::Assistant
+                } else {
+                    RuntimeFrameKind::ToolCall
+                },
+                format!(
+                    "assistant:{}:{}",
+                    frame.history_index,
+                    calls
+                        .iter()
+                        .map(|call| call.call_id.as_str())
+                        .collect::<Vec<_>>()
+                        .join("|")
+                ),
+                Some(item.assistant_text().unwrap_or_else(|| {
+                    calls
+                        .iter()
+                        .map(|call| format!("{}({})", call.name, call.call_id))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })),
+            )
+        }
+        crate::projection::protocol_frames::ProtocolFrameItem::ToolOutput {
+            call_id,
+            output_json,
+            ..
+        } => (
+            RuntimeFrameKind::ToolOutput,
+            format!("tool-output:{}", call_id),
+            Some(output_json.clone()),
+        ),
+    };
+    // Prefer producer provenance. Compatibility frames without provenance get a
+    // synthetic transcript span so compaction can still retire them safely.
+    // ContextSummary anchors remain spannable-optional (they are not retired).
+    let provenance = frame.source_provenance.clone().unwrap_or_else(|| {
+        protocol_item_default_provenance(&frame.item, ordinal as u64 + 1, redaction_enabled)
+    });
+    let source = provenance.source;
+    let source_span = provenance.source_span;
+    let mut runtime_frame = RuntimeFrame::new(
+        kind,
+        FrameVisibility::Active,
+        provenance,
+        RuntimeFrameIdSeed {
+            frame_kind: kind,
+            source,
+            ordinal,
+            stable_key: &stable_key,
+            source_span,
+        },
+    );
+    runtime_frame.summary = summary;
+    runtime_frame.protocol = Some(frame.item.clone());
+    runtime_frame
+}
+
+pub(crate) fn protocol_item_default_provenance(
+    item: &crate::projection::protocol_frames::ProtocolFrameItem,
+    sequence: u64,
+    redaction_eligible: bool,
+) -> RuntimeFrameProvenance {
+    match item {
+        crate::projection::protocol_frames::ProtocolFrameItem::ContextSummary { .. } => {
+            RuntimeFrameProvenance::new(RuntimeSource::SummaryArtifact)
+                .with_redaction_eligible(redaction_eligible)
+        }
+        _ => RuntimeFrameProvenance::new(RuntimeSource::Transcript)
+            .with_span(
+                SourceSpan::new(sequence.max(1), sequence.max(1)).expect("singleton source span"),
+            )
+            .with_redaction_eligible(redaction_eligible),
+    }
+}
+
+/// Close the compaction invariant for live snapshots: every active protocol
+/// frame that can participate in retirement must have a source span.
+///
+/// Synthetic spans are only assigned when producers left `None`. They never
+/// overwrite an existing transcript coordinate. ContextSummary anchors may remain
+/// spannable-optional because they are selection base markers, not retired bodies.
+pub(crate) fn ensure_active_protocol_source_spans(snapshot: &mut RuntimeSnapshot) {
+    let mut high = snapshot
+        .frames
+        .iter()
+        .filter_map(|frame| frame.provenance.source_span.map(|span| span.end_sequence))
+        .chain(snapshot.leaf_sequence)
+        .max()
+        .unwrap_or(0);
+    for frame in &mut snapshot.frames {
+        if frame.visibility != FrameVisibility::Active || frame.protocol.is_none() {
+            continue;
+        }
+        if matches!(
+            frame.protocol,
+            Some(crate::projection::protocol_frames::ProtocolFrameItem::ContextSummary { .. })
+        ) {
+            continue;
+        }
+        if frame.provenance.source_span.is_some() {
+            continue;
+        }
+        high = high.saturating_add(1);
+        let span = SourceSpan::new(high, high).expect("singleton source span");
+        if frame.provenance.source == RuntimeSource::Derived {
+            frame.provenance.source = RuntimeSource::Transcript;
+        }
+        frame.provenance.source_span = Some(span);
+    }
+    if snapshot
+        .leaf_sequence
+        .map(|leaf| leaf < high)
+        .unwrap_or(true)
+    {
+        snapshot.leaf_sequence = Some(high);
+    }
+}
+
+// Rebuild helpers treat history as the sole protocol authority for the open
+// session; RuntimeSnapshot mirrors the active session state.
+
+/// Copy non-protocol runtime surfaces from `source` onto `target` without
+/// touching active protocol payloads. Used when rebuilding protocol shells.
+#[cfg(test)]
+pub(crate) fn merge_non_protocol_runtime_metadata(
+    target: &mut RuntimeSnapshot,
+    source: &RuntimeSnapshot,
+) {
+    target.child_sessions = source.child_sessions.clone();
+    target.prompt_contributors = source.prompt_contributors.clone();
+    target.context_view = source.context_view.clone();
+    target.context_tree = source.context_tree.clone();
+    target.active_context = source.active_context.clone();
+    target.workflow = source.workflow.clone();
+    target.compaction.compacted_frame_ids = source.compaction.compacted_frame_ids.clone();
+    target.compaction.retired_source_spans = source.compaction.retired_source_spans.clone();
+    // Keep any non-protocol frames (no protocol payload) that the rebuild dropped.
+    let target_ids = target
+        .frames
+        .iter()
+        .map(|frame| frame.id)
+        .collect::<std::collections::HashSet<_>>();
+    target.frames.extend(
+        source
+            .frames
+            .iter()
+            .filter(|frame| frame.protocol.is_none() && !target_ids.contains(&frame.id))
+            .cloned(),
+    );
+    target.recompute_protected_frame_ids();
+}
+
+#[cfg(test)]
+pub(crate) fn rebind_active_protocol_from_history(
+    snapshot: &mut RuntimeSnapshot,
+    history: &[HistoryItem],
+) -> Result<()> {
+    let active_ids = snapshot
+        .frames
+        .iter()
+        .filter(|frame| {
+            frame.visibility == crate::projection::runtime_context::FrameVisibility::Active
+                && frame.protocol.is_some()
+        })
+        .map(|frame| frame.id)
+        .collect::<Vec<_>>();
+    ensure!(
+        active_ids.len() == history.len(),
+        "cannot rebind history onto runtime snapshot: active protocol frames {} vs history {}",
+        active_ids.len(),
+        history.len()
+    );
+    let payload_by_id = active_ids
+        .into_iter()
+        .zip(history.iter())
+        .map(|(id, item)| {
+            (
+                id,
+                crate::projection::protocol_frames::protocol_frame_item_from_history_item(item),
+            )
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    for frame in &mut snapshot.frames {
+        if let Some(item) = payload_by_id.get(&frame.id) {
+            if let crate::projection::protocol_frames::ProtocolFrameItem::ToolOutput {
+                output_json,
+                ..
+            } = item
+            {
+                frame.summary = Some(output_json.clone());
+            }
+            frame.protocol = Some(item.clone());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[path = "../../tests/internal/projection/runtime_context/runtime_context_tests.rs"]
 mod tests;

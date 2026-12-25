@@ -1,8 +1,28 @@
-use super::*;
+#[cfg(test)]
+use crate::agent::events::ContextCompactionEvent;
+use crate::agent::events::{
+    AgentEvent, CompactionAttemptOutcome, CompactionBlocker, CompactionNoProgress,
+    CompactionTrigger, ManualCompactionOutcome,
+};
+#[cfg(test)]
+use crate::agent::request_builder::{HistoryItem, PromptMessage, effective_input_budget_tokens};
+use crate::agent::runtime::Agent;
+use crate::agent::turn_context::{ActiveEpochPreview, AgentTurnContext};
+use crate::configuration::ApiProtocol;
 #[cfg(test)]
 use crate::projection::protocol_frames::analyze_history_items;
+#[cfg(test)]
+use crate::projection::runtime_context::{
+    merge_non_protocol_runtime_metadata, rebind_active_protocol_from_history,
+};
+use anyhow::Result;
+#[cfg(test)]
+use anyhow::bail;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
+#[cfg(test)]
+use serde_json::Value;
+use std::future::Future;
 
 type EventCallback<'a> = dyn FnMut(AgentEvent) -> BoxFuture<'a, Result<()>> + Send + 'a;
 
@@ -21,7 +41,7 @@ pub(super) struct PreparedRequestBuild {
     pub(super) protected_start_index: usize,
     pub(super) build: crate::agent::request_builder::BuildResult,
     /// Retained through physical retries and committed at the send boundary.
-    pub(super) epoch_preview: super::ActiveEpochPreview,
+    pub(super) epoch_preview: ActiveEpochPreview,
 }
 
 #[cfg(test)]
@@ -119,10 +139,10 @@ where
     let preserve_recent_tokens = match trigger {
         CompactionTrigger::Manual => 0,
         CompactionTrigger::RequestPressure => agent
-            .compaction_config
+            .compaction_config()
             .preserve_recent_tokens
             .unwrap_or_else(|| {
-                default_preserve_recent_budget(super::effective_input_budget_tokens(
+                default_preserve_recent_budget(effective_input_budget_tokens(
                     &agent.active_model_metadata(),
                     &agent.tool_definitions(),
                 ))
@@ -959,6 +979,40 @@ fn truncate_for_compaction(text: &str, max_chars: usize, marker: &str) -> String
     truncated.push_str(marker);
     truncated
 }
+
+#[cfg(test)]
+const CONTEXT_COMPACTION_PRELUDE: &str = r#"你正在为同一会话生成结构化执行检查点，供后续模型从当前状态继续工作。
+近期原始消息仍会保留在检查点之后。
+
+输出要求：
+- 只输出检查点正文（Markdown），不要加前言、后记、外层代码块或过程解释。
+- 严格使用以下 Markdown section 标题与顺序：
+  ## Progress
+  ### Done
+  ### In Progress
+  ### Blocked
+  ## Key Decisions
+  ## Validation
+  ## File Operations
+  ### Read
+  ### Modified
+  ## Next Steps
+  ## Critical Context
+- Progress：明确已完成、正在执行、受阻的事项；In Progress 必须给出当前阶段和未完成工作。
+- Key Decisions：记录已解决的用户选择，以及不可恢复或已拒绝、不得重试的方案。
+- Validation：记录已运行、通过、失败或尚未运行的验证及其证据。
+- File Operations：分别列出累计读过与修改过的文件。只列路径；无内容写「无」。
+- Next Steps：首项必须是精确、可立即执行的下一步；不要重新规划已完成工作或重问已解决问题。
+- Critical Context：保留精确路径、命令、错误、标识符、接口、配置、待办和专家结论。活动回合被部分折叠时，明确交接当前阶段、精确下一步、未解决工作与不得重复的决定。
+- 保留并逐字引用重要的路径、命令、错误信息、标识符、接口名、配置键、测试名。
+- 每个 section 均必须存在；无内容写「无」。
+- 不得输出保留标记 `[retained-facts:v1]`。"#;
+
+#[cfg(test)]
+pub(super) const COMPACTION_TOOL_OUTPUT_CHAR_CAP: usize = 2_000;
+
+#[cfg(test)]
+pub(super) const COMPACTION_TOOL_OUTPUT_TRUNCATION_MARKER: &str = "… [工具输出已为压缩而截断]";
 
 #[cfg(test)]
 #[path = "../../tests/internal/agent/compaction/transaction_tests.rs"]

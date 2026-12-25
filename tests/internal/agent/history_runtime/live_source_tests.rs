@@ -1,5 +1,9 @@
 use super::*;
+use crate::agent::events::TurnStartedEvent;
+use crate::agent::request_builder::{HistoryToolCall, ModelRequestMetadata};
+use crate::agent::route::{ConfiguredPrimaryRouteFactory, PrimaryRouteFactory};
 use crate::event_store::TranscriptEvent;
+use crate::projection::workflow_state::{TodoItem, TodoStatus};
 use crate::session::TranscriptRecorder;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -761,12 +765,12 @@ fallback_to_main = {enabled}
 "#)).unwrap();
             let config = crate::configuration::AppConfig::load_from_path(&path).unwrap();
             let (mut agent, recorder) = agent_with_recorder(dir.path());
-            let factory = Arc::new(crate::ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
+            let factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
                 config.providers.clone(), config.global.retry.clone(), config.runtime_catalog.clone(),
             ));
             agent.apply_prepared_route(factory.prepare_route(ModelRoute::new("test", "m")).unwrap());
             agent.set_primary_route_factory(factory);
-            crate::install_expert_route_factory(&mut agent, &config).unwrap();
+            crate::session::install_expert_route_factory(&mut agent, &config).unwrap();
             {
                 let mut log = recorder.lock().unwrap();
                 log.record_user_message("Fix the parser").unwrap();

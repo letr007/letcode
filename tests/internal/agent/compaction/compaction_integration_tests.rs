@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::request_builder::HistoryToolCall;
+use crate::agent::request_builder::ModelRequestMetadata;
 use crate::event_store::TranscriptEvent;
 use crate::session::TranscriptRecorder;
 use std::sync::{Arc, Mutex};

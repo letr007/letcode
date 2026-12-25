@@ -1,12 +1,25 @@
+use crate::agent::audit::is_cancelled_subagent_record;
+use crate::agent::events::AgentEvent;
+use crate::agent::request_builder::{HistoryItem, HistoryToolCall};
+use crate::agent::runtime::Agent;
+use crate::observability::{ToolExecutionRecord, ToolExecutionRejection, ToolExecutionStatus};
+use crate::projection::workflow_state::TodoItem;
+use crate::session::permission::{PermissionApproval, PermissionRequest};
+use crate::tool::subagent::{is_subagent_control_tool_name, is_subagent_tool_name};
+use crate::tool::{
+    ToolExecutionContext, ToolParallelism, ToolResult, is_delegation_path_scoped_tool, names,
+};
 use anyhow::Result;
+use anyhow::anyhow;
 use futures_util::future::join_all;
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use serde::Deserialize;
 use serde_json::Value;
 use std::future::Future;
 use std::time::Duration;
 use tokio::time::Instant;
+use tracing::{debug, warn};
 
-use super::*;
 use crate::session::authorization::{SessionAuthorizationDenial, SessionAuthorizationRequest};
 use crate::tool::{PreparedToolCall, ToolExecution, ToolPreparation, ToolPreparationError};
 use crate::tool::{ToolPermissionClass, ToolSubagentCall};
@@ -131,7 +144,7 @@ pub(super) async fn prepare(agent: &Agent, call: &HistoryToolCall) -> Result<Too
         .prepare_call(
             &call.name,
             &call.arguments_json,
-            agent.subagent_path_scope.as_deref(),
+            agent.delegation_scope(),
             agent.delegation_mode(),
             &call.call_id,
         )
@@ -215,7 +228,7 @@ pub(super) async fn prepare_parallel_tool_call(
 ) -> Result<Option<PreparedParallelToolCall>> {
     if is_subagent_tool_name(&call.name)
         || agent.tools.parallelism(&call.name) != ToolParallelism::Parallel
-        || (agent.subagent_path_scope.is_some() && is_delegation_path_scoped_tool(&call.name))
+        || (agent.delegation_scope().is_some() && is_delegation_path_scoped_tool(&call.name))
     {
         return Ok(None);
     }
@@ -226,7 +239,7 @@ pub(super) async fn prepare_parallel_tool_call(
     };
     if prepared.external.is_none()
         && let Some(permission_generation) = agent
-            .authorization
+            .authorization()
             .direct_generation(&authorization_request(call, &prepared))?
     {
         let context = agent.tool_execution_context_for(&call.name, false)?;
@@ -264,7 +277,7 @@ fn spawn_prepared_parallel_tool_call(
     agent: &Agent,
     prepared: PreparedParallelToolCall,
 ) -> ParallelToolCall {
-    let timeout_secs = agent.tool_timeout_secs;
+    let timeout_secs = agent.tool_timeout_secs();
     let call = prepared.call;
     let permission_class = prepared.operation.class;
     let task_args = prepared.operation.args.clone();
@@ -334,7 +347,7 @@ where
     };
     emit_parallel_tool_call_started(agent, &prepared, on_event).await?;
     let request = authorization_request(&prepared.call, &prepared.operation);
-    if agent.authorization.direct_generation(&request)? != Some(prepared.permission_generation) {
+    if agent.authorization().direct_generation(&request)? != Some(prepared.permission_generation) {
         on_event(AgentEvent::ToolCallCancelled {
             call_id: prepared.call.call_id.clone(),
             name: prepared.call.name.clone(),
@@ -385,7 +398,7 @@ where
         }
     }
 
-    let changed_permission_call = agent.authorization.first_revoked(
+    let changed_permission_call = agent.authorization().first_revoked(
         permission_generation,
         prepared
             .iter()
@@ -680,7 +693,7 @@ where
     let args = prepared.args.clone();
     let (output, duration) = {
         let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel();
-        let timeout_secs = non_shell_tool_timeout_secs(agent.tool_timeout_secs, &call.name);
+        let timeout_secs = non_shell_tool_timeout_secs(agent.tool_timeout_secs(), &call.name);
         let started = Instant::now();
         let execution = dispatch(agent, prepared, context);
         let output = {
@@ -871,6 +884,292 @@ where
         output,
     })
     .await
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolCallRecordOutcome {
+    Completed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct WorkflowTodosPayload {
+    items: Vec<TodoItem>,
+}
+
+impl Agent {
+    async fn prepare_tool_history_output(
+        &self,
+        record: &mut ToolExecutionRecord,
+    ) -> Result<ToolResult> {
+        if record.history_output.is_none() {
+            record.history_output = Some(self.mask_tool_result_at_creation(&record.output).await?);
+        }
+        Ok(record
+            .history_output
+            .as_ref()
+            .expect("prepared tool output")
+            .clone())
+    }
+
+    #[cfg(test)]
+    pub(super) async fn execute_tool_call<E, A, Efut, Afut>(
+        &mut self,
+        call: &HistoryToolCall,
+        on_event: &mut E,
+        approve: &mut A,
+    ) -> Result<ToolExecutionRecord>
+    where
+        E: FnMut(AgentEvent) -> Efut,
+        A: FnMut(PermissionRequest) -> Afut,
+        Efut: Future<Output = Result<()>>,
+        Afut: Future<Output = Result<PermissionApproval>>,
+    {
+        let prepared = prepare(self, call).await?;
+        execute_tool_call(self, call, prepared, on_event, approve).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn execute_subagent_control_tool_for_test(
+        &self,
+        tool_name: &str,
+        args: &Value,
+    ) -> ToolResult {
+        execute_control_for_test(self, tool_name, args)
+            .await
+            .unwrap()
+    }
+
+    #[cfg(test)]
+    pub(super) fn append_assistant_tool_calls(
+        &mut self,
+        turn_text: &str,
+        tool_calls: &[HistoryToolCall],
+    ) -> Result<()> {
+        self.append_assistant_tool_calls_with_reasoning_content(turn_text, None, None, tool_calls)
+    }
+
+    #[cfg(test)]
+    fn append_assistant_tool_calls_with_reasoning_content(
+        &mut self,
+        turn_text: &str,
+        reasoning_content: Option<&str>,
+        replay: Option<&str>,
+        tool_calls: &[HistoryToolCall],
+    ) -> Result<()> {
+        let mut parts = Vec::new();
+        if !turn_text.is_empty() {
+            parts.push(crate::projection::protocol_frames::AssistantPart::Text {
+                text: turn_text.to_string(),
+            });
+        }
+        let replay = replay.and_then(
+            crate::projection::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json,
+        );
+        if reasoning_content.is_some() || replay.is_some() {
+            parts.push(
+                crate::projection::protocol_frames::AssistantPart::Reasoning {
+                    item_id: None,
+                    text: reasoning_content.unwrap_or_default().to_string(),
+                    replay,
+                    progress_update: false,
+                },
+            );
+        }
+        parts.extend(
+            tool_calls
+                .iter()
+                .cloned()
+                .map(crate::projection::protocol_frames::AssistantPart::ToolCall),
+        );
+        self.append_history_item(HistoryItem::AssistantTurn { parts })
+            .map_err(|error| {
+                anyhow!("assistant tool calls should remain protocol-compatible: {error}")
+            })
+    }
+
+    pub(super) async fn execute_tool_call_and_record<E, A, Efut, Afut>(
+        &mut self,
+        prepared: Option<ToolPreparation>,
+        call: &HistoryToolCall,
+        on_event: &mut E,
+        approve: &mut A,
+    ) -> Result<()>
+    where
+        E: FnMut(AgentEvent) -> Efut,
+        A: FnMut(PermissionRequest) -> Afut,
+        Efut: Future<Output = Result<()>>,
+        Afut: Future<Output = Result<PermissionApproval>>,
+    {
+        let prepared = match prepared {
+            Some(prepared) => prepared,
+            None => prepare(self, call).await?,
+        };
+        let record = execute_tool_call(self, call, prepared, on_event, approve).await?;
+        match self.record_tool_call_result(call, record, on_event).await? {
+            ToolCallRecordOutcome::Completed => Ok(()),
+            ToolCallRecordOutcome::Cancelled => Err(anyhow!("{} cancelled", call.name)),
+        }
+    }
+
+    /// Executes model-issued calls in order. Contiguous ordinary tools that
+    /// explicitly support parallel execution are polled together after a
+    /// no-prompt permission preflight; results are returned in model order.
+    /// Subagents retain separate batching rules when model parallel calls are enabled.
+    pub(super) async fn execute_tool_calls_and_record<E, A, Efut, Afut>(
+        &mut self,
+        pending: &mut Vec<ParallelToolCall>,
+        mut deferred: Option<ToolPreparation>,
+        calls: &[HistoryToolCall],
+        on_event: &mut E,
+        approve: &mut A,
+    ) -> Result<()>
+    where
+        E: FnMut(AgentEvent) -> Efut,
+        A: FnMut(PermissionRequest) -> Afut,
+        Efut: Future<Output = Result<()>>,
+        Afut: Future<Output = Result<PermissionApproval>>,
+    {
+        let mut index = 0;
+        while index < calls.len() {
+            if !is_subagent_tool_name(&calls[index].name) {
+                let mut group = Vec::new();
+                if deferred.is_none() && self.active_model_metadata().parallel_tool_calls {
+                    for call in &calls[index..] {
+                        let Some(prepared) =
+                            prepare_parallel_tool_call(self, call, &mut deferred).await?
+                        else {
+                            break;
+                        };
+                        group.push(prepared);
+                    }
+                }
+                if group.len() > 1 {
+                    let end = index + group.len();
+                    let start = pending.len();
+                    execute_parallel_tool_call_batch(self, group, pending, on_event).await?;
+                    for (offset, call) in calls[index..end].iter().enumerate() {
+                        let result = pending[start].commit(self, on_event).await;
+                        pending.remove(start);
+                        let error = match result {
+                            Ok(ToolCallRecordOutcome::Completed) => continue,
+                            Ok(ToolCallRecordOutcome::Cancelled) => {
+                                anyhow!("{} cancelled", call.name)
+                            }
+                            Err(error) => error,
+                        };
+                        pending.truncate(start);
+                        cancel_parallel_calls_best_effort(
+                            calls[index + offset + 1..end]
+                                .iter()
+                                .map(|call| (call.call_id.clone(), call.name.clone()))
+                                .collect(),
+                            on_event,
+                        )
+                        .await;
+                        return Err(error);
+                    }
+                    index = end;
+                    continue;
+                }
+                let first = group
+                    .pop()
+                    .map(|item| ToolPreparation::Ready(item.operation))
+                    .or_else(|| deferred.take());
+                self.execute_tool_call_and_record(first, &calls[index], on_event, approve)
+                    .await?;
+                index += 1;
+                continue;
+            }
+
+            let mut end = index + 1;
+            if self.active_model_metadata().parallel_tool_calls {
+                while calls
+                    .get(end)
+                    .is_some_and(|call| is_subagent_tool_name(&call.name))
+                {
+                    end += 1;
+                }
+            }
+            execute_subagent_tool_call_batch(self, &calls[index..end], on_event, approve).await?;
+            index = end;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn record_tool_call_result<E, Efut>(
+        &mut self,
+        call: &HistoryToolCall,
+        mut record: ToolExecutionRecord,
+        on_event: &mut E,
+    ) -> Result<ToolCallRecordOutcome>
+    where
+        E: FnMut(AgentEvent) -> Efut,
+        Efut: Future<Output = Result<()>>,
+    {
+        debug!(
+            tool_name = %call.name,
+            call_id = %call.call_id,
+            output = ?record.output,
+            effects = ?record.effects,
+            "tool call completed"
+        );
+
+        let output = self.prepare_tool_history_output(&mut record).await?;
+        let output_json = serde_json::to_string(&output.for_text_history())?;
+        self.append_prepared_history_item(HistoryItem::ToolOutput {
+            call_id: call.call_id.clone(),
+            output_json,
+            attachments: output.attachments,
+        })?;
+        if let Some(usage) = self.projected_token_usage() {
+            on_event(AgentEvent::TokenUsageUpdated {
+                used_tokens: usage.used_tokens,
+                context_window_tokens: usage.context_window_tokens,
+                input_tokens: usage.input_tokens,
+                // This is a projection refresh, not a new provider response.
+                // The TUI already accumulates the response's output tokens.
+                output_tokens: 0,
+                output_duration_ms: None,
+                cached_tokens: usage.cached_tokens,
+                cache_report: None,
+            })
+            .await?;
+        }
+
+        debug!(
+            history_len = self.active_history_items().len(),
+            "tool output appended to history"
+        );
+
+        if is_cancelled_subagent_record(&record) {
+            return Ok(ToolCallRecordOutcome::Cancelled);
+        }
+
+        Ok(ToolCallRecordOutcome::Completed)
+    }
+
+    async fn apply_control_tool_state<E, Efut>(
+        &mut self,
+        tool_name: &str,
+        args: &Value,
+        on_event: &mut E,
+    ) -> Result<()>
+    where
+        E: FnMut(AgentEvent) -> Efut,
+        Efut: Future<Output = Result<()>>,
+    {
+        if tool_name == names::TOOL_WORKFLOW_TODOS {
+            let payload: WorkflowTodosPayload = serde_json::from_value(args.clone())?;
+            on_event(AgentEvent::TodoSnapshotUpdated {
+                items: payload.items.clone(),
+            })
+            .await?;
+            self.runtime_snapshot.workflow.todos = payload.items;
+            self.invalidate_request_projection();
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

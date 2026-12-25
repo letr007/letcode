@@ -6,14 +6,14 @@ use std::sync::Arc;
 use tracing::{debug, warn};
 
 use super::prepare::ToolTarget;
-use super::{PreparedToolCall, ToolSubagentCall};
 use super::{
-    ToolExecutionContext, ToolHandler, ToolOutputEmitter, ToolOutputStream, ToolParallelism,
-    ToolResult,
+    PreparedToolCall, ToolExecutionContext, ToolHandler, ToolOutputEmitter, ToolOutputStream,
+    ToolParallelism, ToolPermissionClass, ToolResult, ToolScope, ToolSubagentCall, apply_patch,
+    classify_tool, code_analysis, command, config_validate, context_history, echo, fs, git,
+    question, search, tool_class, web_fetch, workflow,
 };
 use crate::agent::request_builder::ToolSpec;
 use crate::projection::context_history::{HistoryCursor, HistorySearchEntry};
-use crate::tool::{ToolPermissionClass, ToolScope, classify_tool};
 use crate::workspace::Workspace;
 use futures_util::future::BoxFuture;
 
@@ -56,10 +56,44 @@ pub(super) fn insert_handler(
     Ok(())
 }
 
+#[cfg(test)]
+pub(super) fn test_workspace() -> Arc<Workspace> {
+    Arc::new(Workspace::open(".").unwrap())
+}
+
 impl ToolRegistry {
     #[cfg(test)]
+    pub fn default_tools() -> Self {
+        Self::for_workspace(test_workspace())
+    }
+
+    pub(crate) fn for_workspace(workspace: Arc<Workspace>) -> Self {
+        let mut registry = Self::empty(workspace);
+        echo::register(&mut registry);
+        question::register(&mut registry);
+        workflow::register(&mut registry);
+        context_history::register(&mut registry);
+        config_validate::register(&mut registry);
+        fs::register(&mut registry);
+        command::register(&mut registry);
+        search::register(&mut registry);
+        web_fetch::register(&mut registry);
+        git::register(&mut registry);
+        apply_patch::register(&mut registry);
+        code_analysis::register(&mut registry);
+        debug_assert!(
+            registry
+                .specs()
+                .iter()
+                .all(|spec| tool_class(&spec.name).is_some()),
+            "a built-in tool is missing a ToolClass entry"
+        );
+        registry
+    }
+
+    #[cfg(test)]
     pub fn new() -> Self {
-        Self::empty(super::test_workspace())
+        Self::empty(test_workspace())
     }
 
     pub(crate) fn empty(workspace: Arc<Workspace>) -> Self {

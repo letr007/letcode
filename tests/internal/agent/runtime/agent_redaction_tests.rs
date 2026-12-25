@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::request_builder::{RequestBuilderInput, build_request_with_policy};
 
 fn install_test_redactor(model_dir: &str) -> (tempfile::TempDir, RedactGlobals) {
     let config = tempfile::tempdir().unwrap();

@@ -1,7 +1,12 @@
 use super::*;
+use crate::agent::turn_context::{ActiveEpochPreparation, ActiveEpochTransition};
+use crate::configuration::ModelRoute;
 use crate::model::{ContentPart, MessageRole, ModelRequestInput, ProtocolRegistry, RuntimeConfig};
 use crate::session::permission::PermissionApproval;
+use crate::session::permission::PermissionMode;
+use serde_json::Value;
 use std::collections::VecDeque;
+use std::sync::Mutex;
 
 fn recovery_route() -> std::sync::Arc<crate::model::ResolvedModelRoute> {
     let catalog = RuntimeConfig::from_toml(

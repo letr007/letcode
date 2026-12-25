@@ -6,12 +6,12 @@ use anyhow::{Result, anyhow};
 use serde_json::Value;
 
 use crate::session::permission::{
-    AutoReviewResolution, PermissionApproval, PermissionMode, PermissionRequest, PermissionResource,
+    AutoReviewResolution, PermissionApproval, PermissionMode, PermissionRequest,
 };
-use crate::tool::ExternalWorkspaceAccess;
 use crate::tool::ToolPermissionClass;
 use crate::tool::format::format_tool_call;
 use crate::tool::names;
+use crate::tool::{ExternalWorkspaceAccess, PermissionResource};
 
 #[derive(Clone, Default)]
 pub(crate) struct SessionAuthorization {

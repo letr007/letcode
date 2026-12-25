@@ -1,11 +1,42 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{
-    QuestionRequest, QuestionResponse, QuestionSpec, ToolExecutionContext, ToolHandler,
-    ToolParallelism, ToolRegistry,
-};
+use super::{ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionSpec {
+    pub question: String,
+    pub header: String,
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multiple: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionRequest {
+    pub questions: Vec<QuestionSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionResponse {
+    pub answers: Vec<Vec<String>>,
+}
+
+pub type QuestionCallbackFuture = Pin<Box<dyn Future<Output = Result<QuestionResponse>> + Send>>;
+pub type QuestionCallback = Arc<dyn Fn(QuestionRequest) -> QuestionCallbackFuture + Send + Sync>;
 
 const MAX_QUESTION_HEADER_CHARS: usize = 30;
 const MAX_QUESTION_OPTIONS: usize = 9;

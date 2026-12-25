@@ -1,5 +1,6 @@
+use super::ExternalWorkspaceAccess;
 use super::paths::{join_workspace_path, syntactic_outside_workspace_label};
-use super::{ExternalWorkspaceAccess, PermissionResource, path_preview};
+use super::resource::{PermissionResource, path_preview};
 use crate::tool::names;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
@@ -166,7 +167,8 @@ impl BoundDirectory {
         use std::ffi::CString;
         use std::os::fd::{AsRawFd, FromRawFd};
         use std::os::unix::ffi::OsStrExt;
-        let mut parent = super::open_bound_directory(&self.ancestor, self.dev, self.ino)?;
+        let mut parent =
+            super::writable_leaf::open_bound_directory(&self.ancestor, self.dev, self.ino)?;
         let mut parts = suffix.iter().peekable();
         while let Some(part) = parts.next() {
             let name = CString::new(part.as_bytes())?;

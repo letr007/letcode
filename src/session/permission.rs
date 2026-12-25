@@ -1,6 +1,4 @@
 use serde_json::Value;
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
 
 use crate::tool::ToolPermissionClass;
 
@@ -61,60 +59,4 @@ pub struct PermissionRequest {
     pub(crate) external: Option<crate::tool::ExternalWorkspaceAccess>,
     pub can_allow_always: bool,
     pub grant_summary: Option<String>,
-}
-
-/// A canonical, session-local description of what an Allow Always approval covers.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum PermissionResource {
-    Exact {
-        tool: String,
-        value: String,
-    },
-    ExactPath {
-        tool: String,
-        path: PathBuf,
-    },
-    Directory {
-        tool: String,
-        path: PathBuf,
-    },
-    PatchTargets {
-        tool: String,
-        paths: BTreeSet<PathBuf>,
-    },
-}
-
-impl PermissionResource {
-    pub fn summary(&self) -> String {
-        match self {
-            Self::Exact { tool, value } => format!("{tool}: {value}"),
-            Self::ExactPath { tool, path } => format!("{tool}: {}", path_preview(path)),
-            Self::Directory { tool, path } => format!("{tool}: {} (subtree)", path_preview(path)),
-            Self::PatchTargets { tool, paths } => format!("{tool}: {} target path(s)", paths.len()),
-        }
-    }
-}
-
-/// Produces a readable path label without using a lossy representation as identity.
-pub(crate) fn path_preview(path: &Path) -> String {
-    if let Some(path) = path.to_str() {
-        return path.to_string();
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let bytes = path.as_os_str().as_bytes();
-        format!(
-            "{} [raw-bytes:{}]",
-            path.display(),
-            bytes
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        )
-    }
-
-    #[cfg(not(unix))]
-    path.display().to_string()
 }
