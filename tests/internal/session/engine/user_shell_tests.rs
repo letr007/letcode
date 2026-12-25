@@ -433,7 +433,7 @@ async fn undo_and_redo_keep_earlier_background_results_available_without_waking_
         fs::write(gate, "").unwrap();
         loop {
             match harness.events.recv().await.unwrap() {
-                SessionTransportEvent::BackgroundShellCompleted { task_id: id }
+                SessionTransportEvent::BackgroundShellCompleted { task_id: id, .. }
                     if id == task_id =>
                 {
                     break;

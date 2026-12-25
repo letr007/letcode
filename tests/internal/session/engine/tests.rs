@@ -91,7 +91,7 @@ async fn assert_background_shell_notifications(
                     assert_eq!(owner.as_deref(), Some(session_id));
                     started = true;
                 }
-                SessionTransportEvent::BackgroundShellCompleted { task_id: id }
+                SessionTransportEvent::BackgroundShellCompleted { task_id: id, .. }
                     if id == task_id =>
                 {
                     assert!(started);
@@ -635,12 +635,14 @@ mod integration_tests {
             );
             assert_eq!(deliverable, deliverable_expected, "{status:?}");
             let SessionTransportEvent::BackgroundSubagentCompleted {
+                parent_session_id: owner,
                 parent_tool_call_id,
                 result: summary,
             } = rx.try_recv().expect("completion")
             else {
                 panic!("{status:?}: expected a background completion");
             };
+            assert_eq!(owner, parent_session_id);
             assert_eq!(parent_tool_call_id.as_deref(), call_id, "{status:?}");
             assert_eq!(summary.status, status, "{status:?}");
             if terminal_expected {

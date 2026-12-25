@@ -50,6 +50,7 @@ pub mod restore;
 pub mod runner;
 pub mod settings;
 mod subscription;
+pub(crate) mod tasks;
 
 #[cfg(test)]
 #[path = "../../tests/internal/session/service_tier_fixture.rs"]

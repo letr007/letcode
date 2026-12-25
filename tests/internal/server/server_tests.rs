@@ -77,7 +77,7 @@ struct TestHarness {
     auth: Arc<AuthManager>,
     engine: SessionEngine,
     bridge: Arc<ServerBridge>,
-    event_tx: mpsc::UnboundedSender<SessionTransportEvent>,
+    event_tx: crate::session::runner::SessionTransportEventSender,
     _tmp: TempDir,
     server_task: tokio::task::JoinHandle<()>,
 }
@@ -90,9 +90,8 @@ impl TestHarness {
         let workspace_dir = tmp.path().join("workspace");
         std::fs::create_dir_all(&workspace_dir).unwrap();
 
-        let (engine, ingress, egress) = SessionEngine::new();
-        let event_tx = engine.event_sender();
-        let event_rx = egress.into_receiver();
+        let (engine, ingress, event_tx) = SessionEngine::new_published("sess-test-1");
+        let event_rx = ingress.handle().subscribe().unwrap().events;
 
         let token = "test-master-token-123".to_string();
         let auth = Arc::new(AuthManager::new(Some(token.clone()), cors_origins).unwrap());
@@ -210,6 +209,7 @@ async fn cancelling_a_task_via_http_keeps_the_turn_and_returns_shell_wait_output
                 BackgroundEvent::Completed(result) => {
                     SessionTransportEvent::BackgroundShellCompleted {
                         task_id: result.task_id,
+                        session_id: result.session_id,
                     }
                 }
             });
@@ -2879,6 +2879,7 @@ async fn background_results_match_live_events_and_persist_without_duplicates() {
         });
         h.event_tx
             .send(SessionTransportEvent::BackgroundSubagentCompleted {
+                parent_session_id: h.bridge.current_session_id(),
                 parent_tool_call_id: None,
                 result,
             })

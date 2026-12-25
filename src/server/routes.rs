@@ -992,16 +992,16 @@ async fn cancel_task(
     AxumPath((kind, id)): AxumPath<(String, String)>,
     Query(query): Query<SessionQuery>,
 ) -> Result<StatusCode, ApiError> {
-    use super::protocol::RunningTaskKind;
+    use crate::session::tasks::SessionTaskKind;
     let kind = match kind.as_str() {
-        "subagent" => RunningTaskKind::Subagent,
-        "shell" => RunningTaskKind::Shell,
+        "subagent" => SessionTaskKind::Subagent,
+        "shell" => SessionTaskKind::Shell,
         _ => return Err(ApiError::not_found("unknown task kind")),
     };
     let bridge = state
         .sessions
         .command_bridge(query.session_id.as_deref(), query.instance_id.as_deref())?;
-    bridge.cancel_task(&bridge.current_session_id(), kind, &id)?;
+    bridge.cancel_task(kind, &id)?;
     Ok(StatusCode::ACCEPTED)
 }
 

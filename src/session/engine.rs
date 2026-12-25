@@ -153,19 +153,33 @@ impl SessionEngineConfig {
 impl SessionEngine {
     #[cfg(test)]
     pub(crate) fn new() -> (Self, SessionEngineIngress, SessionEngineEventEgress) {
-        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let (mut engine, ingress, _) = Self::new_published("test");
         let (event_tx, event_rx) = mpsc::unbounded_channel();
+        engine.event_tx = Some(event_tx);
+        (engine, ingress, SessionEngineEventEgress { event_rx })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_published(
+        session_id: &str,
+    ) -> (Self, SessionEngineIngress, SessionTransportEventSender) {
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let publication = Publication::new(SessionView::new(SessionEngineProjection {
+            session_id: session_id.to_owned(),
+            ..Default::default()
+        }));
+        let event_tx = SessionTransportEventSender::Live(publication.clone());
         let ingress = SessionEngineIngress::new(
-            "test".into(),
-            Interactions::default(),
-            Publication::new(SessionView::new(Default::default())),
-            control_tx.clone(),
+            session_id.to_owned(),
+            Interactions::new(Default::default(), event_tx.clone()),
+            publication,
+            control_tx,
             SubagentPool::new(),
         );
         (
             Self {
                 control_rx: Some(control_rx),
-                event_tx: Some(event_tx),
+                event_tx: None,
                 ingress: None,
                 event_rx: None,
                 engine_task: None,
@@ -174,7 +188,7 @@ impl SessionEngine {
                 transcript: None,
             },
             ingress,
-            SessionEngineEventEgress { event_rx },
+            event_tx,
         )
     }
 
@@ -3358,6 +3372,7 @@ pub(crate) fn observe_background_subagent_completion(
         .mark_notified();
     if first_notification {
         let _ = session_transport_tx.send(SessionTransportEvent::BackgroundSubagentCompleted {
+            parent_session_id: parent_session_id.to_owned(),
             parent_tool_call_id,
             result: summary.clone(),
         });
@@ -3447,6 +3462,7 @@ fn register_background_shell_notifier(
             crate::tool::background::BackgroundEvent::Completed(outcome) => {
                 let _ = event_tx.send(SessionTransportEvent::BackgroundShellCompleted {
                     task_id: outcome.task_id.clone(),
+                    session_id: outcome.session_id.clone(),
                 });
                 let _ = control_tx.send(SessionEngineControl::Command(
                     SessionEngineCommand::BackgroundShellCompleted { outcome },

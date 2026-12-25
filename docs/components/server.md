@@ -247,7 +247,7 @@ pnpm --dir web test
 - `src/server.rs` 定义服务启动入口、配置优先级解析、终端配对二维码输出与有序停机。
 - `src/server/auth.rs` 实现主 Token 管理、常量时间比对、一次性扫码兑换码、会话 Cookie、Origin 校验与 IP 限流。
 - `src/server/bridge.rs` 实现事件补发、40 ms 合批和实时快照，按交互标识更新父子会话的待答请求。
-- `src/server/running_tasks.rs` 维护活跃子代理与后台 Shell 任务快照。
+- `src/server/running_tasks.rs` 将活动任务映射为 Web 协议中的任务列表。
 - `src/server/protocol.rs` 定义 `/v1` 请求响应模型、SSE 事件信封与错误响应格式。
 - `src/server/routes.rs` 实现全部 `/v1` REST 与 SSE 路由、CORS 中间件、多模态附件暂存与历史消息投影。
 - `src/server/push.rs` 实现 VAPID 密钥持久化、订阅管理与 Web Push 异步投递。

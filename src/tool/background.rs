@@ -470,7 +470,7 @@ fn request_cancel(task_id: &str, session_id: Option<&str>) -> bool {
         let _ = cancel.send(());
         return true;
     }
-    false
+    session_id.is_some()
 }
 
 pub(super) struct OutputChunk {

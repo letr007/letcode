@@ -136,6 +136,7 @@ pub(crate) enum SessionTransportEvent {
         client: Option<crate::fake::FakeClient>,
     },
     BackgroundSubagentCompleted {
+        parent_session_id: String,
         parent_tool_call_id: Option<String>,
         result: crate::subagent::SubagentRunSummary,
     },
@@ -169,6 +170,13 @@ pub(crate) enum SessionTransportEvent {
     },
     BackgroundShellCompleted {
         task_id: String,
+        session_id: Option<String>,
+    },
+    TaskStopChanged {
+        session_id: String,
+        kind: crate::session::tasks::SessionTaskKind,
+        id: String,
+        outcome: crate::session::tasks::SessionTaskStopOutcome,
     },
     SubagentRunReady {
         parent_session_id: String,
@@ -344,6 +352,7 @@ impl SessionTransportEvent {
             | Self::UserShellFinished { .. }
             | Self::BackgroundShellStarted { .. }
             | Self::BackgroundShellCompleted { .. }
+            | Self::TaskStopChanged { .. }
             | Self::SubagentRunReady { .. }
             | Self::ModelCatalogUpdated(_)
             | Self::SettingChangeFailed { .. }
@@ -537,6 +546,7 @@ pub(super) fn wrap_child_session_transport_event(
         | SessionTransportEvent::BackgroundSubagentCompleted { .. }
         | SessionTransportEvent::BackgroundShellStarted { .. }
         | SessionTransportEvent::BackgroundShellCompleted { .. }
+        | SessionTransportEvent::TaskStopChanged { .. }
         | SessionTransportEvent::SubagentRunReady { .. }
         | SessionTransportEvent::SettingChangeFailed { .. } => event,
         SessionTransportEvent::PermissionResolved(event) => {

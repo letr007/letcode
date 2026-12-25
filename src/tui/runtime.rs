@@ -1110,9 +1110,15 @@ impl TuiRuntime {
                 self.state.show_toast(message, ToastKind::Info);
             }
             SessionTransportEvent::BackgroundSubagentCompleted {
+                parent_session_id,
                 parent_tool_call_id,
                 result,
-            } => {
+            } if self
+                .state
+                .session_id
+                .as_ref()
+                .is_none_or(|current| current == parent_session_id) =>
+            {
                 self.state
                     .update_background_subagent_result(parent_tool_call_id.as_deref(), result);
             }
@@ -1198,8 +1204,14 @@ impl TuiRuntime {
                 }
                 suppress_session_event = true;
             }
-            SessionTransportEvent::BackgroundShellCompleted { task_id, .. } => {
-                self.state.remove_background_shell(task_id);
+            SessionTransportEvent::BackgroundShellCompleted {
+                task_id,
+                session_id,
+            } => {
+                if session_id.is_none() || session_id.as_deref() == self.state.session_id.as_deref()
+                {
+                    self.state.remove_background_shell(task_id);
+                }
                 suppress_session_event = true;
             }
             SessionTransportEvent::SettingChangeFailed { command } => {

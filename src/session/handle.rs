@@ -1,7 +1,8 @@
 use super::engine::{SessionEngineCommand, SessionEngineControl};
 use super::interaction::Interactions;
 use super::subscription::{Publication, SessionSubscription, SessionView};
-use super::{SessionCommand, SessionManager};
+use super::tasks::{SessionTaskKind, SessionTaskStatus, SessionTaskStopOutcome};
+use super::{SessionCommand, SessionManager, SessionTransportEvent};
 use crate::subagent::{SubagentCancelOutcome, SubagentPool};
 use std::fmt;
 use std::sync::{Arc, RwLock};
@@ -79,6 +80,50 @@ impl SessionHandle {
             }
         };
         self.send(control)
+    }
+
+    pub(crate) fn cancel_task(
+        &self,
+        kind: SessionTaskKind,
+        id: &str,
+    ) -> Result<bool, SessionClosed> {
+        let manager = &self.0.interactions.manager;
+        let status =
+            manager.with_active(self, |endpoint| endpoint.publication.task_status(kind, id))?;
+        match status {
+            None => return Ok(false),
+            Some(SessionTaskStatus::Stopping) => return Ok(true),
+            Some(SessionTaskStatus::Running) => {}
+        }
+        let outcome = match kind {
+            SessionTaskKind::Subagent => match self.0.subagents.cancel_run_outcome(id) {
+                SubagentCancelOutcome::Requested | SubagentCancelOutcome::AlreadyRequested => {
+                    SessionTaskStopOutcome::Requested
+                }
+                SubagentCancelOutcome::Finished | SubagentCancelOutcome::Unknown => {
+                    SessionTaskStopOutcome::Finished
+                }
+            },
+            SessionTaskKind::Shell => {
+                if crate::tool::background::cancel_for_session(id, self.id()) {
+                    SessionTaskStopOutcome::Requested
+                } else {
+                    SessionTaskStopOutcome::Finished
+                }
+            }
+        };
+        manager.with_active(self, |endpoint| {
+            endpoint.publication.publish(
+                SessionTransportEvent::TaskStopChanged {
+                    session_id: endpoint.session_id.clone(),
+                    kind,
+                    id: id.to_owned(),
+                    outcome,
+                },
+                |_| {},
+            )
+        })??;
+        Ok(true)
     }
 
     pub(crate) async fn retry_message(
@@ -163,14 +208,6 @@ impl SessionEngineIngress {
 
     pub(crate) fn instance_id(&self) -> SessionInstanceId {
         self.handle().instance_id()
-    }
-
-    pub(crate) fn cancel_subagent_run(&self, run_id: &str) -> SubagentCancelOutcome {
-        self.manager
-            .with_active(&self.handle(), |endpoint| {
-                endpoint.subagents.cancel_run_outcome(run_id)
-            })
-            .unwrap_or(SubagentCancelOutcome::Unknown)
     }
 
     pub fn submit(&self, command: SessionCommand) -> Result<(), SessionClosed> {

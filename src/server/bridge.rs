@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
-use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Sleep};
 
@@ -14,6 +14,7 @@ use crate::fake::FakeClient;
 use crate::fast_mode::FastModeTier;
 use crate::projection::restore_latest_todo_snapshot;
 use crate::request_builder::ModelReasoningEffort;
+use crate::session::tasks::{SessionTaskKind, SessionTasks};
 use crate::session::{
     InteractionError, InteractionId, InteractionOutcome, PermissionRequestEvent,
     PermissionResponse, SessionCommand, SessionEngineIngress, SessionEvent, SessionTransportEvent,
@@ -34,7 +35,7 @@ use super::protocol::{
     TokenUsageView, UpdateSettingsRequest,
 };
 use super::push::{PushManager, PushNotificationPayload};
-use super::running_tasks::{RunningTasks, StopOutcome};
+use super::running_tasks::task_views;
 
 const MAX_BUFFER_EVENTS: usize = 3_000;
 const MAX_BUFFER_BYTES: usize = 8 * 1024 * 1024;
@@ -146,7 +147,7 @@ struct BridgeState {
     pending_submissions: HashMap<String, Vec<oneshot::Sender<Result<(), ApiError>>>>,
     projected_user_submissions: HashSet<String>,
     todos: Vec<TodoItemView>,
-    tasks: RunningTasks,
+    tasks: SessionTasks,
     token_usage: Option<TokenUsageView>,
     pending_permissions: Vec<PendingPermissionView>,
     pending_questions: Vec<PendingQuestionView>,
@@ -210,7 +211,7 @@ impl BridgeState {
             pending_submissions: HashMap::new(),
             projected_user_submissions: HashSet::new(),
             todos: Vec::new(),
-            tasks: RunningTasks::default(),
+            tasks: SessionTasks::default(),
             token_usage: None,
             pending_permissions: Vec::new(),
             pending_questions: Vec::new(),
@@ -282,7 +283,7 @@ impl BridgeState {
             queued_prompts: self.queued_prompts.clone(),
             shells: self.shell_views(),
             todos: self.todos.clone(),
-            tasks: self.tasks.snapshot(),
+            tasks: task_views(&self.tasks),
             token_usage: self.token_usage.clone(),
             pending_permissions: self.pending_permissions.clone(),
             pending_questions: self.pending_questions.clone(),
@@ -429,7 +430,6 @@ pub(crate) struct ServerBridge {
     ingress: SessionEngineIngress,
     state: Arc<RwLock<BridgeState>>,
     broadcast_tx: broadcast::Sender<Arc<ServerEventEnvelope>>,
-    tasks_changed: Notify,
     owner: OnceLock<Weak<SessionManager>>,
     pub(super) global_tx: broadcast::Sender<ListUpdate>,
     shutdown_tx: watch::Sender<bool>,
@@ -464,7 +464,6 @@ impl ServerBridge {
             ingress,
             state: Arc::new(RwLock::new(BridgeState::new(initial, instance_id))),
             broadcast_tx,
-            tasks_changed: Notify::new(),
             owner: OnceLock::new(),
             global_tx,
             shutdown_tx,
@@ -916,51 +915,12 @@ impl ServerBridge {
         Ok(())
     }
 
-    pub(crate) fn cancel_task(
-        &self,
-        session_id: &str,
-        kind: super::protocol::RunningTaskKind,
-        id: &str,
-    ) -> Result<(), ApiError> {
-        use super::protocol::RunningTaskKind;
-        let target = {
-            let state = self.state.read().expect("bridge state lock poisoned");
-            if state.session.id != session_id {
-                return Err(ApiError::not_found("session is no longer active"));
-            }
-            state.tasks.stop_target(kind, id)?
-        };
-        let Some(target) = target else {
-            return Ok(());
-        };
-        let outcome = match kind {
-            RunningTaskKind::Subagent => match self.ingress.cancel_subagent_run(&target) {
-                crate::subagent::SubagentCancelOutcome::Requested => StopOutcome::Requested,
-                crate::subagent::SubagentCancelOutcome::AlreadyRequested => {
-                    StopOutcome::AlreadyRequested
-                }
-                crate::subagent::SubagentCancelOutcome::Finished => StopOutcome::Finished,
-                crate::subagent::SubagentCancelOutcome::Unknown => StopOutcome::Unknown,
-            },
-            RunningTaskKind::Shell => {
-                if crate::tool::background::cancel_for_session(&target, session_id) {
-                    StopOutcome::Requested
-                } else {
-                    StopOutcome::Finished
-                }
-            }
-        };
-        let changed = {
-            let mut state = self.state.write().expect("bridge state lock poisoned");
-            if state.session.id != session_id {
-                return Err(ApiError::not_found("session is no longer active"));
-            }
-            state.tasks.apply_stop_outcome(kind, &target, outcome)
-        };
-        if changed {
-            self.tasks_changed.notify_one();
+    pub(crate) fn cancel_task(&self, kind: SessionTaskKind, id: &str) -> Result<(), ApiError> {
+        match self.ingress.handle().cancel_task(kind, id) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ApiError::not_found("unknown task in this session")),
+            Err(_) => Err(ApiError::not_found("session is no longer active")),
         }
-        Ok(())
     }
 
     pub(crate) fn interrupt(&self) -> Result<(), ApiError> {
@@ -1208,11 +1168,6 @@ impl ServerBridge {
                 } => {
                     self.flush_coalesced(&mut coalescer);
                     break;
-                }
-                _ = self.tasks_changed.notified() => {
-                    self.flush_coalesced(&mut coalescer);
-                    flush_timer = None;
-                    self.broadcast_tasks_snapshot();
                 }
                 maybe_event = event_rx.recv() => {
                     let Some(event) = maybe_event else {
@@ -2507,6 +2462,7 @@ impl ServerBridge {
             SessionTransportEvent::BackgroundSubagentCompleted {
                 parent_tool_call_id,
                 result,
+                ..
             } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
@@ -2690,7 +2646,7 @@ impl ServerBridge {
 
     fn broadcast_tasks_snapshot(&self) {
         let mut state = self.state.write().expect("bridge state lock poisoned");
-        let tasks = state.tasks.snapshot();
+        let tasks = task_views(&state.tasks);
         let envelope = state.push_event("tasks_snapshot", json!({ "tasks": tasks }));
         let _ = self.broadcast_tx.send(envelope);
     }

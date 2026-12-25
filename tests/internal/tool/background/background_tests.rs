@@ -69,6 +69,7 @@ async fn session_cancellation_reaches_the_waiter_without_stopping_another_task()
     assert!(futures_util::poll!(&mut cancelled).is_pending());
     assert!(cancel_for_session(&id, &id));
     cancelled.await.unwrap();
+    assert!(cancel_for_session(&id, &id));
     assert!(futures_util::poll!(&mut untouched).is_pending());
     let state = TaskState::Killed {
         reason: "cancelled".into(),

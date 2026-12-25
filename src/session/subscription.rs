@@ -1,6 +1,7 @@
 use super::engine::SessionEngineProjection;
 use super::handle::SessionClosed;
 use super::output::OutputState;
+use super::tasks::{SessionTaskKind, SessionTaskStatus, SessionTasks};
 use super::{InteractionId, SessionResumeSource, SessionTransportEvent};
 use crate::agent::Agent;
 use crate::request_builder::ModelReasoningEffort;
@@ -19,6 +20,7 @@ pub(crate) struct SessionView {
     pub reasoning_effort: Option<ModelReasoningEffort>,
     pub running: bool,
     pub output: OutputState,
+    pub tasks: SessionTasks,
     pub user_shells: BTreeMap<String, SessionTransportEvent>,
     pub tools: BTreeMap<String, SessionTransportEvent>,
     pub interactions: BTreeMap<InteractionId, SessionTransportEvent>,
@@ -32,6 +34,7 @@ impl SessionView {
             reasoning_effort: None,
             running: false,
             output: OutputState::default(),
+            tasks: SessionTasks::default(),
             user_shells: BTreeMap::new(),
             tools: BTreeMap::new(),
             interactions: BTreeMap::new(),
@@ -65,6 +68,7 @@ impl SessionView {
     fn apply(&mut self, event: &SessionTransportEvent) {
         use SessionTransportEvent::*;
         self.output.apply(event);
+        self.tasks.apply(event, &self.projection.session_id);
         match event {
             TurnStarted | ManualCompactionStarted => self.running = true,
             TurnFinished { .. } => {
@@ -201,7 +205,16 @@ impl Publication {
         state.subscribers.clear();
     }
 
-    fn publish(
+    pub(super) fn task_status(&self, kind: SessionTaskKind, id: &str) -> Option<SessionTaskStatus> {
+        self.0
+            .lock()
+            .expect("session publication poisoned")
+            .view
+            .tasks
+            .stop_status(kind, id)
+    }
+
+    pub(super) fn publish(
         &self,
         event: SessionTransportEvent,
         update: impl FnOnce(&mut SessionView),
