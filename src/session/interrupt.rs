@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use super::restore::rehydrate_agent_from_transcript;
 use crate::agent::Agent;
-use crate::subagent::{SubagentJob, SubagentPool};
+use crate::session::subagent::{SubagentJob, SubagentPool};
 use anyhow::{Result, anyhow};
 
 use crate::event_store::{
@@ -200,7 +200,7 @@ fn interrupted_tasks(records: &[TranscriptRecord]) -> Vec<(TranscriptEvent, Opti
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/interrupt/tests.rs"]
+#[path = "../../tests/internal/session/interrupt/interrupt_tests.rs"]
 mod tests;
 
 #[cfg(test)]

@@ -15,9 +15,8 @@ use std::{
 #[cfg(unix)]
 use tokio::io::AsyncWriteExt;
 
-use crate::permission::{PermissionResource, path_preview};
-use crate::request_builder::ToolSpec;
-use crate::tool_names;
+use crate::agent::request_builder::ToolSpec;
+use crate::session::permission::{PermissionResource, path_preview};
 use crate::workspace::Workspace;
 use paths::{
     canonical_destination_path, canonical_existing_path, ensure_inside_workspace,
@@ -37,10 +36,12 @@ mod config_validate;
 mod context_history;
 mod delegation;
 mod fold_artifact;
+pub(crate) mod format;
 mod fs;
 mod git;
 pub(crate) mod mcp;
 mod mcp_catalog;
+pub(crate) mod names;
 pub(crate) use mcp_catalog::ToolMcpCatalog;
 pub(crate) mod memory;
 mod paths;
@@ -179,7 +180,7 @@ impl ToolResult {
 
     pub fn with_attachments(
         mut self,
-        attachments: Vec<crate::user_content::UserAttachment>,
+        attachments: Vec<crate::projection::user_content::UserAttachment>,
     ) -> Self {
         self.attachments = attachments;
         self
@@ -213,8 +214,8 @@ pub trait ToolHandler: Send + Sync {
         true
     }
 
-    fn origin(&self) -> crate::request_builder::ToolOrigin {
-        crate::request_builder::ToolOrigin::Builtin
+    fn origin(&self) -> crate::agent::request_builder::ToolOrigin {
+        crate::agent::request_builder::ToolOrigin::Builtin
     }
 
     fn permission_class(&self) -> ToolPermissionClass {
@@ -349,7 +350,7 @@ pub type QuestionCallback = Arc<dyn Fn(QuestionRequest) -> QuestionCallbackFutur
 
 #[derive(Clone, Default)]
 pub struct ToolExecutionContext {
-    pub(crate) history_cursor: Option<crate::context_history::HistoryCursor>,
+    pub(crate) history_cursor: Option<crate::projection::context_history::HistoryCursor>,
     history_query: Option<registry::HistoryQuery>,
     pub allow_outside_workspace: bool,
     pub(crate) allow_tool_result_images: bool,
@@ -610,12 +611,12 @@ pub fn external_workspace_access_for_tool(
                 paths.insert(path);
             }
         }
-        tool_names::TOOL_AGENT_EXPLORE
-        | tool_names::TOOL_AGENT_ORACLE
-        | tool_names::TOOL_AGENT_DESIGNER
-        | tool_names::TOOL_AGENT_LIBRARIAN
-        | tool_names::TOOL_AGENT_FIXER
-        | tool_names::TOOL_AGENT_GENERAL => {
+        names::TOOL_AGENT_EXPLORE
+        | names::TOOL_AGENT_ORACLE
+        | names::TOOL_AGENT_DESIGNER
+        | names::TOOL_AGENT_LIBRARIAN
+        | names::TOOL_AGENT_FIXER
+        | names::TOOL_AGENT_GENERAL => {
             if let Some(entries) = args.get("owned_paths").and_then(Value::as_array) {
                 for entry in entries {
                     if let Some(path) = entry.as_str()
@@ -649,7 +650,7 @@ pub fn permission_resource_for_tool(
     let exact_path = |path: &str| canonical_destination_path(root, path);
     let directory_path = |path: &str| canonical_existing_path(root, path);
     match name {
-        tool_names::TOOL_FS_READ => {
+        names::TOOL_FS_READ => {
             let path = args.get("path")?.as_str()?;
             let canonical = canonical_existing_path(root, path)?;
             if canonical.is_dir() {
@@ -664,17 +665,17 @@ pub fn permission_resource_for_tool(
                 })
             }
         }
-        tool_names::TOOL_FS_LIST
-        | tool_names::TOOL_SEARCH_RG
-        | tool_names::TOOL_CODE_AST_SEARCH
-        | tool_names::TOOL_CODE_AST_REPLACE_PREVIEW => {
+        names::TOOL_FS_LIST
+        | names::TOOL_SEARCH_RG
+        | names::TOOL_CODE_AST_SEARCH
+        | names::TOOL_CODE_AST_REPLACE_PREVIEW => {
             let path = args.get("path").and_then(Value::as_str).unwrap_or(".");
             Some(PermissionResource::Directory {
                 tool: name.into(),
                 path: directory_path(path)?,
             })
         }
-        tool_names::TOOL_FS_WRITE | tool_names::TOOL_FS_APPEND => {
+        names::TOOL_FS_WRITE | names::TOOL_FS_APPEND => {
             let path = args.get("path")?.as_str()?;
             Some(
                 prepare_writable_leaf(root, path)
@@ -682,14 +683,14 @@ pub fn permission_resource_for_tool(
                     .permission_resource(name),
             )
         }
-        tool_names::TOOL_FS_MKDIR => {
+        names::TOOL_FS_MKDIR => {
             let path = args.get("path")?.as_str()?;
             Some(PermissionResource::ExactPath {
                 tool: name.into(),
                 path: exact_path(path)?,
             })
         }
-        tool_names::TOOL_EDIT_APPLY_PATCH => {
+        names::TOOL_EDIT_APPLY_PATCH => {
             let paths = args
                 .get("edits")?
                 .as_array()?
@@ -705,11 +706,11 @@ pub fn permission_resource_for_tool(
                 paths,
             })
         }
-        tool_names::TOOL_SHELL_EXEC => Some(PermissionResource::Exact {
+        names::TOOL_SHELL_EXEC => Some(PermissionResource::Exact {
             tool: name.into(),
             value: args.get("command")?.as_str()?.trim().to_string(),
         }),
-        tool_names::TOOL_MEMORY_EDIT => Some(PermissionResource::Exact {
+        names::TOOL_MEMORY_EDIT => Some(PermissionResource::Exact {
             tool: name.into(),
             value: args.get("scope")?.as_str()?.to_string(),
         }),
@@ -1167,5 +1168,5 @@ fn windows_file_is_reparse_point(file: &std::fs::File) -> Result<bool> {
 mod io_tests;
 
 #[cfg(test)]
-#[path = "../tests/internal/tool/tests.rs"]
+#[path = "../tests/internal/tool/tool_tests.rs"]
 mod tests;

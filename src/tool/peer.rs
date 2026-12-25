@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 use super::{ToolHandler, ToolParallelism};
-use crate::tool_names;
+use crate::tool::names;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct PeerAddress {
@@ -40,7 +40,7 @@ struct PeerSendTool<T>(T);
 #[async_trait]
 impl<T: ToolPeers> ToolHandler for PeerDiscoverTool<T> {
     fn name(&self) -> &'static str {
-        tool_names::TOOL_PEER_DISCOVER
+        names::TOOL_PEER_DISCOVER
     }
 
     fn description(&self) -> &'static str {
@@ -72,7 +72,7 @@ struct SendArguments {
 #[async_trait]
 impl<T: ToolPeers> ToolHandler for PeerSendTool<T> {
     fn name(&self) -> &'static str {
-        tool_names::TOOL_PEER_SEND
+        names::TOOL_PEER_SEND
     }
 
     fn description(&self) -> &'static str {
@@ -108,5 +108,5 @@ impl<T: ToolPeers> ToolHandler for PeerSendTool<T> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/tool/peer/tests.rs"]
+#[path = "../../tests/internal/tool/peer/peer_tests.rs"]
 mod tests;

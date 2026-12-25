@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::guidance::memory::{MemoryEdit, MemoryFiles, MemoryScope};
+use crate::tool::names;
 use crate::tool::{ToolHandler, ToolParallelism, ToolRegistry};
-use crate::tool_names;
 
 struct MemoryEditTool(Arc<MemoryFiles>);
 struct MemoryReadTool {
@@ -39,7 +39,7 @@ struct ReadArgs {
 #[async_trait]
 impl ToolHandler for MemoryEditTool {
     fn name(&self) -> &'static str {
-        tool_names::TOOL_MEMORY_EDIT
+        names::TOOL_MEMORY_EDIT
     }
 
     fn description(&self) -> &'static str {
@@ -88,7 +88,7 @@ impl ToolHandler for MemoryEditTool {
 #[async_trait]
 impl ToolHandler for MemoryReadTool {
     fn name(&self) -> &'static str {
-        tool_names::TOOL_MEMORY_READ
+        names::TOOL_MEMORY_READ
     }
 
     fn description(&self) -> &'static str {

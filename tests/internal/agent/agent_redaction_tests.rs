@@ -8,9 +8,9 @@ fn install_test_redactor(model_dir: &str) -> (tempfile::TempDir, RedactGlobals) 
         fs::copy(PathBuf::from(model_dir).join(name), target.join(name)).unwrap();
     }
     let globals = RedactGlobals {
-        active: crate::redact::active_snapshot(),
+        active: crate::session::redact::active_snapshot(),
     };
-    crate::redact::install(config.path(), &config.path().join("sessions"));
+    crate::session::redact::install(config.path(), &config.path().join("sessions"));
     (config, globals)
 }
 
@@ -74,7 +74,7 @@ fn mixed_history_keeps_its_representation_in_requests_and_journal() {
             runner
                 .run_prompt(
                     &mut agent,
-                    crate::user_content::UserMessageSubmission::new(
+                    crate::projection::user_content::UserMessageSubmission::new(
                         "masked",
                         UserMessageContent::from("Contact alice@example.com"),
                     ),
@@ -115,7 +115,7 @@ fn mixed_history_keeps_its_representation_in_requests_and_journal() {
             runner
                 .run_prompt(
                     &mut agent,
-                    crate::user_content::UserMessageSubmission::new(
+                    crate::projection::user_content::UserMessageSubmission::new(
                         "plain",
                         UserMessageContent::from("Contact bob@example.com"),
                     ),
@@ -141,7 +141,7 @@ fn mixed_history_keeps_its_representation_in_requests_and_journal() {
                 _ => panic!("user message"),
             };
             assert_eq!(
-                crate::redact::restore_session_text(&session, &first),
+                crate::session::redact::restore_session_text(&session, &first),
                 "Contact alice@example.com"
             );
             let mut reader = test_agent();
@@ -190,14 +190,14 @@ fn tool_history_preserves_json_types_and_the_prepared_output() {
             .unwrap();
         agent
             .append_history_item(HistoryItem::AssistantTurn {
-                parts: vec![crate::protocol_frames::AssistantPart::ToolCall(
+                parts: vec![crate::projection::protocol_frames::AssistantPart::ToolCall(
                     call.clone(),
                 )],
             })
             .unwrap();
         let calls = match &agent.active_history_items()[1] {
             HistoryItem::AssistantTurn { parts, .. } => {
-                crate::protocol_frames::assistant_parts_calls(parts)
+                crate::projection::protocol_frames::assistant_parts_calls(parts)
                     .cloned()
                     .collect::<Vec<_>>()
             }
@@ -213,12 +213,12 @@ fn tool_history_preserves_json_types_and_the_prepared_output() {
             serde_json::from_str::<Value>(&call.arguments_json).unwrap(),
             arguments
         );
-        let restore = crate::redact::session_restore_map(
-            &crate::redact::installed().unwrap(),
+        let restore = crate::session::redact::session_restore_map(
+            &crate::session::redact::installed().unwrap(),
             agent.session_id(),
         )
         .unwrap();
-        crate::redact::restore_value(&restore, &mut stored);
+        crate::session::redact::restore_value(&restore, &mut stored);
         assert_eq!(stored, arguments);
 
         let mut events = Vec::new();

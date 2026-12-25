@@ -1,6 +1,6 @@
 use super::Agent;
+use crate::agent::request_builder::PromptMessage;
 use crate::guidance::memory::{MemorySection, MemorySnapshot};
-use crate::request_builder::PromptMessage;
 
 impl Agent {
     pub(crate) fn memory_snapshot(&self) -> Option<&MemorySnapshot> {

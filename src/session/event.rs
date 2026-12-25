@@ -4,8 +4,8 @@
 //! remain at the frontend boundary during the migration.
 
 use crate::agent::{CacheUsageReport, ConversationMessage, PromptCompositionEntry, TodoItem};
-use crate::runtime_context::RuntimeActiveContext;
-use crate::user_content::{UserMessageContent, UserMessageSubmission};
+use crate::projection::runtime_context::RuntimeActiveContext;
+use crate::projection::user_content::{UserMessageContent, UserMessageSubmission};
 use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -2,13 +2,15 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::agent::request_builder::{HistoryToolCall, ModelReasoningEffort};
 use crate::configuration::ApiProtocol;
-use crate::context_tree::{ContextBlockRef, ContextNodeStatus, ContextSourceRef};
-use crate::protocol_frames::{AssistantPart, OpaqueReplayState};
-use crate::request_builder::{HistoryToolCall, ModelReasoningEffort};
-use crate::runtime_context::{HistoryApplication, HistoryPublication};
-use crate::user_content::UserMessageContent;
-use crate::workflow_state::TodoItem;
+use crate::projection::context_tree::state::{
+    ContextBlockRef, ContextNodeStatus, ContextSourceRef,
+};
+use crate::projection::protocol_frames::{AssistantPart, OpaqueReplayState};
+use crate::projection::runtime_context::{HistoryApplication, HistoryPublication};
+use crate::projection::user_content::UserMessageContent;
+use crate::projection::workflow_state::TodoItem;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct AutoContinueState {
@@ -311,7 +313,7 @@ pub struct LlmRequestTelemetry {
     pub truncated: bool,
     pub prompt_segment_count: usize,
     pub prompt_contributor_count: usize,
-    pub prompt_composition: Vec<crate::request_builder::prompt_plan::PromptCompositionEntry>,
+    pub prompt_composition: Vec<crate::agent::request_builder::prompt_plan::PromptCompositionEntry>,
     pub prompt_stable_prefix_hash: Option<String>,
     pub cache_first_volatile_index: Option<usize>,
     pub cache_configured: bool,
@@ -330,7 +332,7 @@ pub struct LlmRequestTelemetry {
     pub adjacent_lcp_bytes: Option<u64>,
     pub adjacent_lcp_estimated_tokens: Option<u64>,
     pub current_unit_count: usize,
-    pub first_breaker: Option<crate::request_builder::LogicalRequestBreaker>,
+    pub first_breaker: Option<crate::agent::request_builder::LogicalRequestBreaker>,
     pub cohort_comparable: bool,
     pub cohort_changed: bool,
     pub usage: Option<TokenUsageEstimate>,
@@ -374,7 +376,7 @@ pub struct ToolResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
     #[serde(default, alias = "images", skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<crate::user_content::UserAttachment>,
+    pub attachments: Vec<crate::projection::user_content::UserAttachment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<ToolError>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -458,7 +460,7 @@ pub struct TranscriptAssistantTurn {
 
 impl TranscriptAssistantTurn {
     pub(crate) fn text(&self) -> Option<String> {
-        crate::protocol_frames::assistant_parts_text(&self.parts)
+        crate::projection::protocol_frames::assistant_parts_text(&self.parts)
     }
 
     /// Text parts and progress updates, in order.
@@ -496,7 +498,7 @@ impl TranscriptAssistantTurn {
     }
 
     pub(crate) fn calls(&self) -> impl Iterator<Item = &HistoryToolCall> {
-        crate::protocol_frames::assistant_parts_calls(&self.parts)
+        crate::projection::protocol_frames::assistant_parts_calls(&self.parts)
     }
 }
 
@@ -520,7 +522,7 @@ impl From<TranscriptAssistantTurnRepr> for TranscriptAssistantTurn {
             return Self { parts: repr.parts };
         }
         Self {
-            parts: crate::protocol_frames::assistant_parts_from_legacy(
+            parts: crate::projection::protocol_frames::assistant_parts_from_legacy(
                 repr.text,
                 repr.reasoning_content,
                 repr.replay,
@@ -853,7 +855,7 @@ pub enum TranscriptEvent {
         prompt_segment_count: usize,
         prompt_contributor_count: usize,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        prompt_composition: Vec<crate::request_builder::prompt_plan::PromptCompositionEntry>,
+        prompt_composition: Vec<crate::agent::request_builder::prompt_plan::PromptCompositionEntry>,
         #[serde(skip_serializing_if = "Option::is_none")]
         prompt_stable_prefix_hash: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -984,8 +986,8 @@ pub enum TranscriptEvent {
         new_mode: String,
     },
     FakeClientChanged {
-        previous_client: Option<crate::fake::FakeClient>,
-        new_client: Option<crate::fake::FakeClient>,
+        previous_client: Option<crate::model::fake::FakeClient>,
+        new_client: Option<crate::model::fake::FakeClient>,
     },
     TodoSnapshot {
         items: Vec<TodoItem>,

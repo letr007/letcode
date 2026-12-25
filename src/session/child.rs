@@ -9,7 +9,7 @@ use super::{
 };
 use crate::agent::Agent;
 use crate::event_store::TranscriptRecord;
-use crate::subagent::SubagentStatus;
+use crate::session::subagent::SubagentStatus;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use tokio::sync::{Notify, mpsc};

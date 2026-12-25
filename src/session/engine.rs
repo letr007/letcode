@@ -15,11 +15,11 @@ use crate::configuration::{
     AppConfig, ConfigSnapshot, ConfigSubscription, ModelRoute, ProviderConfig, SubmitWhileRunning,
 };
 use crate::session::runner::{ModelCatalogEntry, ModelCatalogReasoning, ModelCatalogUpdatedEvent};
+use crate::session::subagent::SubagentPool;
 use crate::session::{
     ErrorEvent, ErrorId, NoticeEvent, NoticeId, NoticeKind, SessionCommand, SessionTransportEvent,
     TurnOutcome,
 };
-use crate::subagent::SubagentPool;
 
 use super::handle::Lease;
 pub use super::handle::SessionEngineIngress;
@@ -91,7 +91,7 @@ pub struct SessionEngineConfig {
     pub expert_allowed_models: indexmap::IndexMap<String, Vec<ModelRoute>>,
     /// Reasoning level each expert declares in `[agents.<expert>]`.
     pub expert_reasoning_efforts:
-        indexmap::IndexMap<String, crate::request_builder::ModelReasoningEffort>,
+        indexmap::IndexMap<String, crate::agent::request_builder::ModelReasoningEffort>,
     /// Provider catalog used to reconstruct expert route factories after configuration updates.
     pub providers: indexmap::IndexMap<String, crate::configuration::ProviderConfig>,
     pub global_retry: crate::configuration::RetryConfig,
@@ -113,9 +113,9 @@ pub struct SessionEngineProjection {
     pub model_label: String,
     pub permission_mode_label: String,
     pub redact_enabled: bool,
-    pub fast_mode_tier: Option<crate::fast_mode::FastModeTier>,
+    pub fast_mode_tier: Option<crate::session::fast_mode::FastModeTier>,
     pub api_key_configured: bool,
-    pub fake_client: Option<crate::fake::FakeClient>,
+    pub fake_client: Option<crate::model::fake::FakeClient>,
 }
 
 impl SessionEngineConfig {
@@ -299,7 +299,7 @@ impl SessionEngine {
         // that reports it.
         let jev_reviewer = reviewer_jev_config(&agent, &config.providers)
             .map(|jev| {
-                crate::permission::review::jev::JevReviewer::new(
+                crate::session::permission::review::jev::JevReviewer::new(
                     jev,
                     Arc::clone(&transcript),
                     Some(crate::session::runner::subagent_event_sender(
@@ -310,7 +310,7 @@ impl SessionEngine {
                 )
                 .map(|reviewer| {
                     std::sync::Arc::new(reviewer)
-                        as std::sync::Arc<dyn crate::permission::AutoReviewService>
+                        as std::sync::Arc<dyn crate::session::permission::AutoReviewService>
                 })
             })
             .transpose()?;
@@ -496,5 +496,5 @@ fn reviewer_jev_config(
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/engine/tests.rs"]
+#[path = "../../tests/internal/session/engine/engine_tests.rs"]
 mod tests;

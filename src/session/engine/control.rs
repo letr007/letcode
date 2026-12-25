@@ -22,17 +22,17 @@ pub(crate) enum SessionEngineCommand {
     },
     SubmitPromptFromHistory {
         target_entry_id: String,
-        prompt: crate::user_content::UserMessageSubmission,
+        prompt: crate::projection::user_content::UserMessageSubmission,
         reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
     },
     CancelQueuedPrompt(PromptWithdrawal),
     CancelPrompt(String),
-    PeerMessage(Arc<crate::peer::PeerMessage>),
+    PeerMessage(Arc<crate::session::peer::PeerMessage>),
     BackgroundSubagentCompleted {
         generation: Option<u64>,
         launch_revision: u64,
         parent_session_id: String,
-        result: Result<crate::subagent::SubagentRunSummary, String>,
+        result: Result<crate::session::subagent::SubagentRunSummary, String>,
     },
     BackgroundShellCompleted {
         outcome: crate::session::tasks::SessionShellOutcome,
@@ -45,12 +45,13 @@ pub(crate) enum SessionEngineCommand {
     SelectHistoryEntry {
         session_id: String,
         entry_id: String,
-        reply:
-            tokio::sync::oneshot::Sender<Result<Option<crate::user_content::UserMessageContent>>>,
+        reply: tokio::sync::oneshot::Sender<
+            Result<Option<crate::projection::user_content::UserMessageContent>>,
+        >,
     },
     DeleteCurrentSession,
     #[cfg(test)]
-    InspectHistory(tokio::sync::oneshot::Sender<Vec<crate::request_builder::HistoryItem>>),
+    InspectHistory(tokio::sync::oneshot::Sender<Vec<crate::agent::request_builder::HistoryItem>>),
 }
 
 impl SessionEngineCommand {
@@ -655,5 +656,5 @@ impl CommandQueue {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/internal/session/engine/control/tests.rs"]
+#[path = "../../../tests/internal/session/engine/control/control_tests.rs"]
 mod tests;

@@ -1409,7 +1409,7 @@ fn anthropic_reasoning_defaults_use_adaptive_thinking() {
         )))
         .expect("adaptive thinking should load");
     assert!(
-        !crate::request_builder::ModelRequestMetadata::from(
+        !crate::agent::request_builder::ModelRequestMetadata::from(
             &loaded.providers["vendor"].models["model"]
         )
         .selectable_reasoning_efforts()
@@ -1422,7 +1422,7 @@ fn reasoning_effort_is_not_offered_when_the_route_cannot_express_it() {
     let efforts = |extra: &str| {
         let loaded = AppConfig::load_from_path(write_temp_config(config("vendor", "model", extra)))
             .expect("route should load");
-        crate::request_builder::ModelRequestMetadata::from(
+        crate::agent::request_builder::ModelRequestMetadata::from(
             &loaded.providers["vendor"].models["model"],
         )
         .selectable_reasoning_efforts()
@@ -1464,7 +1464,7 @@ fn reasoning_effort_is_not_offered_when_the_route_cannot_express_it() {
         let loaded = AppConfig::load_from_path(write_temp_config(config("vendor", "alias", &format!(
             "protocol = \"{protocol}\"\nmodel_override = \"{model}\"\n[capabilities]\nreasoning = true\n[protocol_settings]\nvariant = \"{variant}\""
         )))).unwrap();
-        let metadata = crate::request_builder::ModelRequestMetadata::from(
+        let metadata = crate::agent::request_builder::ModelRequestMetadata::from(
             &loaded.providers["vendor"].models["alias"],
         );
         let choices = metadata.selectable_reasoning_efforts();

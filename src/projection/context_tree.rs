@@ -1,5 +1,7 @@
-use crate::context_tree::{ContextNodeId, ContextTreeOp, ContextTreeState};
+pub(crate) mod state;
+
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
+use crate::projection::context_tree::state::{ContextNodeId, ContextTreeOp, ContextTreeState};
 use anyhow::Context;
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
-use crate::context_view::{ContextViewProjection, project_context_view_unvalidated};
+use crate::agent::request_builder::HistoryItem;
 use crate::event_store::{ChildSessionSummary, TranscriptEvent, TranscriptRecord};
-use crate::protocol_frames::analyze_history_items;
-use crate::request_builder::HistoryItem;
-use crate::runtime_context::{
+use crate::projection::context_view::{ContextViewProjection, project_context_view_unvalidated};
+use crate::projection::protocol_frames::analyze_history_items;
+use crate::projection::runtime_context::{
     ActiveContextMetadata, FrameVisibility, PromptContributorKind, PromptContributorPlaceholder,
     RuntimeChildSession, RuntimeFrame, RuntimeFrameId, RuntimeFrameIdSeed, RuntimeFrameKind,
     RuntimeFrameProvenance, RuntimeSnapshot, RuntimeSource, SourceSpan,
@@ -19,7 +19,7 @@ use super::{ResolvedBranchContext, context_scope_revision, replay_context_tree};
 /// Derived context state shared by the full runtime snapshot and the
 /// lightweight `RuntimeActiveContext` payload.
 pub(super) struct RuntimeContextProjection {
-    pub context_tree: crate::context_tree::ContextTreeState,
+    pub context_tree: crate::projection::context_tree::state::ContextTreeState,
     pub context_view: ContextViewProjection,
     pub history_entries: Vec<HistoryProjectionEntry>,
     pub active_context: ActiveContextMetadata,
@@ -291,7 +291,9 @@ fn append_history_frames(
             },
         )
         .with_summary(summary)
-        .with_protocol(crate::protocol_frames::protocol_frame_item_from_history_item(&entry.item));
+        .with_protocol(
+            crate::projection::protocol_frames::protocol_frame_item_from_history_item(&entry.item),
+        );
         frame_ids.push(frame.id);
         snapshot.push_frame(frame);
     }
@@ -421,7 +423,8 @@ fn append_prompt_contributors(
                 let Some(block_id) = frame.provenance.source_id.as_deref() else {
                     return false;
                 };
-                let Ok(block_id) = crate::context_view::ContextBlockId::new(block_id) else {
+                let Ok(block_id) = crate::projection::context_view::ContextBlockId::new(block_id)
+                else {
                     return false;
                 };
                 let Some(block) = context_view.blocks.get(&block_id) else {
@@ -448,7 +451,8 @@ fn append_prompt_contributors(
                 let Some(block_id) = frame.provenance.source_id.as_deref() else {
                     return false;
                 };
-                let Ok(block_id) = crate::context_view::ContextBlockId::new(block_id) else {
+                let Ok(block_id) = crate::projection::context_view::ContextBlockId::new(block_id)
+                else {
                     return false;
                 };
                 let Some(block) = context_view.blocks.get(&block_id) else {
@@ -521,8 +525,8 @@ fn append_prompt_contributors(
 
 fn derived_context_block_is_non_retaining(
     context_view: &ContextViewProjection,
-    block_id: &crate::context_view::ContextBlockId,
-    block: &crate::context_view::ContextBlock,
+    block_id: &crate::projection::context_view::ContextBlockId,
+    block: &crate::projection::context_view::ContextBlock,
     frame: &RuntimeFrame,
 ) -> bool {
     // Only kinds with a typed derived-coverage encoding can be treated as
@@ -530,9 +534,9 @@ fn derived_context_block_is_non_retaining(
     // their source span is fully retired and the projection is co-retired.
     matches!(
         block.kind,
-        crate::context_view::ContextBlockKind::CurrentUserRequirement
-            | crate::context_view::ContextBlockKind::FileWriteFact
-            | crate::context_view::ContextBlockKind::TestResult
+        crate::projection::context_view::ContextBlockKind::CurrentUserRequirement
+            | crate::projection::context_view::ContextBlockKind::FileWriteFact
+            | crate::projection::context_view::ContextBlockKind::TestResult
     ) && frame.provenance.source_span.is_some()
         && !context_view.is_pinned_visible(block_id)
         && !context_view.is_opened(block_id)
@@ -588,7 +592,7 @@ fn history_entry_frame_parts(item: &HistoryItem) -> Option<(RuntimeFrameKind, St
                 "tool-output:{call_id}:{output_json}:{}",
                 attachments
                     .iter()
-                    .map(crate::user_content::UserAttachment::prompt_plan_placeholder)
+                    .map(crate::projection::user_content::UserAttachment::prompt_plan_placeholder)
                     .collect::<Vec<_>>()
                     .join("|")
             ),
@@ -623,10 +627,10 @@ fn runtime_provenance(
 }
 
 fn context_block_source_span(
-    block: &crate::context_view::ContextBlock,
+    block: &crate::projection::context_view::ContextBlock,
 ) -> anyhow::Result<Option<SourceSpan>> {
     match &block.source {
-        crate::context_view::ContextBlockSource::TranscriptSpan {
+        crate::projection::context_view::ContextBlockSource::TranscriptSpan {
             start_sequence,
             end_sequence,
         } => Ok(Some(SourceSpan::new(*start_sequence, *end_sequence)?)),

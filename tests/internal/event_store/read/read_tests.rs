@@ -37,7 +37,7 @@ fn user_line(session_id: &str, sequence: u64) -> String {
         session_id,
         sequence,
         TranscriptEvent::UserMessage {
-            content: crate::user_content::UserMessageContent::new(
+            content: crate::projection::user_content::UserMessageContent::new(
                 format!("message-{sequence}"),
                 Vec::new(),
             ),
@@ -50,7 +50,9 @@ fn assistant_line(session_id: &str, sequence: u64, text: &str) -> String {
         session_id,
         sequence,
         TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-            parts: vec![crate::protocol_frames::AssistantPart::Text { text: text.into() }],
+            parts: vec![crate::projection::protocol_frames::AssistantPart::Text {
+                text: text.into(),
+            }],
         }),
     )
 }

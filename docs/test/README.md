@@ -45,15 +45,11 @@ cargo test --locked --features embed-web
 
 ## 代码组织
 
-所有测试代码集中存放在根目录 `tests/` 下。
+- Rust 进程内测试放在 `tests/internal/`，目录与 `src/` 的模块路径对应。
+- `tests/cli.rs` 验证命令行程序，`tests/server_worker_tests.rs` 验证工作进程。
+- Web 前端测试放在 `web/tests/`，通过 `pnpm --dir web test` 运行。
 
-- `tests/internal/` 存放进程内测试源码，镜像 `src/` 模块层级。
-- `tests/cli.rs` 存放进程端到端（E2E）测试。
-- `web/tests/` 存放 Web 前端单元测试，通过 Node 原生测试运行器（`pnpm --dir web test`）执行。
-
-进程内测试源码位于 `tests/internal/`，按 `src/` 的功能模块路径存放为 `tests.rs` 或专用测试文件。`src/` 内的模块通过 `#[cfg(test)] #[path = "..."]` 挂载对应测试。测试代码仍编译进 `--bin letcode`，不被 Cargo 自动识别为单独 target，不增加库目标，也不暴露额外公开接口，直接访问私有实现。单元测试和进程内集成测试未按目录物理拆开，统一通过测试名称是否包含 `integration_tests::` 区分。
-
-进程端到端测试位于 `tests/cli.rs`，由 Cargo 编译为独立二进制 target（`--test cli`）。
+进程内测试文件按所属单元命名，如 `engine_tests.rs` 和 `restore_integration_tests.rs`。源码模块通过 `#[cfg(test)]` 和 `#[path = "..."]` 加载测试。测试随 `--bin letcode` 编译，可以访问模块的私有实现。`test-unit` 和 `test-integration` 按测试名称中的 `integration_tests::` 区分用例。
 
 ## 定向运行
 
@@ -65,6 +61,7 @@ cargo test --locked --bin letcode '<完整测试名中的连续片段>'
 
 # 进程端到端测试
 cargo test --locked --test cli '<完整测试名中的连续片段>'
+cargo test --locked --test server_worker_tests '<完整测试名中的连续片段>'
 ```
 
 ## 确定性与隔离
@@ -77,6 +74,6 @@ cargo test --locked --test cli '<完整测试名中的连续片段>'
 
 - 单组件本地逻辑（含单组件本地文件操作）与私有逻辑的单元测试，补充在 `tests/internal/<模块>/` 下，由对应源码模块挂载。
 - 跨模块协作与多组件持久化等进程内集成测试，同样补充在 `tests/internal/<模块>/` 下，测试名称需包含 `integration_tests::`。
-- 真实二进制进程契约（如 CLI 参数、退出码、真实子进程拉起与重启恢复），补充在 `tests/cli.rs`。
+- 命令行程序的参数、退出码和重启恢复用例放在 `tests/cli.rs`。工作进程隔离和恢复用例放在 `tests/server_worker_tests.rs`。
 - Web 前端状态与事件流逻辑测试，补充在 `web/tests/`。
 - 基于现有可见性编写测试，不为测试暴露新的公开接口，不引入额外测试框架。

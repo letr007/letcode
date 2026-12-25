@@ -27,7 +27,7 @@ pub(crate) fn model_catalog_updated_event(config: &AppConfig) -> ModelCatalogUpd
             .iter()
             .flat_map(|(provider_name, provider)| {
                 provider.models.iter().map(move |(model_id, model)| {
-                    let metadata = crate::request_builder::ModelRequestMetadata::from(model);
+                    let metadata = crate::agent::request_builder::ModelRequestMetadata::from(model);
                     ModelCatalogEntry {
                         id: ModelRoute::new(provider_name, model_id).display_name(),
                         label: provider.model_label(model_id),
@@ -123,14 +123,14 @@ fn apply_model_settings(
             .is_some_and(|provider| !provider.api_key.trim().is_empty());
         next_route_api_key_configured.insert(previous_active_route.display_name(), configured);
     }
-    let next_expert_default_routes = crate::delegation::supported_agent_names()
+    let next_expert_default_routes = crate::agent::delegation::supported_agent_names()
         .filter_map(|name| {
             config
                 .expert_route_for(name)
                 .map(|route| (name.to_string(), route))
         })
         .collect::<indexmap::IndexMap<_, _>>();
-    let next_expert_allowed_models = crate::delegation::supported_agent_names()
+    let next_expert_allowed_models = crate::agent::delegation::supported_agent_names()
         .map(|name| {
             (
                 name.to_string(),
@@ -206,8 +206,8 @@ fn apply_model_settings(
     } else {
         None
     };
-    let expert_factory = crate::subagent::ExpertRouteFactory::new_with_policies(
-        crate::delegation::supported_agent_names().map(|name| {
+    let expert_factory = crate::session::subagent::ExpertRouteFactory::new_with_policies(
+        crate::agent::delegation::supported_agent_names().map(|name| {
             (
                 name.to_string(),
                 next_expert_default_routes.get(name).cloned(),
@@ -275,7 +275,7 @@ fn apply_model_settings(
             .map(|(id, model)| {
                 (
                     id.clone(),
-                    crate::request_builder::ModelRequestMetadata::from(model),
+                    crate::agent::request_builder::ModelRequestMetadata::from(model),
                 )
             })
             .collect::<HashMap<_, _>>()

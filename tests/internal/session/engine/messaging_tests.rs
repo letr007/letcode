@@ -79,7 +79,7 @@ tools = true
         let (events, mut event_rx) = crate::session::runner::SessionTransportEventSender::channel();
         let lease = Lease(SessionEngineIngress::new(root.clone(), settings.manager.clone(), events.clone(), Publication::new(SessionView::new(Default::default())), control.clone(), runtime.clone(), std::sync::Weak::new()));
         let task = tokio::spawn(runtime::run(agent, transcript.clone(), settings, lease, None, control_rx, control.clone(), events.clone(), runtime.clone(), Default::default(), events));
-        control.send(SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(crate::user_content::UserMessageSubmission::new("initial", crate::user_content::UserMessageContent::from("initial")))))).unwrap();
+        control.send(SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(crate::projection::user_content::UserMessageSubmission::new("initial", crate::projection::user_content::UserMessageContent::from("initial")))))).unwrap();
         loop {
             match event_rx.recv().await.unwrap() {
                 SessionTransportEvent::TurnFinished { .. } => break,
@@ -105,7 +105,7 @@ tools = true
         let mut child = TranscriptRecorder::create(crate::event_store::child_sessions_dir(&sessions)).unwrap();
         child.record_session_started("test/model").unwrap();
         child.record_subagents_policy(&config.subagents).unwrap();
-        let member = crate::subagent::SwarmMember { root_session_id: root.clone(), parent_session_id: root.clone(), child_session_id: child.session_id().into(), depth: 1, agent_name: "explorer".into(), pool_ordinal: 1 };
+        let member = crate::session::subagent::SwarmMember { root_session_id: root.clone(), parent_session_id: root.clone(), child_session_id: child.session_id().into(), depth: 1, agent_name: "explorer".into(), pool_ordinal: 1 };
         {
             let mut parent = transcript.lock().unwrap();
             for recorder in [&mut *parent, &mut child] {

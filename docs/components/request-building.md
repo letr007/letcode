@@ -106,12 +106,12 @@ Model 按传输尝试向 Agent 返回耗时和服务商报告的用量。Agent �
 
 ## 当前源码入口
 
-- `src/request_builder.rs`：提供请求构建入口、预算管理、结果组装与逻辑请求观测。
-- `src/request_builder/prompt_plan.rs`：定义 Prompt 计划结构、分段类型、标准排序与缓存元数据。
-- `src/request_builder/history_budget.rs`：计算受保护上下文边界与历史保留区间。
-- `src/request_builder/runtime_projection.rs`：提取面向服务商的协议运行时帧。
-- `src/agent/model_request.rs`：将 Prompt 计划映射为语义请求模型。
+- `src/agent/request_builder.rs` 提供请求构建入口、预算管理、结果组装与逻辑请求观测。
+- `src/agent/request_builder/prompt_plan.rs` 定义 Prompt 计划结构、分段类型、标准排序与缓存元数据。
+- `src/agent/request_builder/history_budget.rs` 计算受保护上下文边界与历史保留区间。
+- `src/agent/request_builder/runtime_projection.rs` 提取面向服务商的协议运行时帧。
+- `src/agent/model_request.rs` 将 Prompt 计划映射为语义请求模型。
 - `src/model/protocol.rs` 和 `src/model/request.rs` 定义协议适配器、绑定契约、请求结构与检查结果。
-- `src/model/adapters.rs`：实现各协议适配器、网络请求编码与流式解码。
-- `src/model/runtime.rs`：提供统一运行时、物理重试、事件汇总与单次执行逻辑。
-- `src/agent/protocol_stream.rs`：连接普通回合的请求准备、状态检查、遥测与驱动逻辑。
+- `src/model/adapters.rs` 实现各协议适配器、网络请求编码与流式解码。
+- `src/model/runtime.rs` 提供统一运行时、物理重试、事件汇总与单次执行逻辑。
+- `src/agent/protocol_stream.rs` 连接普通回合的请求准备、状态检查、遥测与驱动逻辑。

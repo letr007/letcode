@@ -27,25 +27,25 @@
 
 | 区域 | 入口 |
 | --- | --- |
-| 命令行与启动 | `src/main.rs`、`src/cli.rs` |
+| 命令行与启动 | `src/main.rs`、`src/frontend/cli.rs` |
 | Configuration | `src/configuration.rs`、`src/configuration/` |
 | Workspace | `src/workspace.rs`、`src/workspace/paths.rs` |
 | Guidance | `src/guidance.rs`、`src/guidance/` |
 | Session | `src/session/manager.rs`、`src/session/engine.rs`、`src/session/scheduler.rs` |
 | Agent | `src/agent.rs`、`src/agent/protocol_stream.rs` |
 | Model | `src/model.rs`、`src/model/` |
-| 模型请求 | `src/request_builder.rs`、`src/request_builder/prompt_plan.rs` |
+| 模型请求 | `src/agent/request_builder.rs`、`src/agent/request_builder/prompt_plan.rs` |
 | EventStore | `src/event_store.rs`、`src/event_store/writer.rs` |
-| Projection | `src/projection.rs`、`src/protocol_frames.rs` |
+| Projection | `src/projection.rs`、`src/projection/protocol_frames.rs` |
 | 存储与持久化 | `src/event_store/writer.rs`、`src/tool/fold_artifact.rs` |
-| 历史与记忆 | `src/context_history.rs`、`src/guidance/memory.rs`、`src/tool/memory.rs` |
+| 历史与记忆 | `src/projection/context_history.rs`、`src/guidance/memory.rs`、`src/tool/memory.rs` |
 | 工具系统 | `src/tool.rs`、`src/tool/registry.rs` |
-| 权限系统 | `src/session/authorization.rs`、`src/permission.rs` |
+| 权限系统 | `src/session/authorization.rs`、`src/session/permission.rs` |
 | 技能系统 | `src/guidance/skills.rs` |
-| 子代理 | `src/subagent.rs`、`src/subagent/pool.rs` |
-| ACP 协议 | `src/acp/` |
-| HTTP / Web 服务 | `src/server.rs`、`src/server/`、`web/src/` |
-| 客户端仿真 | `src/fake.rs` |
-| TUI 界面 | `src/tui/runtime.rs`、`src/tui/timeline.rs` |
-| 二进制更新 | `src/updater.rs` |
+| 子代理 | `src/session/subagent.rs`、`src/session/subagent/pool.rs` |
+| ACP 协议 | `src/server/acp/` |
+| HTTP / Web 服务 | `src/server/web.rs`、`src/server/web/`、`web/src/` |
+| 客户端仿真 | `src/model/fake.rs` |
+| TUI 界面 | `src/frontend/tui/runtime.rs`、`src/frontend/tui/timeline.rs` |
+| 二进制更新 | `src/frontend/updater.rs` |
 | Observability | `src/observability.rs`、`src/observability/` |

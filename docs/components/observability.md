@@ -57,7 +57,7 @@ Agent 管理请求计划和预算，Model 管理传输尝试，Tool 管理执行
 - `src/observability/tool.rs` 定义工具执行记录，按调用标识记录工具状态和耗时。
 - `src/observability/cache.rs` 根据请求预算和服务商返回的缓存命中量生成缓存报告。
 - `src/agent/events.rs` 定义迭代期间的用量、重试和工具调用事件。
-- `src/request_builder.rs` 生成无 Prompt 文本的逻辑请求观测 `LogicalRequestObservation`。
+- `src/agent/request_builder.rs` 生成无 Prompt 文本的逻辑请求观测 `LogicalRequestObservation`。
 - `src/agent/protocol_stream.rs` 在普通回合中组装并派发 `LlmRequestTelemetry`。
 - `src/session/runner.rs` 将遥测事件转换为日志条目与传输层事件。
 - `src/event_store/catalog.rs` 列举主会话和子会话的活动日志与归档日志。

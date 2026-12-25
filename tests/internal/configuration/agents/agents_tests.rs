@@ -10,9 +10,9 @@ fn historian_uses_the_existing_optional_expert_route_shape() {
     assert_eq!(historian.model.as_deref(), Some("small"));
     assert!(AgentsConfig::default().config_for("historian").is_some());
     assert!(AgentsConfig::default().route_for("historian").is_none());
-    assert!(crate::delegation::is_system_expert("historian"));
+    assert!(crate::agent::delegation::is_system_expert("historian"));
     assert!(
-        !crate::delegation::DELEGATION_EXPERTS
+        !crate::agent::delegation::DELEGATION_EXPERTS
             .iter()
             .any(|expert| expert.agent_name == "historian")
     );

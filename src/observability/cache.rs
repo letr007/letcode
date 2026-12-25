@@ -17,7 +17,7 @@ pub struct CacheUsageReport {
 }
 
 impl CacheUsageReport {
-    pub(crate) fn from_build(build: &crate::request_builder::BuildResult) -> Self {
+    pub(crate) fn from_build(build: &crate::agent::request_builder::BuildResult) -> Self {
         Self {
             configured: false,
             hint_serialized: false,

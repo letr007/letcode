@@ -1,6 +1,6 @@
-use crate::context_history::{HistoryApplication, HistoryArchive, HistoryTier};
+use crate::agent::request_builder::HistoryToolCall;
 use crate::event_store::ToolResult;
-use crate::request_builder::HistoryToolCall;
+use crate::projection::context_history::{HistoryApplication, HistoryArchive, HistoryTier};
 use indexmap::IndexMap;
 use serde::Serialize;
 

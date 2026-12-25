@@ -1,5 +1,5 @@
 use super::CacheUsageReport;
-use crate::request_builder::{
+use crate::agent::request_builder::{
     ModelRequestMetadata, PromptMessage, PromptMessageOrigin, TestRequestBuilderInput,
     build_test_request,
 };

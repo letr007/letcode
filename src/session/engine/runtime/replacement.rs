@@ -1,6 +1,6 @@
 use super::Runtime;
 use crate::event_store::remove_empty_session_file;
-use crate::runtime_context::RuntimeActiveContext;
+use crate::projection::runtime_context::RuntimeActiveContext;
 use crate::session::engine::{active_route_has_api_key, mcp, report_load_errors};
 use crate::session::interaction::Interactions;
 use crate::session::restore::{restored_redacted_messages, session_title_from_records};

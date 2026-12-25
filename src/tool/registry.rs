@@ -11,8 +11,8 @@ use super::{
     ToolExecutionContext, ToolHandler, ToolOutputEmitter, ToolOutputStream, ToolParallelism,
     ToolResult,
 };
-use crate::context_history::{HistoryCursor, HistorySearchEntry};
-use crate::request_builder::ToolSpec;
+use crate::agent::request_builder::ToolSpec;
+use crate::projection::context_history::{HistoryCursor, HistorySearchEntry};
 use crate::tool::{ToolPermissionClass, ToolScope, classify_tool};
 use crate::workspace::Workspace;
 use futures_util::future::BoxFuture;
@@ -125,7 +125,7 @@ impl ToolRegistry {
     pub(crate) fn bind_mcp(&mut self) -> super::ToolMcpCatalog {
         let (catalog, receiver) = super::ToolMcpCatalog::new();
         self.tools
-            .retain(|_, tool| tool.origin() != crate::request_builder::ToolOrigin::Mcp);
+            .retain(|_, tool| tool.origin() != crate::agent::request_builder::ToolOrigin::Mcp);
         self.mcp = Some(receiver);
         catalog
     }
@@ -139,7 +139,7 @@ impl ToolRegistry {
         }
         let current = receiver.borrow_and_update();
         self.tools
-            .retain(|_, tool| tool.origin() != crate::request_builder::ToolOrigin::Mcp);
+            .retain(|_, tool| tool.origin() != crate::agent::request_builder::ToolOrigin::Mcp);
         self.tools.extend(
             current
                 .iter()
@@ -374,5 +374,5 @@ impl ToolExecution {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/tool/registry/tests.rs"]
+#[path = "../../tests/internal/tool/registry/registry_tests.rs"]
 mod tests;

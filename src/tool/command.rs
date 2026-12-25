@@ -1160,5 +1160,5 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> TruncatedText {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/tool/command/tests.rs"]
+#[path = "../../tests/internal/tool/command/command_tests.rs"]
 mod tests;

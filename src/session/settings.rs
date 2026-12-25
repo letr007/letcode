@@ -3,18 +3,18 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow};
 
 use crate::agent::Agent;
+use crate::agent::request_builder::ModelReasoningEffort;
 use crate::configuration::ModelRoute;
-use crate::permission::PermissionMode;
-use crate::request_builder::ModelReasoningEffort;
 use crate::session::TranscriptRecorder;
+use crate::session::permission::PermissionMode;
 
 #[derive(Debug, Default)]
 pub(crate) struct SessionInitialSettings {
     pub model_id: Option<String>,
     pub reasoning_effort: Option<ModelReasoningEffort>,
     pub permission_mode: Option<PermissionMode>,
-    pub fast_mode: Option<Option<crate::fast_mode::FastModeTier>>,
-    pub fake_client: Option<Option<crate::fake::FakeClient>>,
+    pub fast_mode: Option<Option<crate::session::fast_mode::FastModeTier>>,
+    pub fake_client: Option<Option<crate::model::fake::FakeClient>>,
 }
 
 #[derive(Debug)]
@@ -230,5 +230,5 @@ pub fn apply_reasoning_effort(
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/settings/integration_tests.rs"]
+#[path = "../../tests/internal/session/settings/settings_integration_tests.rs"]
 mod integration_tests;

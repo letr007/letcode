@@ -1,8 +1,8 @@
 use super::checkpoint::{render_checkpoint_continuation_v1, render_checkpoint_v1};
+use crate::agent::request_builder::HistoryItem;
 use crate::event_store::{LogicalCheckpointSourceSpanV1, TranscriptEvent, TranscriptRecord};
-use crate::protocol_frames::analyze_history_items;
-use crate::request_builder::HistoryItem;
-use crate::runtime_context::SourceSpan;
+use crate::projection::protocol_frames::analyze_history_items;
+use crate::projection::runtime_context::SourceSpan;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,15 +40,19 @@ pub(super) fn normalize_compaction_tail_start(
         .iter()
         .map(|entry| entry.item.clone())
         .collect::<Vec<_>>();
-    let mut boundary =
-        crate::protocol_frames::canonical_compaction_boundary(&items, requested.min(items.len()))
-            .expect("history projection produces protocol-valid boundaries");
-    let transcript = crate::protocol_frames::analyze_history_items(&items, None)
+    let mut boundary = crate::projection::protocol_frames::canonical_compaction_boundary(
+        &items,
+        requested.min(items.len()),
+    )
+    .expect("history projection produces protocol-valid boundaries");
+    let transcript = crate::projection::protocol_frames::analyze_history_items(&items, None)
         .expect("history projection produces protocol-valid frames");
     if let Some(first_incomplete) = transcript
         .tool_call_groups
         .iter()
-        .filter(|group| group.status == crate::protocol_frames::ToolCallGroupStatus::Incomplete)
+        .filter(|group| {
+            group.status == crate::projection::protocol_frames::ToolCallGroupStatus::Incomplete
+        })
         .map(|group| group.assistant_index)
         .min()
     {
@@ -507,7 +511,7 @@ fn normalized_history(
     let mut incomplete_indexes = BTreeSet::new();
     let mut cancelled_group_outputs = BTreeMap::new();
     for group in protocol.tool_call_groups {
-        if group.status != crate::protocol_frames::ToolCallGroupStatus::Incomplete
+        if group.status != crate::projection::protocol_frames::ToolCallGroupStatus::Incomplete
             || (active_turn_id.is_some()
                 && history[group.assistant_index].turn_id == active_turn_id)
         {
@@ -621,7 +625,7 @@ fn append_history_projection_entry_from_transcript_record(
                     parts.extend(
                         item.assistant_calls()
                             .cloned()
-                            .map(crate::protocol_frames::AssistantPart::ToolCall),
+                            .map(crate::projection::protocol_frames::AssistantPart::ToolCall),
                     );
                 }
                 previous
@@ -734,7 +738,7 @@ pub(crate) fn restore_latest_model_projection(records: &[TranscriptRecord]) -> O
 
 pub(crate) fn restore_latest_fake_client_projection(
     records: &[TranscriptRecord],
-) -> Option<crate::fake::FakeClient> {
+) -> Option<crate::model::fake::FakeClient> {
     let mut client = None;
     for record in records {
         if let TranscriptEvent::FakeClientChanged { new_client, .. } = &record.event {
@@ -747,7 +751,7 @@ pub(crate) fn restore_latest_fake_client_projection(
 pub(crate) fn restore_latest_reasoning_effort_projection(
     records: &[TranscriptRecord],
     model_id: &str,
-) -> Option<crate::request_builder::ModelReasoningEffort> {
+) -> Option<crate::agent::request_builder::ModelReasoningEffort> {
     records.iter().rev().find_map(|record| match &record.event {
         TranscriptEvent::ReasoningEffortChanged {
             model_id: recorded_model,

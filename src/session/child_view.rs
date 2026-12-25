@@ -8,18 +8,18 @@ use crate::event_store::{
     ChildSessionSummary, TranscriptRecord, read_child_session_records_allow_partial_tail,
     read_records,
 };
+use crate::projection::runtime_context::RuntimeActiveContext;
 use crate::projection::{
     RuntimeRestoreSnapshot, SessionContextCursor, project_runtime_restore_snapshot,
 };
-use crate::runtime_context::RuntimeActiveContext;
 use crate::session::restore::{
     default_resume_cursor, project_runtime_restore_snapshot_with_children,
 };
 use crate::session::runner::SessionTransportEventSender;
+use crate::session::subagent::SubagentPool;
 use crate::session::{
     ChildNavigation, ErrorEvent, NoticeEvent, NoticeId, SessionTransportEvent, TranscriptRecorder,
 };
-use crate::subagent::SubagentPool;
 
 /// Streaming assistant text of a child session that is still in flight.
 ///
@@ -203,7 +203,7 @@ pub(crate) fn project_members_from_records(
     if crate::projection::restore_subagents_policy(records)?.mode
         == crate::configuration::SubagentMode::Swarm
     {
-        let snapshot = crate::subagent::swarm::project(sessions_dir, records)?;
+        let snapshot = crate::session::subagent::swarm::project(sessions_dir, records)?;
         return Ok(snapshot
             .latest_jobs()
             .into_iter()
@@ -529,5 +529,5 @@ pub(super) fn emit_view_child(
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/child_view/integration_tests.rs"]
+#[path = "../../tests/internal/session/child_view/child_view_integration_tests.rs"]
 mod integration_tests;

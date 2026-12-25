@@ -1,11 +1,11 @@
 use super::engine::SessionEngineCommand;
+use crate::agent::request_builder::ModelReasoningEffort;
 use crate::configuration::ConfigUpdate;
-use crate::fake::FakeClient;
-use crate::fast_mode::FastModeTier;
-use crate::peer::PeerMessage;
-use crate::permission::PermissionMode;
-use crate::request_builder::ModelReasoningEffort;
-use crate::user_content::UserMessageSubmission;
+use crate::model::fake::FakeClient;
+use crate::projection::user_content::UserMessageSubmission;
+use crate::session::fast_mode::FastModeTier;
+use crate::session::peer::PeerMessage;
+use crate::session::permission::PermissionMode;
 use std::sync::Arc;
 
 pub(crate) type SessionQueue = Arc<Vec<SessionQueueItem>>;

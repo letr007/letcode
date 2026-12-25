@@ -1,16 +1,18 @@
+use crate::agent::request_builder::prompt_plan::{
+    PromptPlan, PromptSegmentContent, PromptSegmentRole,
+};
+use crate::agent::request_builder::{
+    ModelReasoningEffort, ModelReasoningSummary, ModelRequestMetadata, ModelTextVerbosity, ToolSpec,
+};
 use crate::model::{
     CacheIntent, CacheRetention, ContentPart, ControlSegment, ControlSegmentKind,
     GenerationSettings, MessageRole, ModelMessage, ModelRequestInput, PreparedRequestInspection,
     ReasoningEffort, ReasoningIntent, ReasoningSummary, ResolvedModelRoute, StablePrefixMetadata,
     ToolDefinition, Verbosity, sha256_hex,
 };
-use crate::request_builder::prompt_plan::{PromptPlan, PromptSegmentContent, PromptSegmentRole};
-use crate::request_builder::{
-    ModelReasoningEffort, ModelReasoningSummary, ModelRequestMetadata, ModelTextVerbosity, ToolSpec,
-};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
-impl From<&crate::model::ModelConfig> for crate::request_builder::ModelRequestMetadata {
+impl From<&crate::model::ModelConfig> for crate::agent::request_builder::ModelRequestMetadata {
     fn from(model: &crate::model::ModelConfig) -> Self {
         Self {
             context_window: model.context_window,
@@ -71,36 +73,38 @@ pub(crate) fn model_request_from_prompt_plan(
                     .collect::<Vec<_>>();
                 for part in content.parts() {
                     match part {
-                        crate::user_content::UserMessagePart::Text { text } => {
+                        crate::projection::user_content::UserMessagePart::Text { text } => {
                             parts.push(ContentPart::Text(text));
                         }
-                        crate::user_content::UserMessagePart::Attachment { attachment }
-                            if attachment.is_plain_text() =>
-                        {
+                        crate::projection::user_content::UserMessagePart::Attachment {
+                            attachment,
+                        } if attachment.is_plain_text() => {
                             parts.push(ContentPart::Text(attachment.inline_text_block()?));
                         }
-                        crate::user_content::UserMessagePart::Attachment { attachment }
-                            if attachment.is_image() && !route.capabilities.input_images =>
-                        {
+                        crate::projection::user_content::UserMessagePart::Attachment {
+                            attachment,
+                        } if attachment.is_image() && !route.capabilities.input_images => {
                             parts.push(ContentPart::Text(attachment.placeholder_summary()));
                         }
-                        crate::user_content::UserMessagePart::Attachment { attachment }
-                            if attachment.is_pdf() && !route.capabilities.input_pdf =>
-                        {
+                        crate::projection::user_content::UserMessagePart::Attachment {
+                            attachment,
+                        } if attachment.is_pdf() && !route.capabilities.input_pdf => {
                             parts.push(ContentPart::Text(
                                 attachment
                                     .omitted_summary("current model does not support PDF inputs"),
                             ));
                         }
-                        crate::user_content::UserMessagePart::Attachment { attachment }
-                            if !attachment.is_image() && !attachment.is_pdf() =>
-                        {
+                        crate::projection::user_content::UserMessagePart::Attachment {
+                            attachment,
+                        } if !attachment.is_image() && !attachment.is_pdf() => {
                             parts.push(ContentPart::Text(
                                 attachment
                                     .omitted_summary("attachment media type is not supported"),
                             ));
                         }
-                        crate::user_content::UserMessagePart::Attachment { attachment } => {
+                        crate::projection::user_content::UserMessagePart::Attachment {
+                            attachment,
+                        } => {
                             let prefix = format!("data:{};base64,", attachment.mime);
                             let encoded =
                                 attachment.data_url.strip_prefix(&prefix).ok_or_else(|| {
@@ -143,7 +147,7 @@ pub(crate) fn model_request_from_prompt_plan(
                 let mut content = Vec::new();
                 for part in parts {
                     match part {
-                        crate::protocol_frames::AssistantPart::MessageBoundary {
+                        crate::projection::protocol_frames::AssistantPart::MessageBoundary {
                             item_id,
                             phase,
                         } => {
@@ -152,10 +156,10 @@ pub(crate) fn model_request_from_prompt_plan(
                                 phase: phase.clone(),
                             });
                         }
-                        crate::protocol_frames::AssistantPart::Text { text } => {
+                        crate::projection::protocol_frames::AssistantPart::Text { text } => {
                             content.push(ContentPart::Text(text.clone()));
                         }
-                        crate::protocol_frames::AssistantPart::Reasoning {
+                        crate::projection::protocol_frames::AssistantPart::Reasoning {
                             item_id,
                             text,
                             replay,
@@ -170,7 +174,7 @@ pub(crate) fn model_request_from_prompt_plan(
                                 progress_update: *progress_update,
                             });
                         }
-                        crate::protocol_frames::AssistantPart::ToolCall(call) => {
+                        crate::projection::protocol_frames::AssistantPart::ToolCall(call) => {
                             let arguments = serde_json::from_str(&call.arguments_json)
                                 .map_err(|error| format!("invalid tool arguments: {error}"))?;
                             content.push(ContentPart::ToolCall {
@@ -266,7 +270,7 @@ pub(crate) fn model_request_from_prompt_plan(
     let tool_tokens = if request.tools.is_empty() {
         0
     } else {
-        crate::request_builder::estimate_tools_tokens(tools)
+        crate::agent::request_builder::estimate_tools_tokens(tools)
     };
     request.generation = generation_settings(
         route,
@@ -282,8 +286,10 @@ pub(crate) fn model_request_from_prompt_plan(
             .prompt_cache
             .retention
             .map(|retention| match retention {
-                crate::request_builder::PromptCacheRetention::InMemory => CacheRetention::InMemory,
-                crate::request_builder::PromptCacheRetention::TwentyFourHours => {
+                crate::agent::request_builder::PromptCacheRetention::InMemory => {
+                    CacheRetention::InMemory
+                }
+                crate::agent::request_builder::PromptCacheRetention::TwentyFourHours => {
                     CacheRetention::TwentyFourHours
                 }
             }),
@@ -315,7 +321,7 @@ fn generation_settings(
                 || metadata.reasoning_summary.is_some()
                 || !matches!(
                     metadata.anthropic_thinking.mode,
-                    crate::request_builder::AnthropicThinkingMode::Disabled
+                    crate::agent::request_builder::AnthropicThinkingMode::Disabled
                 ),
             effort: metadata.reasoning_effort.as_ref().map(reasoning_effort),
         },
@@ -357,8 +363,8 @@ fn reasoning_effort(value: &ModelReasoningEffort) -> ReasoningEffort {
 pub(crate) fn observe_prepared_model_request(
     inspection: &PreparedRequestInspection,
     prompt_plan: &PromptPlan,
-) -> anyhow::Result<crate::request_builder::LogicalRequestObservation> {
-    use crate::request_builder::{
+) -> anyhow::Result<crate::agent::request_builder::LogicalRequestObservation> {
+    use crate::agent::request_builder::{
         LogicalRequestCohort, LogicalRequestObservation, LogicalRequestUnit,
         LogicalRequestUnitCategory,
     };
@@ -369,7 +375,7 @@ pub(crate) fn observe_prepared_model_request(
         .map(|segment| {
             (
                 segment.id.as_str(),
-                crate::request_builder::prompt_segment_category(segment),
+                crate::agent::request_builder::prompt_segment_category(segment),
             )
         })
         .collect::<std::collections::HashMap<_, _>>();

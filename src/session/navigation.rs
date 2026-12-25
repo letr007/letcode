@@ -1,7 +1,7 @@
 use crate::event_store::{HistoryNavigationOperation, ROOT_CONTEXT_BRANCH_ID, TranscriptEvent};
+use crate::projection::user_content::UserMessageContent;
 use crate::projection::{fork_point, history_navigation_state, project_session_history_tree};
 use crate::session::TranscriptRecorder;
-use crate::user_content::UserMessageContent;
 use anyhow::{Result, anyhow};
 
 pub(super) struct Fork {

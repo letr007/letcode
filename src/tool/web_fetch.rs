@@ -13,7 +13,7 @@ use super::fold_artifact::{
     FETCH_ARTIFACT_DIR, FOLD_PREVIEW_CHARS, FOLD_THRESHOLD_BYTES, fold_preview, write_artifact,
 };
 use super::{ToolHandler, ToolParallelism, ToolRegistry};
-use crate::tool_names;
+use crate::tool::names;
 
 const MAX_URL_CHARS: usize = 8_192;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
@@ -31,7 +31,7 @@ struct WebFetchTool;
 #[async_trait]
 impl ToolHandler for WebFetchTool {
     fn name(&self) -> &'static str {
-        tool_names::TOOL_WEB_FETCH
+        names::TOOL_WEB_FETCH
     }
 
     fn description(&self) -> &'static str {
@@ -376,5 +376,5 @@ async fn read_limited_body(response: &mut reqwest::Response) -> Result<(Vec<u8>,
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/tool/web_fetch/tests.rs"]
+#[path = "../../tests/internal/tool/web_fetch/web_fetch_tests.rs"]
 mod tests;

@@ -1,7 +1,7 @@
 use crate::event_store::BackgroundShellResult;
-use crate::redact::Redactor;
 use crate::session::engine::{SessionEngineCommand, SessionEngineControl};
 use crate::session::manager::next_id;
+use crate::session::redact::Redactor;
 use crate::session::runner::SessionTransportEventSender;
 use crate::session::{ErrorEvent, SessionTransportEvent, TranscriptRecorder};
 use crate::tool::background::{
@@ -179,7 +179,9 @@ impl SessionShellTasks {
 
     fn mask(&self, redactor: Option<&Redactor>, text: &str) -> Result<String> {
         match redactor {
-            Some(redactor) => crate::redact::mask_text(redactor, Some(&self.0.session_id), text),
+            Some(redactor) => {
+                crate::session::redact::mask_text(redactor, Some(&self.0.session_id), text)
+            }
             None => Ok(text.to_owned()),
         }
     }

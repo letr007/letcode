@@ -6,9 +6,9 @@ use super::{
     NormalizedSubagentInput, ToolEffectKind, ToolRegistry, normalize_subagent_input,
     subagent_parameters_schema, tool_class,
 };
+use crate::agent::request_builder::ToolSpec;
 use crate::configuration::{ModelRoute, SubagentMode};
-use crate::request_builder::ToolSpec;
-use crate::tool_names;
+use crate::tool::names;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SubagentCatalogEntry {
@@ -21,37 +21,37 @@ pub(crate) struct SubagentCatalogEntry {
 pub(crate) const SUBAGENT_CATALOG: &[SubagentCatalogEntry] = &[
     SubagentCatalogEntry {
         agent_name: "explorer",
-        tool_name: tool_names::TOOL_AGENT_EXPLORE,
+        tool_name: names::TOOL_AGENT_EXPLORE,
         task_description: "要在本地工作区查明的事实",
         tool_description: "委派 explorer 在本地工作区查明事实：代码位置、调用关系、git 历史和配置现状。只报告事实，不下判断。",
     },
     SubagentCatalogEntry {
         agent_name: "fixer",
-        tool_name: tool_names::TOOL_AGENT_FIXER,
+        tool_name: names::TOOL_AGENT_FIXER,
         task_description: "要实施的改动及其做法",
         tool_description: "委派 fixer 按给定做法实施改动并验证。做法由委派方决定。",
     },
     SubagentCatalogEntry {
         agent_name: "oracle",
-        tool_name: tool_names::TOOL_AGENT_ORACLE,
+        tool_name: names::TOOL_AGENT_ORACLE,
         task_description: "要判断的对象和问题",
         tool_description: "委派 oracle 对现有对象下判断：诊断原因、比较给定方案、评估风险、审查改动。",
     },
     SubagentCatalogEntry {
         agent_name: "designer",
-        tool_name: tool_names::TOOL_AGENT_DESIGNER,
+        tool_name: names::TOOL_AGENT_DESIGNER,
         task_description: "需要方案的对象和约束",
         tool_description: "委派 designer 为待建或待改的部分提出方案：接口、结构、命名、改动边界或界面交互。",
     },
     SubagentCatalogEntry {
         agent_name: "librarian",
-        tool_name: tool_names::TOOL_AGENT_LIBRARIAN,
+        tool_name: names::TOOL_AGENT_LIBRARIAN,
         task_description: "要在工作区以外查明的事实",
         tool_description: "委派 librarian 查明工作区以外的事实：官方文档、库与框架的行为、规范和版本差异。",
     },
     SubagentCatalogEntry {
         agent_name: "general",
-        tool_name: tool_names::TOOL_AGENT_GENERAL,
+        tool_name: names::TOOL_AGENT_GENERAL,
         task_description: "要完成的任务",
         tool_description: "委派 general 独立完成一项任务，自行调查、决定做法、实施并验证。",
     },
@@ -147,7 +147,7 @@ impl ToolRegistry {
                     description: entry.tool_description.to_string(),
                     parameters,
                     strict: true,
-                    origin: crate::request_builder::ToolOrigin::Builtin,
+                    origin: crate::agent::request_builder::ToolOrigin::Builtin,
                 }
             }));
         specs.extend(subagent_control_tool_specs(mode));
@@ -188,7 +188,7 @@ impl ToolSubagentCall {
                 },
             });
         }
-        if name == tool_names::TOOL_AGENT_SEND {
+        if name == names::TOOL_AGENT_SEND {
             let object = args
                 .as_object()
                 .ok_or_else(|| anyhow!("agent__send requires an object"))?;
@@ -223,17 +223,17 @@ pub enum ToolSubagentControl {
 impl ToolSubagentControl {
     pub(crate) fn name(&self) -> &'static str {
         match self {
-            Self::Jobs => tool_names::TOOL_AGENT_JOBS,
-            Self::StatusRun(_) | Self::StatusSession(_) => tool_names::TOOL_AGENT_STATUS,
-            Self::Wait(_) => tool_names::TOOL_AGENT_WAIT,
-            Self::Cancel(_) => tool_names::TOOL_AGENT_CANCEL,
+            Self::Jobs => names::TOOL_AGENT_JOBS,
+            Self::StatusRun(_) | Self::StatusSession(_) => names::TOOL_AGENT_STATUS,
+            Self::Wait(_) => names::TOOL_AGENT_WAIT,
+            Self::Cancel(_) => names::TOOL_AGENT_CANCEL,
         }
     }
 
     pub(crate) fn parse(name: &str, args: &Value, mode: SubagentMode) -> Result<Self> {
         match name {
-            tool_names::TOOL_AGENT_JOBS => Ok(Self::Jobs),
-            tool_names::TOOL_AGENT_STATUS if mode == SubagentMode::Swarm => {
+            names::TOOL_AGENT_JOBS => Ok(Self::Jobs),
+            names::TOOL_AGENT_STATUS if mode == SubagentMode::Swarm => {
                 let (key, value) = swarm_status_selector(args)?;
                 Ok(if key == "run_id" {
                     Self::StatusRun(value.to_owned())
@@ -241,11 +241,9 @@ impl ToolSubagentControl {
                     Self::StatusSession(value.to_owned())
                 })
             }
-            tool_names::TOOL_AGENT_STATUS => {
-                Ok(Self::StatusRun(control_run_id(name, args)?.into()))
-            }
-            tool_names::TOOL_AGENT_WAIT => Ok(Self::Wait(control_run_id(name, args)?.into())),
-            tool_names::TOOL_AGENT_CANCEL => Ok(Self::Cancel(control_run_id(name, args)?.into())),
+            names::TOOL_AGENT_STATUS => Ok(Self::StatusRun(control_run_id(name, args)?.into())),
+            names::TOOL_AGENT_WAIT => Ok(Self::Wait(control_run_id(name, args)?.into())),
+            names::TOOL_AGENT_CANCEL => Ok(Self::Cancel(control_run_id(name, args)?.into())),
             _ => bail!("unknown subagent control tool: {name}"),
         }
     }
@@ -283,18 +281,18 @@ fn swarm_status_selector(args: &serde_json::Value) -> Result<(&str, &str)> {
 pub(crate) fn is_subagent_control_tool_name(name: &str) -> bool {
     matches!(
         name,
-        tool_names::TOOL_AGENT_JOBS
-            | tool_names::TOOL_AGENT_STATUS
-            | tool_names::TOOL_AGENT_WAIT
-            | tool_names::TOOL_AGENT_CANCEL
-            | tool_names::TOOL_AGENT_SEND
+        names::TOOL_AGENT_JOBS
+            | names::TOOL_AGENT_STATUS
+            | names::TOOL_AGENT_WAIT
+            | names::TOOL_AGENT_CANCEL
+            | names::TOOL_AGENT_SEND
     )
 }
 
 fn subagent_control_tool_specs(mode: SubagentMode) -> Vec<ToolSpec> {
     let mut specs = vec![
         ToolSpec {
-            name: tool_names::TOOL_AGENT_JOBS.into(),
+            name: names::TOOL_AGENT_JOBS.into(),
             description: if mode == SubagentMode::Swarm {
                 "List root and all-depth swarm member identities and latest statuses."
             } else {
@@ -307,10 +305,10 @@ fn subagent_control_tool_specs(mode: SubagentMode) -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
             strict: true,
-            origin: crate::request_builder::ToolOrigin::Builtin,
+            origin: crate::agent::request_builder::ToolOrigin::Builtin,
         },
         ToolSpec {
-            name: tool_names::TOOL_AGENT_STATUS.into(),
+            name: names::TOOL_AGENT_STATUS.into(),
             description: if mode == SubagentMode::Swarm {
                 "Get identity and status for a historical run_id or the latest state for a session_id, including the root. Supply exactly one selector."
             } else {
@@ -329,33 +327,33 @@ fn subagent_control_tool_specs(mode: SubagentMode) -> Vec<ToolSpec> {
                 subagent_run_id_schema()
             },
             strict: mode != SubagentMode::Swarm,
-            origin: crate::request_builder::ToolOrigin::Builtin,
+            origin: crate::agent::request_builder::ToolOrigin::Builtin,
         },
         ToolSpec {
-            name: tool_names::TOOL_AGENT_WAIT.into(),
+            name: names::TOOL_AGENT_WAIT.into(),
             description: "Bring one active background subagent run to the foreground and block until it reaches a terminal state.".into(),
             parameters: subagent_run_id_schema(),
             strict: true,
-            origin: crate::request_builder::ToolOrigin::Builtin,
+            origin: crate::agent::request_builder::ToolOrigin::Builtin,
         },
         ToolSpec {
-            name: tool_names::TOOL_AGENT_CANCEL.into(),
+            name: names::TOOL_AGENT_CANCEL.into(),
             description: "Request cancellation of one active subagent run by run_id.".into(),
             parameters: subagent_run_id_schema(),
             strict: true,
-            origin: crate::request_builder::ToolOrigin::Builtin,
+            origin: crate::agent::request_builder::ToolOrigin::Builtin,
         },
     ];
     if mode == SubagentMode::Swarm {
         specs.push(ToolSpec {
-            name: tool_names::TOOL_AGENT_SEND.into(),
+            name: names::TOOL_AGENT_SEND.into(),
             description: "Queue a message for a session_id in this swarm. Accepted means queued, not processed.".into(),
             parameters: serde_json::json!({"type":"object","properties":{
                 "session_id":{"type":"string","minLength":1},
                 "message":{"type":"string","minLength":1}
             },"required":["session_id","message"],"additionalProperties":false}),
             strict: true,
-            origin: crate::request_builder::ToolOrigin::Builtin,
+            origin: crate::agent::request_builder::ToolOrigin::Builtin,
         });
     }
     specs

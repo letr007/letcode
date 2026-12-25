@@ -183,11 +183,11 @@ swarm 子 run 的总时限依次取请求、专家模板或可选的 `run_timeou
 
 - `src/agent/catalog.rs` 定义专家模板和创建方式。
 - `src/tool/subagent.rs` 提供委派和任务控制工具的目录，解析模型提交的调用参数。
-- `src/tool/delegation.rs`：实现委派输入规范化、路径作用域检查与工具模式。
-- `src/subagent/route_factory.rs`：负责子代理路由准备、模型白名单、专家设置与接管校验。
-- `src/subagent/pool.rs`：管理任务池预约、并发路径锁、会话接管、生命周期与等待取消。
-- `src/subagent/swarm.rs`：从 transcript 重建根树名册与历史 run。
-- `src/subagent/messaging.rs`：管理消息队列、成员恢复与子树停止。
-- `src/subagent/result.rs`：处理任务摘要、结构化结果组装与终态映射。
-- `src/session/subagent_delegate.rs`：集成会话级路由展示、后台控制通道与父子交互。
+- `src/tool/delegation.rs` 实现委派输入规范化、路径作用域检查与工具模式。
+- `src/session/subagent/route_factory.rs` 负责子代理路由准备、模型白名单、专家设置与接管校验。
+- `src/session/subagent/pool.rs` 分配运行名额，管理路径占用、会话接管、等待和取消。
+- `src/session/subagent/swarm.rs` 从会话日志重建 Swarm 成员名册和历史任务。
+- `src/session/subagent/pool/messaging.rs` 管理消息队列、成员恢复与子树停止。
+- `src/session/subagent/result.rs` 处理任务摘要、结构化结果组装与终态映射。
+- `src/session/runner/subagent_delegate.rs` 管理委派请求、后台通知和父子会话交互。
 - `src/session/recorder.rs` 记录子代理启动、状态变化和执行结果。

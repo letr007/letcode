@@ -46,7 +46,7 @@ async fn a_running_shell_remains_visible_through_completion_after_navigation() -
         records: snapshot.records,
         model_id: None,
         token_usage: None,
-        runtime_context: crate::runtime_context::RuntimeActiveContext::try_from(
+        runtime_context: crate::projection::runtime_context::RuntimeActiveContext::try_from(
             &snapshot.snapshot,
         )?,
         messages: Vec::new(),

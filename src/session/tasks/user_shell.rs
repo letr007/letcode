@@ -7,10 +7,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::event_store::TranscriptEvent;
-use crate::redact::Redactor;
 use crate::session::SessionTransportEvent;
 use crate::session::TranscriptRecorder;
 use crate::session::navigation::Fork;
+use crate::session::redact::Redactor;
 use crate::session::runner::SessionTransportEventSender;
 use crate::tool::command::{ShellProcess, ShellResult};
 
@@ -91,7 +91,7 @@ impl UserShells {
             .map_err(|_| anyhow!("transcript recorder poisoned"))?
             .session_id()
             .to_owned();
-        let command = crate::redact::restore_session_text(&session_id, &command);
+        let command = crate::session::redact::restore_session_text(&session_id, &command);
         let redactor = self.redactor.subscribe();
         let stored_command = mask_text(redactor.borrow().as_deref(), &session_id, &command)?;
         let (sequence, branch_id, checkout) = {
@@ -238,7 +238,7 @@ impl Drop for RunningShell {
 
 fn mask_text(redactor: Option<&Redactor>, session_id: &str, text: &str) -> Result<String> {
     match redactor {
-        Some(redactor) => crate::redact::mask_text(redactor, Some(session_id), text),
+        Some(redactor) => crate::session::redact::mask_text(redactor, Some(session_id), text),
         None => Ok(text.to_string()),
     }
 }

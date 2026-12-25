@@ -36,8 +36,8 @@ max_output_tokens = 128
 
 fn protocol_frames_with_spans(
     history: &[HistoryItem],
-) -> Vec<crate::protocol_frames::ProtocolFrame> {
-    crate::protocol_frames::analyze_history_items(history, None)
+) -> Vec<crate::projection::protocol_frames::ProtocolFrame> {
+    crate::projection::protocol_frames::analyze_history_items(history, None)
         .expect("history is valid")
         .frames
         .into_iter()
@@ -45,12 +45,12 @@ fn protocol_frames_with_spans(
         .map(|(index, mut frame)| {
             let sequence = index as u64 + 1;
             frame.source_provenance = Some(
-                crate::runtime_context::RuntimeFrameProvenance::new(
-                    crate::runtime_context::RuntimeSource::Transcript,
+                crate::projection::runtime_context::RuntimeFrameProvenance::new(
+                    crate::projection::runtime_context::RuntimeSource::Transcript,
                 )
                 .with_source_id(format!("raw:{sequence}"))
                 .with_span(
-                    crate::runtime_context::SourceSpan::new(sequence, sequence)
+                    crate::projection::runtime_context::SourceSpan::new(sequence, sequence)
                         .expect("singleton source span"),
                 ),
             );
@@ -60,7 +60,7 @@ fn protocol_frames_with_spans(
 }
 
 fn prepared(agent: &Agent, history: Vec<HistoryItem>) -> PreparedCompaction {
-    let transcript = crate::protocol_frames::analyze_history_items(&history, None)
+    let transcript = crate::projection::protocol_frames::analyze_history_items(&history, None)
         .expect("candidate history is valid");
     let mut runtime_snapshot = agent
         .rebuilt_runtime_snapshot_from_protocol_frames(
@@ -106,8 +106,8 @@ fn summary_budget_fit_retires_only_the_visible_prefix() {
     agent
         .replace_history(history.clone())
         .expect("history is protocol-valid");
-    let transcript =
-        crate::protocol_frames::analyze_history_items(&history, None).expect("history analysis");
+    let transcript = crate::projection::protocol_frames::analyze_history_items(&history, None)
+        .expect("history analysis");
     let planned = super::super::history_compact::plan_turn_cut_with_transcript(
         &history,
         None,
@@ -155,8 +155,8 @@ fn summary_budget_fit_refuses_to_truncate_previous_checkpoint() {
     agent
         .replace_history(history.clone())
         .expect("history is protocol-valid");
-    let transcript =
-        crate::protocol_frames::analyze_history_items(&history, None).expect("history analysis");
+    let transcript = crate::projection::protocol_frames::analyze_history_items(&history, None)
+        .expect("history analysis");
     let planned = super::super::history_compact::plan_turn_cut_with_transcript(
         &history,
         None,

@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use crate::permission::{PermissionResource, path_preview};
+use crate::session::permission::{PermissionResource, path_preview};
 
 use super::args::required_string;
 use super::paths::join_workspace_path;

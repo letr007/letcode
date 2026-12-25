@@ -3,7 +3,7 @@ use super::interaction::Interactions;
 use super::subscription::{Publication, SessionSubscription, SessionView};
 use super::tasks::{SessionTaskKind, SessionTaskStatus, SessionTaskStopOutcome};
 use super::{SessionCommand, SessionManager, SessionTransportEvent};
-use crate::subagent::{SubagentCancelOutcome, SubagentPool};
+use crate::session::subagent::{SubagentCancelOutcome, SubagentPool};
 use std::fmt;
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
@@ -145,7 +145,7 @@ impl SessionHandle {
     pub(crate) async fn retry_message(
         &self,
         target_entry_id: String,
-        prompt: crate::user_content::UserMessageSubmission,
+        prompt: crate::projection::user_content::UserMessageSubmission,
     ) -> anyhow::Result<()> {
         self.submit_confirmed(SessionCommand::SubmitPromptFromHistory {
             target_entry_id,
@@ -174,7 +174,7 @@ impl SessionHandle {
 
     pub(crate) fn submit_prompt(
         &self,
-        prompt: crate::user_content::UserMessageSubmission,
+        prompt: crate::projection::user_content::UserMessageSubmission,
     ) -> Result<bool, SessionClosed> {
         self.enqueue(SessionEngineControl::Command(
             SessionEngineCommand::Request(SessionCommand::SubmitPrompt(prompt)),
@@ -263,7 +263,7 @@ impl SessionEngineIngress {
         &self,
         session_id: String,
         entry_id: String,
-    ) -> anyhow::Result<Option<crate::user_content::UserMessageContent>> {
+    ) -> anyhow::Result<Option<crate::projection::user_content::UserMessageContent>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.handle().send(SessionEngineControl::Command(
             SessionEngineCommand::SelectHistoryEntry {

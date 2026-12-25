@@ -226,7 +226,7 @@ pnpm --dir web build
 cargo build --release --locked --features embed-web
 ```
 
-`build.rs` 检测到 `web/dist/index.html`（或其 `.br`/`.gz` 变体）时自动开启 `letcode_embedded_web` 条件编译并嵌入静态资源；显式传入 `--features embed-web` 但缺少 `web/dist/` 时编译报错。运行时由 `src/server/assets.rs` 按请求头 `Accept-Encoding` 协商返回 Brotli、Gzip 或原始资源，对 `assets/` 下的哈希产物设置长缓存，对非文件路由回退到 `index.html`。
+`build.rs` 检测到 `web/dist/index.html`（或其 `.br`/`.gz` 变体）时自动开启 `letcode_embedded_web` 条件编译并嵌入静态资源；显式传入 `--features embed-web` 但缺少 `web/dist/` 时编译报错。运行时由 `src/server/web/assets.rs` 按请求头 `Accept-Encoding` 协商返回 Brotli、Gzip 或原始资源，对 `assets/` 下的哈希产物设置长缓存，对非文件路由回退到 `index.html`。
 
 ### 前端本地热重载开发
 
@@ -249,17 +249,17 @@ pnpm --dir web test
 
 ## 当前源码入口
 
-- `src/server/supervisor.rs`、`src/server/workspace.rs` 和 `src/server/worker.rs` 负责工作区路由与进程管理。
-- `src/server/manager.rs` 维护 Web 会话连接和路由。
+- `src/server/web/supervisor.rs`、`src/server/web/workspace.rs` 和 `src/server/web/worker.rs` 负责工作区路由与进程管理。
+- `src/server/web/manager.rs` 维护 Web 会话连接和路由。
 - `src/session/interaction.rs` 按交互标识校验答复，管理等待与取消。
-- `src/server.rs` 定义服务启动入口、配置优先级解析、终端配对二维码输出与有序停机。
-- `src/server/auth.rs` 实现主 Token 管理、常量时间比对、一次性扫码兑换码、会话 Cookie、Origin 校验与 IP 限流。
-- `src/server/bridge.rs` 实现事件补发、40 ms 合批和实时快照，按交互标识更新父子会话的待答请求。
-- `src/server/running_tasks.rs` 将活动任务映射为 Web 协议中的任务列表。
-- `src/server/protocol.rs` 定义 `/v1` 请求响应模型、SSE 事件信封与错误响应格式。
-- `src/server/routes.rs` 实现全部 `/v1` REST 与 SSE 路由、CORS 中间件、多模态附件暂存与历史消息投影。
-- `src/server/push.rs` 实现 VAPID 密钥持久化、订阅管理与 Web Push 异步投递。
-- `src/server/assets.rs` 负责内嵌预压缩静态资源与 SPA 路由回退。
+- `src/server/web.rs` 定义服务启动入口、配置优先级解析、终端配对二维码输出与有序停机。
+- `src/server/web/auth.rs` 实现主 Token 管理、常量时间比对、一次性扫码兑换码、会话 Cookie、Origin 校验与 IP 限流。
+- `src/server/web/bridge.rs` 实现事件补发、40 ms 合批和实时快照，按交互标识更新父子会话的待答请求。
+- `src/server/web/running_tasks.rs` 将活动任务映射为 Web 协议中的任务列表。
+- `src/server/web/protocol.rs` 定义 `/v1` 请求响应模型、SSE 事件信封与错误响应格式。
+- `src/server/web/routes.rs` 实现全部 `/v1` REST 与 SSE 路由、CORS 中间件、多模态附件暂存与历史消息投影。
+- `src/server/web/push.rs` 实现 VAPID 密钥持久化、订阅管理与 Web Push 异步投递。
+- `src/server/web/assets.rs` 负责内嵌预压缩静态资源与 SPA 路由回退。
 - `web/src/App.tsx`、`web/src/store.ts`、`web/src/api.ts` 实现前端主界面、全局状态与 `/v1` API 客户端。
 - `web/src/session/selection.ts`、`web/src/session/stream.ts` 实现会话选择状态机与 SSE 断线重连流管理。
 - `web/src/sw.ts` 实现 PWA 预缓存与 Web Push 通知点击处理。

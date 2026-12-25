@@ -152,5 +152,5 @@ fn safe_ref_arg(reference: &str) -> Result<String> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/tool/git/tests.rs"]
+#[path = "../../tests/internal/tool/git/git_tests.rs"]
 mod tests;

@@ -1,4 +1,5 @@
 use super::{Runtime, forward_title};
+use crate::projection::user_content::UserMessageSubmission;
 use crate::session::engine::control::{
     ActiveSessionOperation, SessionEngineCommand, forward_queued_runner_events, rename_during_turn,
 };
@@ -13,7 +14,6 @@ use crate::session::{
     ErrorEvent, RuntimeContextDisposition, RuntimeContextUpdatedEvent, SessionCommand,
     SessionTransportEvent, TurnOutcome,
 };
-use crate::user_content::UserMessageSubmission;
 use anyhow::{Result, anyhow};
 use futures_util::future::BoxFuture;
 use std::ops::ControlFlow;

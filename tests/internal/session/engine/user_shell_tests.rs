@@ -1,15 +1,15 @@
 use super::*;
 
+use crate::agent::request_builder::HistoryItem;
 use crate::agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory};
 use crate::configuration::{AppConfig, ModelRoute};
 use crate::event_store::{TranscriptEvent, read_records};
-use crate::request_builder::HistoryItem;
+use crate::projection::user_content::{UserMessageContent, UserMessageSubmission};
 use crate::session::TranscriptRecorder;
 use crate::session::engine::SessionEngineCommand;
 use crate::session::{
     SessionCommand, SessionEngine, SessionEngineIngress, SessionTransportEvent, TurnOutcome,
 };
-use crate::user_content::{UserMessageContent, UserMessageSubmission};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;

@@ -16,9 +16,11 @@ use super::{
     ApiProtocol, PermissionMode, ReviewerBackend, SessionArchiveConfig, SubagentMode,
     SubagentsConfig, SubmitWhileRunning, ToolParallelism,
 };
+use crate::agent::request_builder::{
+    ModelReasoningSummary, ModelTextVerbosity, PromptCacheRetention,
+};
 use crate::model::service_tier::ServiceTier;
 use crate::model::{AuthScheme, ProviderReviewerBackend};
-use crate::request_builder::{ModelReasoningSummary, ModelTextVerbosity, PromptCacheRetention};
 
 /// Repository-relative path of the published configuration schema.
 pub(crate) const SCHEMA_FILE: &str = "letcode.schema.json";

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, anyhow};
 
 use crate::agent::Agent;
+use crate::projection::user_content::UserMessageContent;
 use crate::session::TranscriptRecorder;
 use crate::session::child_view::{ChildLiveText, emit_view_child, emit_view_parent};
 use crate::session::command::SessionCommand;
@@ -15,7 +16,6 @@ use crate::session::restore::restored_messages_from_protocol_frames;
 use crate::session::runner::SessionTransportEvent;
 use crate::session::runner::SessionTransportEventSender;
 use crate::session::settings::{apply_permission_mode, apply_reasoning_effort};
-use crate::user_content::UserMessageContent;
 
 #[cfg(test)]
 use tokio::sync::mpsc;
@@ -177,14 +177,14 @@ impl SessionCoordinator {
                     return Ok(IdleDispatch::Handled);
                 };
                 match agent.toggle_fast_mode() {
-                    crate::fast_mode::FastModeToggle::Unavailable => {
+                    crate::session::fast_mode::FastModeToggle::Unavailable => {
                         let _ = event_tx.send(SessionTransportEvent::Notice(
                             NoticeEvent::info("Fast mode unavailable for current model")
                                 .with_message_id(NoticeId::FastModeUnavailableForModel),
                         ));
                     }
                     toggle => {
-                        let enabled = toggle == crate::fast_mode::FastModeToggle::Enabled;
+                        let enabled = toggle == crate::session::fast_mode::FastModeToggle::Enabled;
                         let tier = agent.fast_mode().and_then(|mode| mode.tier());
                         let _ = event_tx.send(SessionTransportEvent::FastModeChanged { enabled });
                         let _ = event_tx.send(SessionTransportEvent::FastModeTierChanged { tier });
@@ -384,7 +384,7 @@ impl SessionCoordinator {
             sessions_dir,
         )?;
         let runtime_context =
-            crate::runtime_context::RuntimeActiveContext::try_from(&snapshot.snapshot)?;
+            crate::projection::runtime_context::RuntimeActiveContext::try_from(&snapshot.snapshot)?;
         prepare_history(&snapshot)?;
         let runtime_snapshot = agent.validate_runtime_snapshot_restore(
             snapshot
@@ -411,8 +411,11 @@ impl SessionCoordinator {
             draft.take().map(|mut content| {
                 let mut parts = std::mem::take(&mut content.parts);
                 for part in &mut parts {
-                    if let crate::user_content::UserMessagePart::Text { text } = part {
-                        *text = crate::redact::restore_session_text(&snapshot.session_id, text);
+                    if let crate::projection::user_content::UserMessagePart::Text { text } = part {
+                        *text = crate::session::redact::restore_session_text(
+                            &snapshot.session_id,
+                            text,
+                        );
                     }
                 }
                 content.replace_parts(parts);
@@ -424,7 +427,7 @@ impl SessionCoordinator {
         let protocol_frames = runtime_snapshot.active_protocol_frames();
         agent.install_validated_runtime_snapshot(runtime_snapshot);
         agent.restore_turn_sequence(snapshot.max_turn_id);
-        let expert_models = crate::delegation::supported_agent_names()
+        let expert_models = crate::agent::delegation::supported_agent_names()
             .filter_map(|name| {
                 let template = crate::agent::AgentTemplate::from_name(name)?;
                 let route = crate::agent::AgentFactory::resolve_subagent_route(
@@ -455,5 +458,5 @@ impl SessionCoordinator {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/coordinator/integration_tests.rs"]
+#[path = "../../tests/internal/session/coordinator/coordinator_integration_tests.rs"]
 mod integration_tests;

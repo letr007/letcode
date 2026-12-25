@@ -123,5 +123,5 @@ fn validate_workflow_todos(args: &Value) -> Result<()> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/tool/workflow/tests.rs"]
+#[path = "../../tests/internal/tool/workflow/workflow_tests.rs"]
 mod tests;

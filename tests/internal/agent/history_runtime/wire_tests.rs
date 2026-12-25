@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
-    use crate::user_content::UserAttachment;
+    use crate::projection::user_content::UserAttachment;
     use serde_json::{Value, json};
     let image = UserAttachment::from_bytes("user image", "image/png", &vec![37; 120_000]);
     let tool_image = UserAttachment::from_bytes("tool image", "image/png", b"tool-image-data");
@@ -14,13 +14,13 @@ fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
         HistoryItem::user_content(UserMessageContent::new("USER-TEXT", vec![image.clone()])),
         HistoryItem::AssistantTurn {
             parts: vec![
-                crate::protocol_frames::AssistantPart::Reasoning {
+                crate::projection::protocol_frames::AssistantPart::Reasoning {
                     item_id: None,
                     text: "READABLE-REASONING".into(),
                     replay: Some(replay),
                     progress_update: false,
                 },
-                crate::protocol_frames::AssistantPart::Text {
+                crate::projection::protocol_frames::AssistantPart::Text {
                     text: "ASSISTANT-TEXT".into(),
                 },
             ],
@@ -31,9 +31,9 @@ fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
             attachments: vec![tool_image.clone()],
         },
     ];
-    let content = crate::historian::history_input(&history, &[], &[]);
+    let content = crate::agent::historian::history_input(&history, &[], &[]);
     let prelude = [
-        PromptMessage::system(crate::historian::HISTORIAN_PROMPT),
+        PromptMessage::system(crate::agent::historian::HISTORIAN_PROMPT),
         PromptMessage::developer("DYNAMIC-CONTEXT"),
     ];
     for protocol in ["responses", "completions", "anthropic"] {
@@ -81,11 +81,11 @@ max_output_tokens=128
                         .parts()
                         .into_iter()
                         .map(|part| match part {
-                            crate::user_content::UserMessagePart::Attachment { attachment } => {
-                                crate::user_content::UserMessagePart::Text {
-                                    text: attachment.placeholder_summary(),
-                                }
-                            }
+                            crate::projection::user_content::UserMessagePart::Attachment {
+                                attachment,
+                            } => crate::projection::user_content::UserMessagePart::Text {
+                                text: attachment.placeholder_summary(),
+                            },
                             part => part,
                         })
                         .collect(),
@@ -127,7 +127,7 @@ max_output_tokens=128
                     )],
                 );
             }
-            let larger = crate::historian::history_input(&larger_history, &[], &[]);
+            let larger = crate::agent::historian::history_input(&larger_history, &[], &[]);
             let (larger_build, _) = protocol_stream::prepare_resolved_oneshot_request(
                 route,
                 metadata.clone(),
@@ -260,8 +260,8 @@ max_output_tokens=128
                 PromptMessage::system("SYSTEM-AUTHORITY"),
                 PromptMessage::developer("DYNAMIC-CONTEXT"),
             ];
-            let build = crate::request_builder::build_test_request(
-                crate::request_builder::TestRequestBuilderInput {
+            let build = crate::agent::request_builder::build_test_request(
+                crate::agent::request_builder::TestRequestBuilderInput {
                     model_id: "m",
                     model: model.clone(),
                     prelude: &prelude,

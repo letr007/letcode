@@ -176,9 +176,10 @@ letcode 在启动时读取以下环境变量：
 
 ## 源码索引
 
-- `src/main.rs`：负责解析命令行入参、匹配 `EntryMode` 并分发到具体前端。
-- `src/cli.rs`：实现交互式 REPL 与单次批处理调用的执行逻辑。
-- `src/updater.rs`：实现 GitHub Release 检查、平台包匹配、哈希校验与原子更新。
+- `src/main.rs` 根据启动模式选择前端或服务端。
+- `src/frontend/cli/options.rs` 解析命令行参数并确定启动模式。
+- `src/frontend/cli.rs` 实现交互式 REPL 与单次批处理调用的执行逻辑。
+- `src/frontend/updater.rs` 实现 GitHub Release 检查、平台包匹配、哈希校验与原子更新。
 - `src/configuration/document.rs` 提供配置文件校验入口。
-- `src/acp/mod.rs`：处理 `acp` 子命令启动。
-- `src/server.rs`：处理 `serve` 与 `web` 子命令启动与配置解析。
+- `src/server/acp.rs` 处理 `acp` 子命令启动。
+- `src/server/web.rs` 提供 Web 服务的启动与配置入口。

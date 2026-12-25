@@ -1,4 +1,6 @@
 use super::*;
+use crate::agent::request_builder::{ModelRequestMetadata, RequestBuilderInput, build_request};
+use crate::projection::protocol_frames::{analyze_history_items, history_items_from_frames};
 use crate::projection::restore_subagents_policy;
 use crate::projection::{SessionContextCursor, project_runtime_restore_snapshot};
 use crate::projection::{
@@ -6,11 +8,9 @@ use crate::projection::{
     restore_latest_todo_snapshot, restore_max_turn_id, restore_runtime_snapshot,
     restore_session_history, restore_session_protocol_frames,
 };
-use crate::protocol_frames::{analyze_history_items, history_items_from_frames};
-use crate::request_builder::{ModelRequestMetadata, RequestBuilderInput, build_request};
+use crate::session::subagent::{StructuredSubagentResult, SubagentPool};
 use crate::session::{ActiveContextExperiment, TranscriptRecorder};
-use crate::subagent::{StructuredSubagentResult, SubagentPool};
-use crate::tool_names;
+use crate::tool::names;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -401,10 +401,10 @@ mod resume {
             .to_string();
             recorder
                 .record_assistant_parts(vec![
-                    crate::protocol_frames::AssistantPart::Text {
+                    crate::projection::protocol_frames::AssistantPart::Text {
                         text: "working".into(),
                     },
-                    crate::protocol_frames::AssistantPart::Reasoning {
+                    crate::projection::protocol_frames::AssistantPart::Reasoning {
                         item_id: None,
                         text: "inspect".into(),
                         replay: Some(
@@ -415,7 +415,7 @@ mod resume {
                         ),
                         progress_update: false,
                     },
-                    crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
+                    crate::projection::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                         call_id: "call-1".into(),
                         name: "fs__read".into(),
                         arguments_json: "{}".into(),
@@ -439,7 +439,7 @@ mod resume {
                         && turn.calls().count() == 1
                         && turn.parts.iter().any(|part| matches!(
                             part,
-                            crate::protocol_frames::AssistantPart::Reasoning {
+                            crate::projection::protocol_frames::AssistantPart::Reasoning {
                                 replay: Some(state),
                                 ..
                             } if state.namespace == "anthropic.thinking_blocks"
@@ -489,7 +489,7 @@ mod resume {
                         && turn.calls().count() == 1
                         && turn.parts.iter().any(|part| matches!(
                             part,
-                            crate::protocol_frames::AssistantPart::Reasoning {
+                            crate::projection::protocol_frames::AssistantPart::Reasoning {
                                 replay: Some(state),
                                 ..
                             } if state.namespace == "anthropic.thinking_blocks"
@@ -1113,7 +1113,7 @@ mod restoration {
             assert!(matches!(
                 history.first(),
                 Some(HistoryItem::AssistantTurn { parts, .. })
-                    if crate::protocol_frames::assistant_parts_calls(parts)
+                    if crate::projection::protocol_frames::assistant_parts_calls(parts)
                         .map(|call| call.call_id.as_str())
                         .collect::<Vec<_>>()
                         == ["call-1"]
@@ -1566,7 +1566,7 @@ mod restoration {
                 history.as_slice(),
                 [HistoryItem::UserMessage { content }, HistoryItem::AssistantTurn { parts, .. }]
                     if content.text == "unfinished"
-                        && crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("")
+                        && crate::projection::protocol_frames::assistant_parts_text(parts).as_deref() == Some("")
             ));
 
             let messages = restore_conversation_messages(&records).expect("restore messages");
@@ -1578,7 +1578,7 @@ mod restoration {
 
         #[test]
         fn restore_session_history_preserves_multimodal_tool_output_images() {
-            let image = crate::user_content::UserAttachment::from_bytes(
+            let image = crate::projection::user_content::UserAttachment::from_bytes(
                 "pixel.png",
                 "image/png",
                 b"image-bytes",
@@ -1630,7 +1630,7 @@ mod restoration {
 
         #[test]
         fn tool_result_reads_legacy_images_as_attachments() {
-            let attachment = crate::user_content::UserAttachment::from_bytes(
+            let attachment = crate::projection::user_content::UserAttachment::from_bytes(
                 "pixel.png",
                 "image/png",
                 b"image-bytes",
@@ -2136,7 +2136,7 @@ fn restore_latest_workflow_todos_persist_across_turns_and_errors() {
         timestamp_ms: 4,
         context_branch_id: None,
         event: TranscriptEvent::UserMessage {
-            content: crate::user_content::UserMessageContent::new("next", Vec::new()),
+            content: crate::projection::user_content::UserMessageContent::new("next", Vec::new()),
         },
     });
 
@@ -2464,7 +2464,7 @@ mod live_projection {
             assert_eq!(protected.len(), 3);
             assert!(live.snapshot.frames.iter().any(|frame| {
                 protected.contains(&frame.id)
-                    && frame.kind == crate::runtime_context::RuntimeFrameKind::ToolCall
+                    && frame.kind == crate::projection::runtime_context::RuntimeFrameKind::ToolCall
             }));
             let model = ModelRequestMetadata {
                 supports_tools: true,
@@ -2761,7 +2761,7 @@ mod integration_tests {
         recorder
             .record_subagent_activation(
                 "run".into(),
-                crate::subagent::SwarmMember {
+                crate::session::subagent::SwarmMember {
                     root_session_id: "root".into(),
                     parent_session_id: "root".into(),
                     child_session_id: recorder.session_id().to_string(),
@@ -2873,13 +2873,13 @@ mod compaction_legacy_schema_tests {
             recorder.record_session_started("test").expect("session");
             recorder.record_user_message("request").expect("user");
             recorder
-                .record_assistant_parts(vec![crate::protocol_frames::AssistantPart::ToolCall(
-                    HistoryToolCall {
+                .record_assistant_parts(vec![
+                    crate::projection::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                         call_id: "call-1".into(),
                         name: "read".into(),
                         arguments_json: "{}".into(),
-                    },
-                )])
+                    }),
+                ])
                 .expect("tool call");
             recorder
                 .append(TranscriptEvent::ToolCallFinished {
@@ -2943,7 +2943,7 @@ mod compaction_legacy_schema_tests {
                 restored.as_slice(),
                 [HistoryItem::ContextSummary { text }, HistoryItem::AssistantTurn { parts, .. }]
                     if text == "summary"
-                        && crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("kept")
+                        && crate::projection::protocol_frames::assistant_parts_text(parts).as_deref() == Some("kept")
             ));
         }
 
@@ -2986,7 +2986,7 @@ mod compaction_legacy_schema_tests {
                 restored.as_slice(),
                 [HistoryItem::ContextSummary { text }, HistoryItem::AssistantTurn { parts, .. }]
                     if text == "legacy summary"
-                        && crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("reply")
+                        && crate::projection::protocol_frames::assistant_parts_text(parts).as_deref() == Some("reply")
             ));
         }
     }

@@ -1,9 +1,9 @@
 use super::history_details::{SessionHistoryDetail, ToolBatch};
-use crate::context_history::HistoryArchive;
 use crate::event_store::{
     InternalContinuationSource, ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord,
 };
-use crate::user_content::UserMessageContent;
+use crate::projection::context_history::HistoryArchive;
+use crate::projection::user_content::UserMessageContent;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

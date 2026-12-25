@@ -117,4 +117,4 @@ Model 定义[配置解析接口](configuration.md#模型配置的解析与校验
 - `src/model/runtime.rs` 执行请求、组装有序输出并协调重试。
 - `src/model/runtime/context.rs` 保存回合内的传输状态，确定增量输入的起点。
 - `src/model/websocket.rs` 管理 WebSocket 连接。
-- `src/protocol_frames.rs` 定义历史内容与原生状态。
+- `src/projection/protocol_frames.rs` 定义历史内容与原生状态。

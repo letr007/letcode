@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use crate::agent::{agent_name_for_subagent_tool, is_subagent_tool_name};
 use crate::session::{SessionEvent, SessionTransportEvent, ToolFinishedEvent, ToolStartedEvent};
-use crate::tool_names::{TOOL_AGENT_CANCEL, TOOL_AGENT_WAIT};
+use crate::tool::names::{TOOL_AGENT_CANCEL, TOOL_AGENT_WAIT};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionTaskKind {
@@ -143,10 +143,10 @@ impl SessionTasks {
                 command,
                 title,
             } if owner.as_deref().is_none_or(|owner| owner == session_id) => {
-                let detail = crate::redact::restore_session_text(session_id, command);
+                let detail = crate::session::redact::restore_session_text(session_id, command);
                 let title = title
                     .as_deref()
-                    .map(|t| crate::redact::restore_session_text(session_id, t))
+                    .map(|t| crate::session::redact::restore_session_text(session_id, t))
                     .unwrap_or_else(|| detail.clone());
                 let view = SessionTask {
                     id: task_id.clone(),
@@ -196,14 +196,14 @@ impl SessionTasks {
             .as_ref()
             .and_then(|args| args.get("task").and_then(Value::as_str))
             .unwrap_or(&event.summary);
-        let detail = crate::redact::restore_session_text(session_id, detail_raw);
+        let detail = crate::session::redact::restore_session_text(session_id, detail_raw);
         let title_raw = arguments
             .as_ref()
             .and_then(|args| args.get("title"))
             .and_then(Value::as_str)
             .filter(|title| !title.trim().is_empty())
             .unwrap_or(detail_raw);
-        let title = crate::redact::restore_session_text(session_id, title_raw);
+        let title = crate::session::redact::restore_session_text(session_id, title_raw);
         let view = SessionTask {
             id: event.call_id.clone(),
             kind: SessionTaskKind::Subagent,

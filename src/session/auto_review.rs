@@ -4,20 +4,20 @@ use std::sync::{Arc, Mutex};
 use crate::agent::{Agent, AgentTemplate};
 #[cfg(test)]
 use crate::event_store::{TranscriptEvent, read_records_allow_partial_tail};
-use crate::permission::AutoReviewOutcome;
-#[cfg(test)]
-use crate::permission::AutoReviewService;
-#[cfg(test)]
-use crate::permission::PermissionRequest;
-use crate::permission::ResolutionSink;
 use crate::session::TranscriptRecorder;
 use crate::session::event::PermissionResolutionEvent;
+use crate::session::permission::AutoReviewOutcome;
 #[cfg(test)]
-use crate::subagent::{SubagentPool, SubagentStatus};
+use crate::session::permission::AutoReviewService;
+#[cfg(test)]
+use crate::session::permission::PermissionRequest;
+use crate::session::permission::ResolutionSink;
+#[cfg(test)]
+use crate::session::subagent::{SubagentPool, SubagentStatus};
 
-pub(crate) use crate::permission::StickyAutoReviewer;
+pub(crate) use crate::session::permission::StickyAutoReviewer;
 #[cfg(test)]
-pub(crate) use crate::permission::{
+pub(crate) use crate::session::permission::{
     expert_review_prompt, parse_reviewer_output, prepare_review_prompt,
 };
 
@@ -67,5 +67,5 @@ pub(crate) fn resolution_sink(
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/auto_review/tests.rs"]
+#[path = "../../tests/internal/session/auto_review/auto_review_tests.rs"]
 mod tests;

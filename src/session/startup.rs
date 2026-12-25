@@ -4,15 +4,15 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result, anyhow};
 use indexmap::IndexMap;
 
+use crate::agent::delegation::supported_agent_names;
+use crate::agent::request_builder::ModelReasoningEffort;
 use crate::agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
 use crate::configuration::{self, AppConfig, ConfigSnapshot, Configuration};
-use crate::delegation::supported_agent_names;
 use crate::event_store::{TranscriptRecord, workspace_root};
-use crate::fast_mode::FastMode;
 use crate::guidance::Guidance;
 use crate::projection::{RuntimeRestoreSnapshot, restore_latest_fake_client};
-use crate::request_builder::ModelReasoningEffort;
-use crate::subagent::ExpertRouteFactory;
+use crate::session::fast_mode::FastMode;
+use crate::session::subagent::ExpertRouteFactory;
 
 use super::runner::ModelCatalogEntry;
 use super::settings::{InvalidInitialSetting, SessionInitialSettings};
@@ -49,7 +49,7 @@ pub(crate) struct RestoredSession {
     pub context_branch: Option<String>,
     pub token_usage: Option<TokenUsageEvent>,
     pub records: Vec<TranscriptRecord>,
-    pub protocol_frames: Vec<crate::protocol_frames::ProtocolFrame>,
+    pub protocol_frames: Vec<crate::projection::protocol_frames::ProtocolFrame>,
 }
 
 impl SessionManager {
@@ -59,12 +59,13 @@ impl SessionManager {
             sessions_dir: self.sessions_dir().into(),
             history: Arc::new(move |cursor| {
                 let records = manager.history(&cursor.session_id)?;
-                let mut entries = crate::context_history::selected_entries(&records, cursor)?;
-                if let Some(values) = crate::redact::installed().and_then(|redactor| {
-                    crate::redact::session_restore_map(&redactor, Some(&cursor.session_id))
+                let mut entries =
+                    crate::projection::context_history::selected_entries(&records, cursor)?;
+                if let Some(values) = crate::session::redact::installed().and_then(|redactor| {
+                    crate::session::redact::session_restore_map(&redactor, Some(&cursor.session_id))
                 }) {
                     for entry in &mut entries {
-                        entry.text = crate::redact::restore_text(&values, &entry.text);
+                        entry.text = crate::session::redact::restore_text(&values, &entry.text);
                     }
                 }
                 Ok(entries)

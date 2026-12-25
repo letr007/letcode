@@ -1,0 +1,3198 @@
+use crate::frontend::tui::components::tool_card;
+
+use super::{
+    animated_compact_reasoning_title_at, cached_item_lines, cached_transcript_row_count,
+    cached_transcript_row_count_with_reflow, render_timeline_item_document, render_transcript,
+    transcript_lines, transcript_row_count, try_render_reviewer_view_item,
+    visible_cached_transcript_lines, visible_document_lines, visible_transcript_lines,
+};
+use crate::{
+    agent::{TodoItem, TodoStatus},
+    event_store::{TranscriptEvent, TranscriptRecord},
+    frontend::tui::{
+        measure::display_width,
+        state::{ContextDetailTarget, TuiState},
+        surface,
+        theme::{Theme, ThemeName},
+        timeline::{
+            CompactionView, ErrorView, MessageRole, MessageView, PermissionPromptStatus,
+            PermissionView, ReasoningView, Timeline, TimelineItem, TodoView, ToolExecutionStatus,
+            ToolView,
+        },
+    },
+    projection::user_content::{UserAttachment, UserMessageContent, UserMessageSubmission},
+    session::{
+        AssistantDeltaEvent, ErrorEvent, PermissionRequestEvent, ReasoningDeltaEvent,
+        ReasoningDoneEvent, SessionEvent, TodoSnapshotEvent, ToolCancelledEvent, ToolFinishedEvent,
+        ToolOutcome, ToolStartedEvent, UserMessageEvent,
+    },
+    tool::ToolResult,
+};
+use ratatui::{Terminal, backend::TestBackend, layout::Rect};
+use serde_json::json;
+
+#[test]
+fn live_reasoning_visible_window_tracks_elapsed_layout() {
+    use crate::frontend::command::ThoughtsDisplayMode::{Compact, Full, Titles};
+
+    for (display, width) in [(Titles, 80), (Full, 80), (Compact, 18)] {
+        for child_view in [false, true] {
+            let mut state = TuiState::default();
+            let theme = Theme::dark();
+            state.set_thoughts_display(display);
+            state
+                .timeline
+                .push_restored_message(MessageRole::Assistant, "parent".into());
+            cached_transcript_row_count(&mut state, theme, width);
+            let event = SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+                "reasoning",
+                "B".repeat(64),
+                std::time::Instant::now() - std::time::Duration::from_secs(2),
+            ));
+            if child_view {
+                state.replace_child_timeline_from_records(
+                    &[],
+                    "parent",
+                    "child",
+                    "explorer",
+                    0,
+                    1,
+                    1,
+                );
+                state.apply_child_session_event("child", event);
+            } else {
+                state.apply_event(event);
+            }
+            cached_transcript_row_count(&mut state, theme, width);
+            let index = state.active_timeline().items().len() - 1;
+
+            // Seed a prior frame's millisecond layout using an explicit elapsed
+            // sample, without a timing-sensitive sleep around the seconds boundary.
+            let previous = render_timeline_item_document(
+                &state.active_timeline().items()[index],
+                theme,
+                width,
+                state.status_spinner_frame,
+                false,
+                false,
+                None,
+                display,
+                false,
+                state.tools_display,
+                false,
+                tool_card::ToolGroupStats::default(),
+                Some(960),
+                std::time::Instant::now(),
+                theme.canvas(),
+                &state.translator(),
+                None,
+            );
+            let previous_rows = previous.lines.len();
+            state.transcript_render_cache.entries[index].document = previous;
+            state.transcript_render_cache.invalidate_row_metadata();
+            cached_transcript_row_count(&mut state, theme, width);
+            assert_eq!(
+                state.transcript_render_cache.row_counts[index],
+                previous_rows
+            );
+            let revision = state.active_timeline().mutation_revision();
+
+            // A presentation frame can change without a timeline mutation.
+            state.status_spinner_frame += 1;
+            let visible = visible_cached_transcript_lines(&mut state, theme, width, 20, 0);
+            assert_eq!(state.active_timeline().mutation_revision(), revision);
+            assert_eq!(
+                state.transcript_render_cache.row_counts[index],
+                previous_rows - 1
+            );
+            assert_eq!(
+                state.transcript_render_cache.row_counts[index],
+                state.transcript_render_cache.entries[index]
+                    .document
+                    .lines
+                    .len(),
+            );
+            assert_eq!(visible, transcript_lines(&state, theme, width));
+            assert_eq!(visible_document_lines(&state, 20, 0).len(), visible.len());
+            assert_eq!(
+                cached_transcript_row_count(&mut state, theme, width),
+                visible.len()
+            );
+        }
+    }
+}
+
+fn test_attachment(id: &str, label: &str) -> UserAttachment {
+    UserAttachment {
+        id: id.into(),
+        label: label.into(),
+        mime: "image/png".into(),
+        data_url: "data:image/png;base64,AAAA".into(),
+    }
+}
+
+#[allow(dead_code)]
+fn record(sequence: u64, event: TranscriptEvent) -> TranscriptRecord {
+    TranscriptRecord {
+        session_id: "s".into(),
+        sequence,
+        timestamp_ms: sequence as u128,
+        context_branch_id: None,
+        event,
+    }
+}
+
+#[allow(dead_code)]
+fn context_records() -> Vec<TranscriptRecord> {
+    vec![
+        record(
+            1,
+            TranscriptEvent::ContextNodeLifecycle {
+                node_id: "root".into(),
+                status: crate::projection::context_tree::state::ContextNodeStatus::Inactive,
+            },
+        ),
+        record(
+            2,
+            TranscriptEvent::ContextNodeCreated {
+                node_id: "node-a".into(),
+                parent_node_id: Some("root".into()),
+                label: Some("Investigate".into()),
+                purpose: Some("Trace context flow".into()),
+                block_ref: None,
+                source_ref: Some(crate::projection::context_tree::state::ContextSourceRef {
+                    source_kind: "summary".into(),
+                    source_id: Some("sum-1".into()),
+                }),
+            },
+        ),
+        record(
+            3,
+            TranscriptEvent::ContextNodeLifecycle {
+                node_id: "node-a".into(),
+                status: crate::projection::context_tree::state::ContextNodeStatus::Active,
+            },
+        ),
+        record(
+            4,
+            TranscriptEvent::AssistantMessage {
+                content: "Captured note for summary source".into(),
+            },
+        ),
+        record(
+            5,
+            TranscriptEvent::ContextViewOperationMetadata {
+                operation: "pin".into(),
+                node_id: None,
+                block_id: Some("block-seq-4-note".into()),
+                detail: None,
+            },
+        ),
+        record(
+            6,
+            TranscriptEvent::AssistantMessage {
+                content: "Archived block note".into(),
+            },
+        ),
+        record(
+            7,
+            TranscriptEvent::ContextViewOperationMetadata {
+                operation: "archive".into(),
+                node_id: None,
+                block_id: Some("block-seq-6-note".into()),
+                detail: None,
+            },
+        ),
+        record(
+            8,
+            TranscriptEvent::ToolCallStarted {
+                call_id: "call-1".into(),
+                name: "shell__exec".into(),
+                args: json!({"command": "cargo test --bin letcode"}),
+            },
+        ),
+        record(
+            9,
+            TranscriptEvent::ToolCallFinished {
+                call_id: "call-1".into(),
+                name: "shell__exec".into(),
+                ok: true,
+                output: ToolResult::ok(
+                    "shell__exec",
+                    json!({
+                        "stdout": "x".repeat(5_000),
+                        "stdout_truncated": false,
+                        "stderr": "",
+                        "stderr_truncated": false
+                    }),
+                ),
+            },
+        ),
+        record(
+            10,
+            TranscriptEvent::ContextSummaryArtifactMetadata {
+                node_id: "node-a".into(),
+                artifact_id: "sum-1".into(),
+                artifact_kind: "session_summary".into(),
+                version: Some(1),
+                summary: Some("Short retained summary".into()),
+                source_node_id: Some("node-a".into()),
+                source_block_id: Some("block-seq-4-note".into()),
+                source_start_sequence: Some(4),
+                source_end_sequence: Some(4),
+            },
+        ),
+    ]
+}
+
+#[test]
+fn tool_permission_and_error_cards_wrap_to_target_width() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new("seed")));
+
+    let mut tool_started = ToolStartedEvent::new("call-tool", "shell__exec", "run");
+    tool_started.arguments = Some("--really-long-arg ".repeat(20));
+    state.apply_event(SessionEvent::ToolStarted(tool_started));
+    let mut tool_finished =
+        ToolFinishedEvent::new("call-tool", "shell__exec", "run", ToolOutcome::Failure);
+    tool_finished.output = Some("output=".to_string() + &"x".repeat(200));
+    state.apply_event(SessionEvent::ToolFinished(tool_finished));
+
+    let mut request = PermissionRequestEvent::new("call-perm", "shell__exec", "needs approval");
+    request.arguments = Some("arg ".repeat(60));
+    request.rationale = Some("because ".repeat(80));
+    state.apply_event(SessionEvent::PermissionRequested(request));
+
+    let mut err = ErrorEvent::new("boom");
+    err.details = Some("detail ".repeat(90));
+    state.apply_event(SessionEvent::Error(err));
+
+    let theme = Theme::dark();
+    let width = 44usize;
+    let lines = transcript_lines(&state, theme, width);
+
+    // Ensure no generated line exceeds target width in display cells.
+    for line in &lines {
+        let w = crate::frontend::tui::measure::display_width(&line.to_string());
+        assert!(
+            w <= width,
+            "line width {w} > {width}: {:?}",
+            line.to_string()
+        );
+    }
+}
+
+#[test]
+fn auto_review_renders_lock_status_and_expanded_rationale() {
+    let item = TimelineItem::AutoReview(crate::frontend::tui::timeline::AutoReviewDecisionView {
+        call_id: "call-deny".into(),
+        tool_name: "shell__exec".into(),
+        approval: "deny".into(),
+        risk: Some("high".into()),
+        rationale: "unsafe command".into(),
+        allowed: false,
+    });
+    let theme = Theme::dark();
+
+    let collapsed = render_timeline_item_document(
+        &item,
+        theme,
+        80,
+        0,
+        false,
+        false,
+        None,
+        crate::frontend::command::ThoughtsDisplayMode::Full,
+        false,
+        crate::frontend::command::ToolsDisplayMode::Detailed,
+        false,
+        tool_card::ToolGroupStats::default(),
+        None,
+        std::time::Instant::now(),
+        theme.canvas(),
+        &crate::frontend::tui::i18n::Translator::new(crate::frontend::tui::i18n::Language::En),
+        None,
+    );
+    let expanded = render_timeline_item_document(
+        &item,
+        theme,
+        80,
+        0,
+        true,
+        false,
+        None,
+        crate::frontend::command::ThoughtsDisplayMode::Full,
+        false,
+        crate::frontend::command::ToolsDisplayMode::Detailed,
+        false,
+        tool_card::ToolGroupStats::default(),
+        None,
+        std::time::Instant::now(),
+        theme.canvas(),
+        &crate::frontend::tui::i18n::Translator::new(crate::frontend::tui::i18n::Language::En),
+        None,
+    );
+    let collapsed_text = collapsed
+        .lines
+        .iter()
+        .flat_map(|line| line.spans.iter())
+        .map(|span| span.text.as_str())
+        .collect::<String>();
+    let expanded_text = expanded
+        .lines
+        .iter()
+        .flat_map(|line| line.spans.iter())
+        .map(|span| span.text.as_str())
+        .collect::<String>();
+
+    assert!(collapsed_text.contains("⛨ Auto-review denied shell__exec · deny · expand"));
+    assert!(!collapsed_text.contains("unsafe command"));
+    assert!(expanded_text.contains("⛨ Auto-review denied shell__exec · deny · collapse"));
+    assert!(expanded_text.contains("risk high · unsafe command · call call-deny"));
+    for document in [&collapsed, &expanded] {
+        assert!(document.lines.iter().all(|line| {
+            let text = line
+                .spans
+                .iter()
+                .map(|span| span.text.as_str())
+                .collect::<String>();
+            text.starts_with("  ") && !text.starts_with("   ")
+        }));
+    }
+    assert!(expanded.validate());
+
+    let narrow = render_timeline_item_document(
+        &item,
+        theme,
+        24,
+        0,
+        true,
+        false,
+        None,
+        crate::frontend::command::ThoughtsDisplayMode::Full,
+        false,
+        crate::frontend::command::ToolsDisplayMode::Detailed,
+        false,
+        tool_card::ToolGroupStats::default(),
+        None,
+        std::time::Instant::now(),
+        theme.canvas(),
+        &crate::frontend::tui::i18n::Translator::new(crate::frontend::tui::i18n::Language::En),
+        None,
+    );
+    assert!(narrow.validate());
+    assert!(
+        narrow.lines.iter().all(|line| {
+            crate::frontend::tui::measure::display_width(
+                &line
+                    .spans
+                    .iter()
+                    .map(|span| span.text.as_str())
+                    .collect::<String>(),
+            ) == 24
+        }),
+        "{narrow:?}"
+    );
+}
+
+#[test]
+fn transcript_cards_use_right_pad_without_narrowing_ordinary_assistant() {
+    let theme = Theme::dark();
+    let width = 32usize;
+    let long_text = "x".repeat(width);
+    let cards = [
+        TimelineItem::Tool(ToolView {
+            call_id: "call-tool".into(),
+            name: "shell__exec".into(),
+            summary: "run command".into(),
+            arguments: Some("arg".into()),
+            output: Some("output".into()),
+            status: ToolExecutionStatus::Failed,
+        }),
+        TimelineItem::Todo(TodoView {
+            items: vec![TodoItem {
+                id: "todo-1".into(),
+                content: long_text.clone(),
+                status: TodoStatus::Pending,
+            }],
+        }),
+        TimelineItem::Permission(PermissionView {
+            call_id: "call-perm".into(),
+            tool_name: "shell__exec".into(),
+            summary: long_text.clone(),
+            arguments: None,
+            rationale: Some("because".into()),
+            origin_label: None,
+            can_allow_always: false,
+            grant_summary: None,
+            status: PermissionPromptStatus::Approved,
+            resolution_reason: Some("approved".into()),
+        }),
+        TimelineItem::Error(ErrorView {
+            message: long_text.clone(),
+            details: Some("details".into()),
+        }),
+        TimelineItem::Compaction(CompactionView {
+            summary: long_text.clone(),
+            streaming: false,
+        }),
+        TimelineItem::Assistant(MessageView {
+            id: None,
+            submission_id: None,
+            role: MessageRole::Assistant,
+            text: json!({
+                "status": "completed",
+                "summary": long_text.clone(),
+                "findings": ["finding"],
+            })
+            .to_string(),
+            attachments: Vec::new(),
+            selected_skills: Vec::new(),
+            streaming: false,
+            queued: false,
+            reveal_tail: std::collections::VecDeque::new(),
+        }),
+    ];
+
+    for item in cards {
+        let lines = ratatui::text::Text::from(
+            crate::frontend::tui::transcript_ratatui::document_to_ratatui(
+                &render_timeline_item_document(
+                    &item,
+                    theme,
+                    width,
+                    0,
+                    false,
+                    false,
+                    None,
+                    crate::frontend::command::ThoughtsDisplayMode::Full,
+                    false,
+                    crate::frontend::command::ToolsDisplayMode::Detailed,
+                    false,
+                    tool_card::ToolGroupStats::default(),
+                    None,
+                    std::time::Instant::now(),
+                    theme.canvas(),
+                    &crate::frontend::tui::i18n::Translator::new(
+                        crate::frontend::tui::i18n::Language::En,
+                    ),
+                    None,
+                ),
+            ),
+        );
+        assert!(
+            lines.lines.iter().all(|line| {
+                crate::frontend::tui::measure::display_width(&line.to_string()) == width
+            }),
+            "card did not fill width {width}: {lines:?}"
+        );
+    }
+
+    let ordinary = TimelineItem::Assistant(MessageView {
+        id: None,
+        submission_id: None,
+        role: MessageRole::Assistant,
+        text: long_text,
+        attachments: Vec::new(),
+        selected_skills: Vec::new(),
+        streaming: false,
+        queued: false,
+        reveal_tail: std::collections::VecDeque::new(),
+    });
+    let ordinary_lines = crate::frontend::tui::transcript_ratatui::document_to_ratatui(
+        &render_timeline_item_document(
+            &ordinary,
+            theme,
+            width,
+            0,
+            false,
+            false,
+            None,
+            crate::frontend::command::ThoughtsDisplayMode::Full,
+            false,
+            crate::frontend::command::ToolsDisplayMode::Detailed,
+            false,
+            tool_card::ToolGroupStats::default(),
+            None,
+            std::time::Instant::now(),
+            theme.canvas(),
+            &crate::frontend::tui::i18n::Translator::new(crate::frontend::tui::i18n::Language::En),
+            None,
+        ),
+    );
+    assert!(
+        ordinary_lines.iter().any(|line| {
+            crate::frontend::tui::measure::display_width(&line.to_string()) == width
+        })
+    );
+
+    let review_request = TimelineItem::User(MessageView {
+        id: None,
+        submission_id: None,
+        role: MessageRole::User,
+        text: "Approve or deny this tool permission request.\nTool: shell__exec\nClass: tool\nSummary: run command\ncan_allow_always: false".into(),
+        attachments: Vec::new(),
+        selected_skills: Vec::new(),
+        streaming: false,
+        queued: false,
+        reveal_tail: std::collections::VecDeque::new(),
+    });
+    let review_decision = TimelineItem::Assistant(MessageView {
+        id: None,
+        submission_id: None,
+        role: MessageRole::Assistant,
+        text: json!({"decision": "deny", "risk": "high", "rationale": "unsafe"}).to_string(),
+        attachments: Vec::new(),
+        selected_skills: Vec::new(),
+        streaming: false,
+        queued: false,
+        reveal_tail: std::collections::VecDeque::new(),
+    });
+    for item in [&review_request, &review_decision] {
+        let document =
+            try_render_reviewer_view_item(item, theme, width).expect("reviewer card should parse");
+        assert!(
+            crate::frontend::tui::transcript_ratatui::document_to_ratatui(&document)
+                .iter()
+                .all(
+                    |line| crate::frontend::tui::measure::display_width(&line.to_string()) == width
+                )
+        );
+    }
+}
+
+#[test]
+fn error_card_stays_within_narrow_widths() {
+    let mut state = TuiState::default();
+    let mut error = ErrorEvent::new("stream stopped");
+    error.details = Some("retry after backoff".into());
+    state.apply_event(SessionEvent::Error(error));
+
+    for width in 1..=4 {
+        for line in transcript_lines(&state, Theme::dark(), width) {
+            assert!(
+                crate::frontend::tui::measure::display_width(&line.to_string()) <= width,
+                "error card overflowed width {width}: {:?}",
+                line.to_string()
+            );
+        }
+    }
+}
+
+#[test]
+fn committed_compaction_renders_durable_block_with_summary() {
+    let mut state = TuiState::default();
+    state.timeline.push_restored_compaction(
+        "## Goal\n\nEarlier context was summarized here.\n\n- keep path `src/agent.rs`",
+    );
+
+    let lines = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let nonempty_lines = lines
+        .iter()
+        .filter(|line| !line.is_empty())
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+
+    let rule = "─".repeat(80);
+    assert_eq!(
+        nonempty_lines.iter().filter(|line| **line == rule).count(),
+        2,
+        "expected top and bottom drawn rules: {lines:?}"
+    );
+    assert!(
+        nonempty_lines
+            .iter()
+            .any(|line| line.contains("Earlier context was summarized")),
+        "{lines:?}"
+    );
+    // Markdown body should render (not raw ## markers as the only content).
+    assert!(
+        nonempty_lines.iter().any(|line| line.contains("Goal")),
+        "expected markdown heading content: {lines:?}"
+    );
+}
+
+#[test]
+fn width_reflow_clears_render_line_selection_anchors() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "a line that wraps when the transcript becomes narrower",
+    )));
+    cached_transcript_row_count(&mut state, Theme::dark(), 80);
+    state.text_selection = Some(crate::frontend::tui::state::TextSelection {
+        start: crate::frontend::tui::state::SelectionAnchor {
+            item_index: 0,
+            rendered_line_offset: 0,
+            char_offset: 0,
+        },
+        end: crate::frontend::tui::state::SelectionAnchor {
+            item_index: 0,
+            rendered_line_offset: 0,
+            char_offset: 4,
+        },
+    });
+    state.selection_in_progress = true;
+
+    cached_transcript_row_count(&mut state, Theme::dark(), 40);
+
+    assert!(state.text_selection.is_none());
+    assert!(!state.selection_in_progress);
+}
+
+#[test]
+fn visible_window_clips_transcript_rows_before_rendering() {
+    let lines = (0..20)
+        .map(|index| ratatui::text::Line::from(format!("row-{index}")))
+        .collect::<Vec<_>>();
+
+    let visible = visible_transcript_lines(&lines, 5, 12)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        visible,
+        vec!["row-12", "row-13", "row-14", "row-15", "row-16"]
+    );
+
+    let bottom = visible_transcript_lines(&lines, 5, 18)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(bottom, vec!["row-18", "row-19"]);
+}
+
+#[test]
+fn visible_window_supports_large_document_offsets() {
+    let start = 100_000usize;
+    let lines = (0..start + 10)
+        .map(|index| ratatui::text::Line::from(format!("row-{index}")))
+        .collect::<Vec<_>>();
+
+    let visible = visible_transcript_lines(&lines, 4, start)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        visible,
+        vec![
+            format!("row-{start}"),
+            format!("row-{}", start + 1),
+            format!("row-{}", start + 2),
+            format!("row-{}", start + 3),
+        ]
+    );
+}
+
+#[test]
+fn compact_reasoning_cache_refreshes_when_adjacent_item_is_added() {
+    let start = std::time::Instant::now() - std::time::Duration::from_secs(2);
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Compact);
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "reasoning-1",
+        "First title\nFirst body",
+        start,
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-1",
+        "First title\nFirst body",
+        start + std::time::Duration::from_millis(400),
+    )));
+
+    let theme = Theme::dark();
+    let width = 80;
+    cached_transcript_row_count(&mut state, theme, width);
+    let before = visible_cached_transcript_lines(&mut state, theme, width, 8, 0)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(before.contains("First title"), "{before}");
+
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "reasoning-2",
+        "Second title\nSecond body",
+        start + std::time::Duration::from_millis(500),
+    )));
+    cached_transcript_row_count(&mut state, theme, width);
+    let after = visible_cached_transcript_lines(&mut state, theme, width, 8, 0)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(!after.contains("First title"), "{after}");
+    assert!(after.contains("Second title"), "{after}");
+}
+
+#[test]
+fn compact_reasoning_accumulates_adjacent_thinking_durations() {
+    let start = std::time::Instant::now() - std::time::Duration::from_secs(3);
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Compact);
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "reasoning-1",
+        "First title",
+        start,
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-1",
+        "First title",
+        start + std::time::Duration::from_millis(600),
+    )));
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "reasoning-2",
+        "Second title",
+        start + std::time::Duration::from_millis(700),
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-2",
+        "Second title",
+        start + std::time::Duration::from_millis(1_300),
+    )));
+
+    let rendered = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("Thought · 1s"), "{rendered}");
+    assert!(!rendered.contains("First title"), "{rendered}");
+    assert!(rendered.contains("Second title"), "{rendered}");
+}
+
+#[test]
+fn compact_reasoning_title_replaces_one_grapheme_per_frame() {
+    let start = std::time::Instant::now();
+    let reasoning = ReasoningView {
+        uid: 1,
+        item_id: "reasoning-2".into(),
+        text: "新标题".into(),
+        streaming: true,
+        started_at: Some(start),
+        duration_ms: None,
+        transition_from: Some("旧文案".into()),
+        transition_started_at: Some(start),
+    };
+
+    assert_eq!(
+        animated_compact_reasoning_title_at(&reasoning, "新标题", 40, start),
+        "旧文案"
+    );
+    assert_eq!(
+        animated_compact_reasoning_title_at(
+            &reasoning,
+            "新标题",
+            40,
+            start + std::time::Duration::from_millis(20),
+        ),
+        "新文案"
+    );
+    assert_eq!(
+        animated_compact_reasoning_title_at(
+            &reasoning,
+            "新标题",
+            40,
+            start + std::time::Duration::from_millis(40),
+        ),
+        "新标案"
+    );
+    assert_eq!(
+        animated_compact_reasoning_title_at(
+            &reasoning,
+            "新标题",
+            40,
+            start + std::time::Duration::from_millis(60),
+        ),
+        "新标题"
+    );
+}
+
+#[test]
+fn compact_tools_render_fixed_header_above_latest_call() {
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Compact);
+    let mut first = ToolStartedEvent::new("call-1", "fs__read", "read first");
+    first.arguments = Some(json!({"path": "first.rs"}).to_string());
+    state.apply_event(SessionEvent::ToolStarted(first));
+    state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+        call_id: "call-1".into(),
+        name: "fs__read".into(),
+        summary: "read first".into(),
+        outcome: ToolOutcome::Failure,
+        output: None,
+    }));
+    let mut second = ToolStartedEvent::new("call-2", "fs__read", "read second");
+    second.arguments = Some(json!({"path": "second.rs"}).to_string());
+    state.apply_event(SessionEvent::ToolStarted(second));
+
+    let compact = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let header_index = compact
+        .iter()
+        .position(|line| line.contains("Tools · 2"))
+        .expect("compact tools header");
+    assert!(compact[header_index].contains("1 failed"), "{compact:?}");
+    assert!(
+        compact
+            .get(header_index + 1)
+            .is_some_and(|line| line.contains("second.rs")),
+        "{compact:?}"
+    );
+    assert!(!compact.iter().any(|line| line.contains("first.rs")));
+
+    state.set_language(Some(crate::frontend::tui::i18n::Language::ZhCn));
+    let localized = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    assert!(localized.iter().any(|line| line.contains("Tools · 2")));
+    assert!(!localized.iter().any(|line| line.contains("工具 · 2")));
+
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Detailed);
+    let detailed = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(detailed.contains("first.rs"), "{detailed}");
+    assert!(detailed.contains("second.rs"), "{detailed}");
+}
+
+#[test]
+fn compact_tool_cache_refreshes_when_an_earlier_call_finishes() {
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Compact);
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent::new(
+        "call-1",
+        "fs__read",
+        "read first",
+    )));
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent::new(
+        "call-2",
+        "fs__read",
+        "read second",
+    )));
+    state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+        call_id: "call-2".into(),
+        name: "fs__read".into(),
+        summary: "read second".into(),
+        outcome: ToolOutcome::Success,
+        output: None,
+    }));
+
+    cached_transcript_row_count_with_reflow(&mut state, Theme::dark(), 80);
+    let before = cached_item_lines(&mut state, 1, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!before.contains("failed"), "{before}");
+
+    state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+        call_id: "call-1".into(),
+        name: "fs__read".into(),
+        summary: "read first".into(),
+        outcome: ToolOutcome::Failure,
+        output: None,
+    }));
+    cached_transcript_row_count_with_reflow(&mut state, Theme::dark(), 80);
+    let after = cached_item_lines(&mut state, 1, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(after.contains("1 failed"), "{after}");
+}
+
+#[test]
+fn compact_tools_render_background_subagents_as_detailed_cards() {
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Compact);
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent::new(
+        "call-1",
+        "agent__explore",
+        "inspect repository",
+    )));
+    state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+        call_id: "call-1".into(),
+        name: "agent__explore".into(),
+        summary: "background run started".into(),
+        outcome: ToolOutcome::Success,
+        output: Some(
+            json!({
+                "data": {
+                    "run_id": "run-1",
+                    "child_session_id": "child-1",
+                    "agent_name": "explorer",
+                    "status": "running",
+                    "background": true,
+                    "active": true
+                }
+            })
+            .to_string(),
+        ),
+    }));
+
+    cached_transcript_row_count_with_reflow(&mut state, Theme::dark(), 80);
+    let active = cached_item_lines(&mut state, 0, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        active.contains("running [background/active] explorer"),
+        "{active}"
+    );
+    assert!(active.contains("/child child-1"), "{active}");
+    assert!(!active.contains("Tools ·"), "{active}");
+
+    let compact_active = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Detailed);
+    let detailed_active = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(compact_active, detailed_active);
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Compact);
+
+    state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+        call_id: "call-1".into(),
+        name: "agent__explore".into(),
+        summary: "background run completed".into(),
+        outcome: ToolOutcome::Success,
+        output: Some(
+            json!({
+                "data": {
+                    "run_id": "run-1",
+                    "child_session_id": "child-1",
+                    "agent_name": "explorer",
+                    "status": "completed",
+                    "background": true,
+                    "active": false
+                }
+            })
+            .to_string(),
+        ),
+    }));
+    cached_transcript_row_count_with_reflow(&mut state, Theme::dark(), 80);
+    let completed = cached_item_lines(&mut state, 0, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        completed.contains("completed [background] explorer"),
+        "{completed}"
+    );
+    assert!(!completed.contains("Tools ·"), "{completed}");
+}
+
+#[test]
+fn compact_tools_keep_subagent_cards_between_ordinary_tool_groups() {
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Compact);
+
+    for (call_id, path) in [("call-1", "first.rs"), ("call-3", "second.rs")] {
+        let mut started = ToolStartedEvent::new(call_id, "fs__read", "read file");
+        started.arguments = Some(json!({"path": path}).to_string());
+        state.apply_event(SessionEvent::ToolStarted(started));
+        state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+            call_id: call_id.into(),
+            name: "fs__read".into(),
+            summary: "read file".into(),
+            outcome: ToolOutcome::Success,
+            output: None,
+        }));
+        if call_id == "call-1" {
+            let mut subagent =
+                ToolStartedEvent::new("call-2", "agent__explore", "inspect repository");
+            subagent.arguments = Some(json!({"task": "inspect repository"}).to_string());
+            state.apply_event(SessionEvent::ToolStarted(subagent));
+            state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+                call_id: "call-2".into(),
+                name: "agent__explore".into(),
+                summary: "inspection completed".into(),
+                outcome: ToolOutcome::Success,
+                output: Some(
+                    json!({
+                        "data": {
+                            "run_id": "run-1",
+                            "child_session_id": "child-1",
+                            "agent_name": "explorer",
+                            "status": "completed",
+                            "summary": "inspection completed",
+                            "active": false
+                        }
+                    })
+                    .to_string(),
+                ),
+            }));
+        }
+    }
+
+    let compact = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(compact.matches("Tools · 1").count(), 2, "{compact}");
+    assert!(!compact.contains("Tools · 3"), "{compact}");
+    assert!(compact.contains("first.rs"), "{compact}");
+    assert!(
+        compact.contains("completed explorer inspection completed"),
+        "{compact}"
+    );
+    assert!(compact.contains("/child child-1"), "{compact}");
+    assert!(compact.contains("second.rs"), "{compact}");
+}
+
+#[test]
+fn compact_tools_render_subagent_control_calls_like_detailed_mode() {
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    let mut started =
+        ToolStartedEvent::new("call-status", "agent__status", "inspect subagent status");
+    started.arguments = Some(json!({"run_id": "run-1"}).to_string());
+    state.apply_event(SessionEvent::ToolStarted(started));
+    state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+        call_id: "call-status".into(),
+        name: "agent__status".into(),
+        summary: "subagent completed".into(),
+        outcome: ToolOutcome::Success,
+        output: Some(json!({"data": {"run_id": "run-1", "active": false}}).to_string()),
+    }));
+
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Compact);
+    let compact = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Detailed);
+    let detailed = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert_eq!(compact, detailed);
+    assert!(compact.contains("status completed"), "{compact}");
+    assert!(!compact.contains("Tools ·"), "{compact}");
+}
+
+#[test]
+fn compact_tools_render_cancelled_subagent_card_despite_stale_active_output() {
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Compact);
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent::new(
+        "call-1",
+        "agent__explore",
+        "inspect repository",
+    )));
+    assert!(state.timeline.update_active_subagent_tool_live_summary(
+        "child-1",
+        Some("explorer"),
+        Some("call-1"),
+        "running",
+        "background run started",
+    ));
+    state.apply_event(SessionEvent::ToolCancelled(ToolCancelledEvent::new(
+        "call-1",
+        "agent__explore",
+    )));
+
+    cached_transcript_row_count_with_reflow(&mut state, Theme::dark(), 80);
+    let cancelled = cached_item_lines(&mut state, 0, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(cancelled.contains("explorer"), "{cancelled}");
+    assert!(!cancelled.contains("Tools ·"), "{cancelled}");
+
+    let compact = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Detailed);
+    let detailed = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(compact, detailed);
+}
+
+#[test]
+fn streaming_reasoning_status_wraps_at_narrow_width() {
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Compact);
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::new(
+        "reasoning-1",
+        "检查缓存状态",
+    )));
+
+    for width in [8, 12, 18] {
+        let lines = transcript_lines(&state, Theme::dark(), width);
+        assert!(
+            lines
+                .iter()
+                .all(|line| display_width(&line.to_string()) <= width),
+            "width {width}: {lines:?}"
+        );
+    }
+}
+
+#[test]
+fn reasoning_display_modes_and_narrow_width_render_cleanly() {
+    let start = std::time::Instant::now();
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "reasoning-1",
+        "Inspecting cache\nRead the cached document and compare adjacent items.",
+        start,
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-1",
+        "Inspecting cache\nRead the cached document and compare adjacent items.",
+        start + std::time::Duration::from_millis(1_250),
+    )));
+
+    for mode in [
+        crate::frontend::command::ThoughtsDisplayMode::Compact,
+        crate::frontend::command::ThoughtsDisplayMode::Titles,
+        crate::frontend::command::ThoughtsDisplayMode::Scroll,
+        crate::frontend::command::ThoughtsDisplayMode::Full,
+    ] {
+        state.set_thoughts_display(mode);
+        let lines = transcript_lines(&state, Theme::dark(), 18);
+        assert!(
+            lines
+                .iter()
+                .all(|line| display_width(&line.to_string()) <= 18)
+        );
+        let text = lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Inspecting cache"), "{mode:?}: {text}");
+        assert_eq!(
+            text.contains("Read the cached"),
+            mode == crate::frontend::command::ThoughtsDisplayMode::Full,
+            "{mode:?}: {text}"
+        );
+    }
+}
+
+#[test]
+fn scroll_reasoning_shows_only_the_latest_three_lines() {
+    let start = std::time::Instant::now();
+    let text = "Title\nline one\nline two\nline three\nline four\nline five";
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Scroll);
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "reasoning-1",
+        text,
+        start,
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-1",
+        text,
+        start,
+    )));
+
+    let rendered = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("Title"));
+    assert!(!rendered.contains("line one"));
+    assert!(!rendered.contains("line two"));
+    assert!(rendered.contains("line three"));
+    assert!(rendered.contains("line four"));
+    assert!(rendered.contains("line five"));
+}
+
+#[test]
+fn result_mode_keeps_only_the_latest_live_activity() {
+    let start = std::time::Instant::now();
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Result);
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Result);
+    state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new(
+        "Check status",
+    )));
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "r-1",
+        "Inspecting\nl1\nl2\nl3\nl4",
+        start,
+    )));
+    let mut tool = ToolStartedEvent::new("call-1", "fs__read", "fs__read Cargo.toml");
+    tool.arguments = Some(json!({"path": "Cargo.toml"}).to_string());
+    state.apply_event(SessionEvent::ToolStarted(tool));
+
+    let live_lines: Vec<String> = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect();
+    let live = live_lines.join("\n");
+    assert!(!live.contains("Inspecting"));
+    assert!(!live.contains("l1"));
+    assert!(!live.contains("l4"));
+    assert!(live.contains("fs__read") || live.contains("Cargo.toml"));
+    assert!(!live.contains("Tools ·"));
+    assert_eq!(
+        live_lines
+            .iter()
+            .filter(|line| line.contains("Cargo.toml"))
+            .count(),
+        1
+    );
+
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-1",
+        "Inspecting\nl1\nl2\nl3\nl4",
+        start,
+    )));
+    state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+        call_id: "call-1".into(),
+        name: "fs__read".into(),
+        summary: "fs__read Cargo.toml".into(),
+        outcome: ToolOutcome::Success,
+        output: Some("{}".into()),
+    }));
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "All good.",
+    )));
+    state.apply_event(SessionEvent::AssistantDone { message_id: None });
+
+    let done = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(done.contains("Check status"));
+    assert!(done.contains("All good."));
+    assert!(!done.contains("Inspecting"));
+    assert!(!done.contains("Cargo.toml"));
+}
+
+#[test]
+fn consecutive_reasoning_titles_are_separated_outside_compact_mode() {
+    let start = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let mut state = TuiState::default();
+    for (index, title) in ["First thought", "Second thought", "Third thought"]
+        .into_iter()
+        .enumerate()
+    {
+        let observed_at = start + std::time::Duration::from_millis(index as u64 * 100);
+        let item_id = format!("reasoning-{index}");
+        state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+            &item_id,
+            title,
+            observed_at,
+        )));
+        state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+            item_id,
+            title,
+            observed_at + std::time::Duration::from_millis(50),
+        )));
+    }
+
+    for mode in [
+        crate::frontend::command::ThoughtsDisplayMode::Titles,
+        crate::frontend::command::ThoughtsDisplayMode::Full,
+    ] {
+        state.set_thoughts_display(mode);
+        let lines = transcript_lines(&state, Theme::dark(), 80)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>();
+        let title_rows = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(index, line)| line.contains("Thought:").then_some(index))
+            .collect::<Vec<_>>();
+
+        assert_eq!(title_rows.len(), 3, "{mode:?}: {lines:?}");
+        assert!(
+            title_rows
+                .windows(2)
+                .all(|rows| lines[rows[0] + 1..rows[1]].iter().any(String::is_empty)),
+            "{mode:?}: {lines:?}"
+        );
+
+        let total_rows = cached_transcript_row_count(&mut state, Theme::dark(), 80);
+        let cached = visible_cached_transcript_lines(
+            &mut state,
+            Theme::dark(),
+            80,
+            u16::try_from(total_rows).expect("test transcript fits in u16 rows"),
+            0,
+        )
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+        assert_eq!(cached, lines, "{mode:?}");
+    }
+
+    state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Compact);
+    let compact = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!compact.contains("First thought"), "{compact}");
+    assert!(!compact.contains("Second thought"), "{compact}");
+    assert!(compact.contains("Third thought"), "{compact}");
+}
+
+#[test]
+fn cached_and_document_visible_windows_share_geometry() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new(
+        "first item with enough text to wrap across rows",
+    )));
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "second item with enough text to wrap across rows",
+    )));
+    state.apply_event(SessionEvent::AssistantDone { message_id: None });
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent::new(
+        "call-tail",
+        "fs__list",
+        "tail item",
+    )));
+
+    let theme = Theme::dark();
+    let width = 18;
+    let total_rows = cached_transcript_row_count(&mut state, theme, width);
+    let item_rows = state.transcript_render_cache.row_counts.clone();
+    assert!(item_rows.iter().any(|count| *count > 1));
+    assert!(total_rows > surface::TRANSCRIPT_TOP_SPACER + 2);
+
+    for (scroll, rows) in [
+        (0, 2),
+        (surface::TRANSCRIPT_TOP_SPACER, 3),
+        (surface::TRANSCRIPT_TOP_SPACER + item_rows[0] + 1, 3),
+        (total_rows.saturating_sub(3), 3),
+        (total_rows + 100, 3),
+    ] {
+        let cached = visible_cached_transcript_lines(&mut state, theme, width, rows, scroll)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>();
+        let documents = visible_document_lines(&state, rows, scroll)
+            .into_iter()
+            .map(|line| {
+                line.map(|line| {
+                    crate::frontend::tui::transcript_ratatui::line_to_ratatui(line).to_string()
+                })
+                .unwrap_or_default()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(cached, documents, "scroll={scroll}, rows={rows}");
+        assert!(cached.len() <= rows as usize);
+    }
+}
+
+#[test]
+fn cached_visible_window_reuses_geometry_after_width_reflow() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "a deliberately long transcript item that reflows at a narrower width",
+    )));
+    state.apply_event(SessionEvent::AssistantDone { message_id: None });
+    state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new(
+        "a second item follows the reflowed item",
+    )));
+
+    let theme = Theme::dark();
+    cached_transcript_row_count(&mut state, theme, 80);
+    let (total_rows, _) = cached_transcript_row_count_with_reflow(&mut state, theme, 20);
+    for scroll in [0, 2, total_rows.saturating_sub(4)] {
+        let cached = visible_cached_transcript_lines(&mut state, theme, 20, 4, scroll)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>();
+        let documents = visible_document_lines(&state, 4, scroll)
+            .into_iter()
+            .map(|line| {
+                line.map(|line| {
+                    crate::frontend::tui::transcript_ratatui::line_to_ratatui(line).to_string()
+                })
+                .unwrap_or_default()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(cached, documents, "scroll={scroll}");
+    }
+}
+
+#[test]
+fn cached_visible_transcript_matches_full_transcript_window() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new("seed")));
+    for index in 0..30 {
+        state
+            .timeline
+            .push_assistant_delta(AssistantDeltaEvent::new(format!("history line {index}")));
+    }
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "# Heading\n```rust\nlet value = 42;\n```\n- done",
+    )));
+    state.apply_event(SessionEvent::AssistantDone { message_id: None });
+
+    let theme = Theme::dark();
+    let width = 72;
+    let full = transcript_lines(&state, theme, width);
+    let total_rows = cached_transcript_row_count(&mut state, theme, width);
+    let visible = visible_cached_transcript_lines(&mut state, theme, width, 9, 12)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let expected = visible_transcript_lines(&full, 9, 12)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    assert_eq!(total_rows, full.len());
+    assert_eq!(visible, expected);
+}
+
+#[test]
+fn cached_row_count_refreshes_after_timeline_mutation() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "first",
+    )));
+
+    let theme = Theme::dark();
+    let width = 80;
+    let before_rows = cached_transcript_row_count(&mut state, theme, width);
+    let before_rebuilds = state.transcript_render_cache.row_count_rebuilds;
+
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        " second",
+    )));
+
+    let after_rows = cached_transcript_row_count(&mut state, theme, width);
+    assert_eq!(
+        state.transcript_render_cache.row_count_rebuilds,
+        before_rebuilds + 1
+    );
+    assert!(after_rows >= before_rows);
+    assert_eq!(after_rows, transcript_lines(&state, theme, width).len());
+}
+
+#[test]
+fn transcript_cache_invalidates_streaming_assistant_item() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "first",
+    )));
+
+    let theme = Theme::dark();
+    let width = 80;
+    let before_rows = cached_transcript_row_count(&mut state, theme, width);
+    let before_revision = state.transcript_render_cache.entries[0].revision;
+
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        " second",
+    )));
+
+    let after_rows = cached_transcript_row_count(&mut state, theme, width);
+    let after_revision = state.transcript_render_cache.entries[0].revision;
+    let visible = visible_cached_transcript_lines(&mut state, theme, width, 8, 0)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert_eq!(before_rows, after_rows);
+    assert_ne!(before_revision, after_revision);
+    assert!(visible.contains("first second"), "{visible}");
+}
+
+#[test]
+fn transcript_cache_is_namespaced_by_timeline_replacement() {
+    let mut state = TuiState::default();
+    state
+        .timeline
+        .push_assistant_delta(AssistantDeltaEvent::new("old timeline"));
+    let theme = Theme::dark();
+    let width = 80;
+
+    cached_transcript_row_count(&mut state, theme, width);
+    assert!(
+        visible_cached_transcript_lines(&mut state, theme, width, 8, 0)
+            .into_iter()
+            .any(|line| line.to_string().contains("old timeline"))
+    );
+
+    state.timeline = Timeline::new();
+    state
+        .timeline
+        .push_assistant_delta(AssistantDeltaEvent::new("new timeline"));
+
+    let visible = visible_cached_transcript_lines(&mut state, theme, width, 8, 0)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(visible.contains("new timeline"), "{visible}");
+    assert!(!visible.contains("old timeline"), "{visible}");
+}
+
+#[test]
+fn manual_history_view_stays_anchored_when_streaming_rows_append() {
+    let theme = Theme::dark();
+    let width = 80;
+    let viewport_rows = 5;
+    let mut state = TuiState::default();
+
+    for index in 0..24 {
+        state
+            .timeline
+            .push_assistant_delta(AssistantDeltaEvent::new(format!("history line {index}")));
+    }
+
+    let before_lines = transcript_lines(&state, theme, width);
+    state.sync_transcript_viewport_rows_with_reflow(before_lines.len(), false);
+    let target_top = 6usize;
+    let before_max_scroll =
+        crate::frontend::tui::measure::max_scroll(before_lines.len(), viewport_rows);
+    state.transcript_scroll = before_max_scroll.saturating_sub(target_top);
+    state.auto_scroll = false;
+
+    let before_top = crate::frontend::tui::measure::resolved_scroll_offset(
+        before_lines.len(),
+        viewport_rows,
+        state.transcript_scroll,
+        state.auto_scroll,
+    );
+    let before_visible = visible_transcript_lines(&before_lines, viewport_rows, before_top);
+    let before_first = before_visible
+        .first()
+        .map(|line| line.to_string())
+        .expect("visible row before append");
+
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "streaming row one\nstreaming row two\nstreaming row three",
+    )));
+
+    let after_lines = transcript_lines(&state, theme, width);
+    state.sync_transcript_viewport_rows_with_reflow(after_lines.len(), false);
+    let after_top = crate::frontend::tui::measure::resolved_scroll_offset(
+        after_lines.len(),
+        viewport_rows,
+        state.transcript_scroll,
+        state.auto_scroll,
+    );
+    let after_visible = visible_transcript_lines(&after_lines, viewport_rows, after_top);
+    let after_first = after_visible
+        .first()
+        .map(|line| line.to_string())
+        .expect("visible row after append");
+
+    assert_eq!(after_top, before_top);
+    assert_eq!(after_first, before_first);
+    assert!(!state.auto_scroll);
+}
+
+#[test]
+fn manual_history_offset_is_stable_across_width_reflow() {
+    let theme = Theme::dark();
+    let mut state = TuiState::default();
+    let content = std::iter::repeat_n("x".repeat(90), 200)
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        content,
+    )));
+    state.apply_event(SessionEvent::AssistantDone { message_id: None });
+
+    let (wide_rows, wide_reflowed) =
+        cached_transcript_row_count_with_reflow(&mut state, theme, 120);
+    assert!(!wide_reflowed);
+    state.last_transcript_area.height = 10;
+    state.sync_transcript_viewport_rows_with_reflow(wide_rows, wide_reflowed);
+    state.scroll_transcript_up(25);
+
+    let (narrow_rows, narrow_reflowed) =
+        cached_transcript_row_count_with_reflow(&mut state, theme, 60);
+    assert!(narrow_reflowed);
+    assert!(narrow_rows > wide_rows);
+    state.sync_transcript_viewport_rows_with_reflow(narrow_rows, narrow_reflowed);
+
+    assert_eq!(state.transcript_scroll, 25);
+    assert!(!state.auto_scroll);
+}
+
+#[test]
+fn pending_permission_is_hidden_from_transcript_while_panel_is_active() {
+    let mut state = TuiState::default();
+    let mut request = PermissionRequestEvent::new("call-perm", "shell__exec", "cargo test all");
+    request.arguments = Some("cargo test all".into());
+    request.rationale = Some("tests need confirmation".into());
+    state.apply_event(SessionEvent::PermissionRequested(request));
+
+    let lines = transcript_lines(&state, Theme::dark(), 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("Permission required")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("cargo test all")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn running_subagent_status_follows_language_switch_and_refreshes_cache() {
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent {
+        call_id: "run-localized".into(),
+        name: "agent__explore".into(),
+        summary: "explorer running".into(),
+        arguments: Some(serde_json::json!({"task":"inspect localization"}).to_string()),
+    }));
+
+    cached_transcript_row_count(&mut state, Theme::dark(), 100);
+    let english = state.transcript_render_cache.entries()[0]
+        .document
+        .lines
+        .iter()
+        .flat_map(|line| line.spans.iter())
+        .map(|span| span.text.as_str())
+        .collect::<String>();
+    assert!(english.contains("running"), "{english}");
+    assert!(!english.contains("运行中"), "{english}");
+
+    state.set_language(Some(crate::frontend::tui::i18n::Language::ZhCn));
+    assert!(state.transcript_render_cache.is_empty());
+    cached_transcript_row_count(&mut state, Theme::dark(), 100);
+    let chinese = state.transcript_render_cache.entries()[0]
+        .document
+        .lines
+        .iter()
+        .flat_map(|line| line.spans.iter())
+        .map(|span| span.text.as_str())
+        .collect::<String>();
+    assert!(chinese.contains("运行中"), "{chinese}");
+}
+
+#[test]
+fn subagent_parent_transcript_stays_compact_and_keeps_child_details_out() {
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent {
+        call_id: "run-1".into(),
+        name: "agent__explore".into(),
+        summary: "explorer running · child-sessio".into(),
+        arguments: Some(serde_json::json!({"task":"inspect runner flow"}).to_string()),
+    }));
+    state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+        call_id: "run-1".into(),
+        name: "agent__explore".into(),
+        summary: "explorer completed · child-sessio".into(),
+        outcome: ToolOutcome::Success,
+        output: Some(
+            serde_json::json!({
+                "ok": true,
+                "tool": "agent__explore",
+                "data": {
+                    "agent_name": "Explorer",
+                    "status": "completed",
+                    "summary": "inspected runner flow and isolated parent timeline noise",
+                    "full_summary": "inspected runner flow and isolated parent timeline noise\nlong child body line should stay in child view",
+                    "child_session_id": "child-session-1234567890"
+                }
+            })
+            .to_string(),
+        ),
+    }));
+
+    let lines = transcript_lines(&state, Theme::dark(), 120)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    let non_empty = lines
+        .into_iter()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>();
+    let agent_lines = non_empty
+        .iter()
+        .filter(|line| line.contains("Explorer") || line.contains("/child"))
+        .collect::<Vec<_>>();
+
+    assert_eq!(agent_lines.len(), 1, "{non_empty:?}");
+    assert!(
+        agent_lines[0].contains(
+            "completed Explorer inspected runner flow and isolated parent timeline noise · /child"
+        ),
+        "{}",
+        agent_lines[0]
+    );
+    assert!(
+        !non_empty
+            .iter()
+            .any(|line| line.contains("long child body line should stay in child view")),
+        "{non_empty:?}"
+    );
+}
+
+#[test]
+fn structured_subagent_tags_render_as_compact_card_at_narrow_width() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "<subagent_report><status>completed</status><summary>Updated transcript rendering</summary><finding>Structured results render as a card</finding><file_read>src/tui/components/transcript.rs</file_read><file_changed>src/tui/components/transcript.rs</file_changed><command_run>cargo test transcript</command_run><validation>focused tests passed</validation><next_step>review the card</next_step></subagent_report>",
+    )));
+    state.apply_event(SessionEvent::AssistantDone { message_id: None });
+
+    let lines = transcript_lines(&state, Theme::dark(), 24)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let rendered = lines.join("\n");
+
+    assert!(rendered.contains("Subagent"), "{rendered}");
+    assert!(rendered.contains("completed"), "{rendered}");
+    assert!(rendered.contains("Updated transcript"), "{rendered}");
+    assert!(rendered.contains("read"), "{rendered}");
+    assert!(rendered.contains("Findings"), "{rendered}");
+    assert!(!rendered.contains("<status>"), "{rendered}");
+    assert!(!rendered.contains("<subagent_report>"), "{rendered}");
+    assert!(
+        lines.iter().all(|line| line.chars().count() <= 24),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn structured_subagent_json_accepts_object_summary_and_findings() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        json!({
+            "status": "completed",
+            "summary": {"conclusion": "Reviewed the child result"},
+            "findings": [{"evidence": "The child returned structured evidence"}],
+            "files_read": [],
+        })
+        .to_string(),
+    )));
+    state.apply_event(SessionEvent::AssistantDone { message_id: None });
+
+    let lines = transcript_lines(&state, Theme::dark(), 32)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let rendered = lines.join("\n");
+
+    assert!(rendered.contains("Subagent"), "{rendered}");
+    assert!(rendered.contains("completed"), "{rendered}");
+    assert!(rendered.contains("Reviewed the child"), "{rendered}");
+    assert!(rendered.contains("Findings"), "{rendered}");
+    assert!(!rendered.contains("\"conclusion\""), "{rendered}");
+    assert!(!rendered.contains('{'), "{rendered}");
+    assert!(
+        lines.iter().all(|line| line.chars().count() <= 32),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn non_structured_assistant_json_uses_markdown_fallback() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        r#"{"message":"ordinary JSON"}"#,
+    )));
+    state.apply_event(SessionEvent::AssistantDone { message_id: None });
+
+    let rendered = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(rendered.contains("message"), "{rendered}");
+    assert!(rendered.contains("ordinary JSON"), "{rendered}");
+    assert!(!rendered.contains("Subagent"), "{rendered}");
+}
+
+#[test]
+fn streaming_compaction_renders_rules_only_when_summary_text_arrives() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::CompactionStarted);
+
+    let rule = "─".repeat(80);
+    let started = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(started.iter().filter(|line| *line == &rule).count(), 0);
+    assert!(!started.iter().any(|line| line.contains('…')));
+
+    state.apply_event(SessionEvent::CompactionPreviewDelta {
+        delta: "A transient summary preview".into(),
+    });
+    let streaming = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let rule_index = streaming
+        .iter()
+        .position(|line| line == &rule)
+        .expect("opening rule");
+    let preview_index = streaming
+        .iter()
+        .position(|line| line.contains("A transient summary preview"))
+        .expect("preview body");
+    assert_eq!(streaming.iter().filter(|line| *line == &rule).count(), 1);
+    assert!(rule_index < preview_index);
+    assert!(!streaming.iter().any(|line| line.contains('…')));
+
+    state.apply_event(SessionEvent::CompactionCommitted {
+        summary: Some("A transient summary preview".into()),
+    });
+    let committed = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(committed.iter().filter(|line| *line == &rule).count(), 2);
+    let last_rule = committed
+        .iter()
+        .rposition(|line| line == &rule)
+        .expect("closing rule");
+    let body = committed
+        .iter()
+        .position(|line| line.contains("A transient summary preview"))
+        .expect("committed body");
+    assert!(body < last_rule);
+
+    let narrow = transcript_lines(&state, Theme::dark(), 10)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    assert!(narrow.iter().all(|line| line.chars().count() <= 10));
+}
+
+#[test]
+fn assistant_reasoning_and_tool_trace_share_left_indent() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::new(
+        "r-1",
+        "Answering\nThinking body",
+    )));
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "# Title",
+    )));
+    state.apply_event(SessionEvent::AssistantDone { message_id: None });
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent::new(
+        "call-list",
+        "fs__list",
+        "List src",
+    )));
+
+    let lines = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let reasoning = lines
+        .iter()
+        .find(|line| line.contains("Thought: Answering"))
+        .expect("reasoning line renders");
+    let markdown = lines
+        .iter()
+        .find(|line| line.contains("▌ Title"))
+        .expect("assistant markdown line renders");
+    let tool = lines
+        .iter()
+        .find(|line| line.contains("List src"))
+        .expect("tool trace line renders");
+
+    for line in [reasoning, markdown, tool] {
+        assert!(line.starts_with("  "), "{line:?}");
+        assert!(!line.starts_with("   "), "{line:?}");
+    }
+}
+
+#[test]
+fn user_card_bar_is_separated_from_card_background() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new("hello")));
+
+    let backend = TestBackend::new(40, 8);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| {
+            let area = Rect::new(0, 0, 40, 8);
+            render_transcript(frame, &mut state, area, Theme::dark());
+        })
+        .expect("draw");
+
+    let buffer = terminal.backend().buffer();
+    let bar_cell = &buffer[(0, 2)];
+    let card_cell = &buffer[(1, 2)];
+
+    assert_eq!(bar_cell.bg, Theme::dark().root_bg);
+    assert_eq!(card_cell.bg, Theme::dark().element_bg);
+}
+
+#[test]
+fn wireframe_user_card_has_a_continuous_box() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new("hello")));
+
+    let lines = transcript_lines(&state, Theme::wireframe(), 40)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    let top = lines
+        .iter()
+        .position(|line| line.starts_with('┌') && line.ends_with('┐'))
+        .expect("top border");
+    let content = lines
+        .iter()
+        .position(|line| line.contains("hello"))
+        .expect("message content");
+    let bottom = lines
+        .iter()
+        .position(|line| line.starts_with('└') && line.ends_with('┘'))
+        .expect("bottom border");
+
+    assert_eq!(content - top, 2, "{lines:?}");
+    assert_eq!(bottom - content, 2, "{lines:?}");
+    assert!(lines[content].starts_with('│') && lines[content].ends_with('│'));
+}
+
+#[test]
+fn queued_user_message_renders_badge() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::UserMessage(UserMessageEvent::queued(
+        "follow up",
+    )));
+
+    let lines = transcript_lines(&state, Theme::dark(), 40)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    assert!(
+        lines.iter().any(|line| line.contains("QUEUED")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn user_message_renders_inline_image_placeholder_and_original_attachment_row() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::UserMessage(
+        UserMessageEvent::from_submission(UserMessageSubmission::new(
+            "user-with-inline-image",
+            UserMessageContent::from_parts(vec![
+                crate::projection::user_content::UserMessagePart::Text {
+                    text: "[Image 1]".into(),
+                },
+                crate::projection::user_content::UserMessagePart::Attachment {
+                    attachment: test_attachment("img-1", "clipboard"),
+                },
+                crate::projection::user_content::UserMessagePart::Text {
+                    text: " 测试消息".into(),
+                },
+            ]),
+        )),
+    ));
+
+    let lines = transcript_lines(&state, Theme::dark(), 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    let body_index = lines
+        .iter()
+        .position(|line| line.contains("[Image 1] 测试消息"))
+        .expect("inline image placeholder in message body");
+    let attachment_index = lines
+        .iter()
+        .position(|line| line.contains("ATTACHMENTS"))
+        .expect("attachment badge line");
+
+    assert!(body_index < attachment_index, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("image 1") && line.contains("clipboard")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn user_message_renders_selected_skills_beneath_body() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::UserMessage(
+        UserMessageEvent::from_submission(UserMessageSubmission::new(
+            "user-with-skill",
+            UserMessageContent::from("use this skill")
+                .with_selected_skills(vec!["rust-audit".into()]),
+        )),
+    ));
+
+    let lines = transcript_lines(&state, Theme::dark(), 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    let body_index = lines
+        .iter()
+        .position(|line| line.contains("use this skill"))
+        .expect("message body line");
+    let skills_index = lines
+        .iter()
+        .position(|line| line.contains("SKILLS"))
+        .expect("skills badge line");
+
+    assert!(skills_index > body_index, "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("skill 1") && line.contains("rust-audit")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn user_message_renders_attachment_placeholders_beneath_body() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::UserMessage(
+        UserMessageEvent::from_submission(UserMessageSubmission::new(
+            "user-with-images",
+            UserMessageContent::new(
+                "describe this",
+                vec![
+                    test_attachment("img-1", "clipboard"),
+                    UserAttachment::from_bytes("spec.pdf", "application/pdf", b"%PDF-"),
+                    test_attachment("img-2", "diagram.png"),
+                ],
+            ),
+        )),
+    ));
+
+    let lines = transcript_lines(&state, Theme::dark(), 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    let body_index = lines
+        .iter()
+        .position(|line| line.contains("describe this"))
+        .expect("message body line");
+    let attachment_index = lines
+        .iter()
+        .position(|line| line.contains("ATTACHMENTS"))
+        .expect("attachment badge line");
+    let queued_index = lines.iter().position(|line| line.contains("QUEUED"));
+
+    assert!(attachment_index > body_index, "{lines:?}");
+    assert!(queued_index.is_none(), "{lines:?}");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("image 1") && line.contains("clipboard")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("file 1") && line.contains("spec.pdf")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("image 2") && line.contains("diagram.png")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn wireframe_todo_card_has_a_continuous_box() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::TodoSnapshot(TodoSnapshotEvent::new(vec![
+        TodoItem {
+            id: "t1".into(),
+            content: "Draw the card boundary".into(),
+            status: TodoStatus::InProgress,
+        },
+    ])));
+
+    let theme = Theme::for_name(ThemeName::Wireframe, 0, None);
+    let lines = transcript_lines(&state, theme, 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with('┌') && line.ends_with('┐')),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with('└') && line.ends_with('┘')),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("# Todos") && line.starts_with('│') && line.ends_with('│')),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn tool_card_then_todo_card_keeps_timeline_separator() {
+    let mut state = TuiState::default();
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent {
+        call_id: "call-shell".into(),
+        name: "shell__exec".into(),
+        summary: "run".into(),
+        arguments: Some(json!({"command": "cargo test"}).to_string()),
+    }));
+    state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+        call_id: "call-shell".into(),
+        name: "shell__exec".into(),
+        summary: "exit 0 · stdout 3 lines".into(),
+        outcome: ToolOutcome::Success,
+        output: Some(
+            json!({
+                "ok": true,
+                "tool": "shell__exec",
+                "data": {
+                    "status": 0,
+                    "success": true,
+                    "stdout": "line1\nline2\nline3\n",
+                    "stdout_truncated": false,
+                    "stderr": "",
+                    "stderr_truncated": false
+                }
+            })
+            .to_string(),
+        ),
+    }));
+    state.apply_event(SessionEvent::TodoSnapshot(TodoSnapshotEvent::new(vec![
+        TodoItem {
+            id: "t1".into(),
+            content: "Do something".into(),
+            status: TodoStatus::InProgress,
+        },
+    ])));
+
+    let lines = transcript_lines(&state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+
+    let shell_end = lines
+        .iter()
+        .position(|line| line.contains("line3"))
+        .expect("shell output line");
+    let todo_title = lines
+        .iter()
+        .position(|line| line.contains("# Todos"))
+        .expect("todo card title");
+    let between = &lines[shell_end + 1..todo_title];
+    assert!(
+        between.iter().any(|line| line.is_empty()),
+        "expected a blank timeline separator between tool output and todo card: {lines:?}"
+    );
+}
+
+#[test]
+fn streaming_assistant_tail_is_faded() {
+    let theme = Theme::dark();
+    let now = std::time::Instant::now();
+    let item = TimelineItem::Assistant(MessageView {
+        id: None,
+        submission_id: None,
+        role: MessageRole::Assistant,
+        text: "hello world".into(),
+        attachments: Vec::new(),
+        selected_skills: Vec::new(),
+        streaming: true,
+        queued: false,
+        reveal_tail: std::collections::VecDeque::from([(now, 5u32)]),
+    });
+
+    let document = render_timeline_item_document(
+        &item,
+        theme,
+        40,
+        0,
+        false,
+        false,
+        None,
+        crate::frontend::command::ThoughtsDisplayMode::Full,
+        false,
+        crate::frontend::command::ToolsDisplayMode::Detailed,
+        false,
+        tool_card::ToolGroupStats::default(),
+        None,
+        now,
+        theme.canvas(),
+        &crate::frontend::tui::i18n::Translator::new(crate::frontend::tui::i18n::Language::En),
+        None,
+    );
+
+    assert!(document.validate());
+    let text: String = document.lines[0]
+        .spans
+        .iter()
+        .map(|span| span.text.as_str())
+        .collect();
+    assert_eq!(text, "  hello world");
+    assert_eq!(document.lines[0].spans[1].style.fg, Some(theme.text));
+    let trailing = document.lines[0].spans.last().expect("trailing span");
+    assert_eq!(trailing.text, "d");
+    assert_ne!(trailing.style.fg, Some(theme.text));
+}
+
+#[test]
+fn reasoning_full_mode_preserves_long_first_line_and_identifiers() {
+    let start = std::time::Instant::now();
+    let long_first_line = "Checking config__validate, fs__read, shell__exec, and __init__ across the workspace before replying with the final verification summary TAIL_SENTINEL_99.";
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Full);
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "reasoning-long",
+        long_first_line,
+        start,
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-long",
+        long_first_line,
+        start + std::time::Duration::from_secs(2),
+    )));
+
+    let lines = transcript_lines(&state, Theme::dark(), 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    let joined_body: String = lines
+        .iter()
+        .skip_while(|line| line.trim().is_empty() || line.contains("Thought ·"))
+        .map(|line| line.strip_prefix("  ").unwrap_or(line.as_str()))
+        .collect();
+    for needle in [
+        "config__validate",
+        "fs__read",
+        "shell__exec",
+        "__init__",
+        "TAIL_SENTINEL_99",
+    ] {
+        assert!(
+            joined_body.contains(needle),
+            "missing {needle} in:\n{}\njoined: {joined_body}",
+            lines.join("\n")
+        );
+    }
+
+    state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Titles);
+    let titles = transcript_lines(&state, Theme::dark(), 120)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(titles.contains("config__validate"), "{titles}");
+    assert!(
+        titles.contains('…'),
+        "expected bounded preview in Titles mode:\n{titles}"
+    );
+    assert!(
+        !titles.contains("TAIL_SENTINEL_99"),
+        "Titles mode should summarize untitled long paragraphs:\n{titles}"
+    );
+}
+
+#[test]
+fn reasoning_heading_parsing_handles_explicit_markdown_and_boundaries() {
+    let start = std::time::Instant::now();
+
+    // Explicit ATX and standalone paired bold headings keep double underscores and backticks.
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Full);
+    let md_thought = "## Inspect `fs__read` output\n\n#include <stdio.h>\nCall config__validate().";
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-md",
+        md_thought,
+        start,
+    )));
+    let rendered = transcript_lines(&state, Theme::dark(), 100)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains("Thought: Inspect `fs__read` output"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("#include <stdio.h>"), "{rendered}");
+    assert!(rendered.contains("config__validate()"), "{rendered}");
+
+    // Leading `#include` and multi-span bold on line 1 are not stripped as headings.
+    let mut code_state = TuiState::default();
+    code_state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Full);
+    code_state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-code",
+        "#include <stdio.h>\nint main() { return 0; }",
+        start,
+    )));
+    let code_rendered = transcript_lines(&code_state, Theme::dark(), 100)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        code_rendered.contains("Thought: #include <stdio.h>"),
+        "{code_rendered}"
+    );
+
+    let mut bold_state = TuiState::default();
+    bold_state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Full);
+    bold_state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-bold-single",
+        "**Review `config__validate`**\nDetail line",
+        start,
+    )));
+    let bold_rendered = transcript_lines(&bold_state, Theme::dark(), 100)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        bold_rendered.contains("Thought: Review `config__validate`"),
+        "{bold_rendered}"
+    );
+
+    let mut multi_bold_state = TuiState::default();
+    multi_bold_state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Full);
+    multi_bold_state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-bold-multi",
+        "**First** and **Second**\nDetail line",
+        start,
+    )));
+    let multi_bold_rendered = transcript_lines(&multi_bold_state, Theme::dark(), 100)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        multi_bold_rendered.contains("Thought: **First** and **Second**"),
+        "{multi_bold_rendered}"
+    );
+
+    // 80 vs 81 display-column boundary (ASCII and CJK).
+    let exact_80 = "a".repeat(80);
+    let over_80 = format!("    {}", "b".repeat(81));
+    let exact_cjk_80 = "测".repeat(40);
+    let over_cjk_80 = "测".repeat(41);
+
+    for (text, expect_inline_title) in [
+        (exact_80.as_str(), true),
+        (over_80.as_str(), false),
+        (exact_cjk_80.as_str(), true),
+        (over_cjk_80.as_str(), false),
+    ] {
+        let mut boundary_state = TuiState::default();
+        boundary_state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Full);
+        boundary_state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+            "reasoning-boundary",
+            text,
+            start,
+        )));
+        let out = transcript_lines(&boundary_state, Theme::dark(), 120)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            out.contains("Thought: "),
+            expect_inline_title,
+            "text width={}:\n{out}",
+            display_width(text.trim())
+        );
+        assert!(out.contains(text.trim()), "lost text:\n{out}");
+    }
+
+    // Empty streaming reasoning renders status without duplicated "Thought: Thought".
+    let mut empty_state = TuiState::default();
+    empty_state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Titles);
+    empty_state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "reasoning-empty",
+        "   ",
+        start,
+    )));
+    let empty_out = transcript_lines(&empty_state, Theme::dark(), 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!empty_out.contains("Thought: Thought"), "{empty_out}");
+    assert!(!empty_out.contains("Thought: Thinking"), "{empty_out}");
+}
+
+#[test]
+fn reasoning_selection_copies_full_text_with_cjk_and_double_underscores() {
+    use crate::frontend::tui::{
+        selection::extract_selected_text,
+        state::{SelectionAnchor, TextSelection},
+    };
+
+    let start = std::time::Instant::now();
+    let raw = "    检查 config__validate 与 fs__read 在超长单行思考段落中的完整渲染和剪贴板复制结果——确保第 80 列之后的内容以及末尾标记 COPY_END_OK 完整保留。\r\n#include <stdio.h>\r\n    let value = __init__();";
+    let mut state = TuiState::default();
+    state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Full);
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "reasoning-copy",
+        raw,
+        start,
+    )));
+
+    let theme = Theme::dark();
+    cached_transcript_row_count(&mut state, theme, 48);
+    let entry = &state.transcript_render_cache.entries()[0];
+    assert!(entry.document.validate());
+    let last_line = entry.document.lines.len().saturating_sub(1);
+    state.text_selection = Some(TextSelection {
+        start: SelectionAnchor {
+            item_index: 0,
+            rendered_line_offset: 0,
+            char_offset: 0,
+        },
+        end: SelectionAnchor {
+            item_index: 0,
+            rendered_line_offset: last_line,
+            char_offset: usize::MAX,
+        },
+    });
+
+    let copied = extract_selected_text(&state);
+    assert_eq!(
+        copied,
+        "    检查 config__validate 与 fs__read 在超长单行思考段落中的完整渲染和剪贴板复制结果——确保第 80 列之后的内容以及末尾标记 COPY_END_OK 完整保留。\n#include <stdio.h>\n    let value = __init__();"
+    );
+}
+
+fn draw_transcript_for_test(state: &mut TuiState, theme: Theme, width: u16, height: u16) -> String {
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    let area = Rect::new(0, 0, width, height);
+    terminal
+        .draw(|frame| render_transcript(frame, state, area, theme))
+        .expect("draw transcript");
+    let buffer = terminal.backend().buffer();
+    let mut rows = Vec::with_capacity(usize::from(height));
+    for y in 0..height {
+        let mut line = String::new();
+        let mut x = 0u16;
+        while x < width {
+            let sym = buffer[(x, y)].symbol();
+            line.push_str(sym);
+            x = x.saturating_add(display_width(sym).max(1) as u16);
+        }
+        rows.push(line.trim_end().to_string());
+    }
+    rows.join("\n")
+}
+
+#[test]
+fn reasoning_click_toggles_collapse_and_reexpand_via_rendered_coordinates() {
+    use crate::frontend::command::ThoughtsDisplayMode::{Compact, Full, Result, Scroll, Titles};
+    use crate::frontend::tui::state::TranscriptClickTarget;
+
+    let start = std::time::Instant::now();
+    let theme = Theme::dark();
+    let mut state = TuiState::default();
+    state.set_thoughts_display(Full);
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-1",
+        "Check cache\nfirst detail line\nsecond detail line",
+        start,
+    )));
+    let uid = match &state.active_timeline().items()[0] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected reasoning item, got {other:?}"),
+    };
+
+    // Full mode: expanded -> click body (no-op) -> click header -> collapsed -> click header -> expanded.
+    let expanded = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(expanded.contains("▾ Thought: Check cache"), "{expanded}");
+    assert!(expanded.contains("first detail line"), "{expanded}");
+
+    let header_row = state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(state.transcript_click_target(4, header_row + 1), None);
+    assert_eq!(
+        state.transcript_click_target(4, header_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+
+    state.toggle_reasoning_display(uid);
+    let collapsed = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(collapsed.contains("▸ Thought: Check cache"), "{collapsed}");
+    assert!(collapsed.contains("(+2 lines)"), "{collapsed}");
+    assert!(!collapsed.contains("first detail line"), "{collapsed}");
+
+    let collapsed_row = state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(
+        state.transcript_click_target(4, collapsed_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+    state.toggle_reasoning_display(uid);
+    let reexpanded = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(
+        reexpanded.contains("▾ Thought: Check cache"),
+        "{reexpanded}"
+    );
+    assert!(reexpanded.contains("second detail line"), "{reexpanded}");
+
+    // Titles mode: collapsed -> click header -> expanded -> click header -> collapsed.
+    state.set_thoughts_display(Titles);
+    let titles_default = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(
+        titles_default.contains("▸ Thought: Check cache"),
+        "{titles_default}"
+    );
+    assert!(
+        !titles_default.contains("first detail line"),
+        "{titles_default}"
+    );
+
+    let titles_row = state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(
+        state.transcript_click_target(4, titles_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+    state.toggle_reasoning_display(uid);
+    let titles_expanded = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(
+        titles_expanded.contains("▾ Thought: Check cache"),
+        "{titles_expanded}"
+    );
+    assert!(
+        titles_expanded.contains("first detail line"),
+        "{titles_expanded}"
+    );
+
+    let titles_expanded_row = state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(
+        state.transcript_click_target(4, titles_expanded_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+    state.toggle_reasoning_display(uid);
+    let titles_restored = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(
+        titles_restored.contains("▸ Thought: Check cache"),
+        "{titles_restored}"
+    );
+    assert!(
+        !titles_restored.contains("first detail line"),
+        "{titles_restored}"
+    );
+
+    // Scroll mode: <=3 body lines is NOT toggleable; >3 body lines IS toggleable.
+    state.set_thoughts_display(Scroll);
+    let scroll_short = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(
+        !scroll_short.contains("▸ Thought: Check cache"),
+        "{scroll_short}"
+    );
+    let scroll_short_row = state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(state.transcript_click_target(4, scroll_short_row), None);
+
+    let mut scroll_state = TuiState::default();
+    scroll_state.set_thoughts_display(Scroll);
+    scroll_state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-scroll",
+        "Scroll title\nline 1\nline 2\nline 3\nline 4\nline 5",
+        start,
+    )));
+    let scroll_uid = match &scroll_state.active_timeline().items()[0] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected reasoning item, got {other:?}"),
+    };
+    let scroll_default = draw_transcript_for_test(&mut scroll_state, theme, 80, 12);
+    assert!(
+        scroll_default.contains("▸ Thought: Scroll title"),
+        "{scroll_default}"
+    );
+    assert!(!scroll_default.contains("line 1"), "{scroll_default}");
+    assert!(scroll_default.contains("line 5"), "{scroll_default}");
+
+    let scroll_row = scroll_state.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(
+        scroll_state.transcript_click_target(4, scroll_row),
+        Some(TranscriptClickTarget::ReasoningCard(scroll_uid))
+    );
+    scroll_state.toggle_reasoning_display(scroll_uid);
+    let scroll_expanded = draw_transcript_for_test(&mut scroll_state, theme, 80, 12);
+    assert!(
+        scroll_expanded.contains("▾ Thought: Scroll title"),
+        "{scroll_expanded}"
+    );
+    assert!(scroll_expanded.contains("line 1"), "{scroll_expanded}");
+    assert!(scroll_expanded.contains("line 5"), "{scroll_expanded}");
+
+    // Compact and Result modes ignore clicks and toggles.
+    for mode in [Compact, Result] {
+        state.set_thoughts_display(mode);
+        let _ = draw_transcript_for_test(&mut state, theme, 80, 12);
+        let row = state
+            .transcript_render_cache
+            .row_starts()
+            .first()
+            .copied()
+            .unwrap_or(0) as u16;
+        assert_eq!(state.transcript_click_target(4, row), None);
+        state.toggle_reasoning_display(uid);
+        assert!(state.reasoning_display_overrides.is_empty());
+    }
+}
+
+#[test]
+fn reasoning_narrow_width_and_streaming_collapse_stay_within_bounds() {
+    use crate::frontend::command::ThoughtsDisplayMode::Full;
+
+    let start = std::time::Instant::now();
+    let theme = Theme::dark();
+
+    // Collapsed streaming thought keeps "Thinking" and never overflows narrow widths.
+    let mut streaming = TuiState::default();
+    streaming.set_thoughts_display(Full);
+    streaming.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "r-stream",
+        "分析中文超长标题与 config__validate\nbody line one\nbody line two",
+        start,
+    )));
+    let uid = match &streaming.active_timeline().items()[0] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected reasoning item, got {other:?}"),
+    };
+    streaming.toggle_reasoning_display(uid);
+
+    for width in [12usize, 18, 24, 36, 60] {
+        let lines = transcript_lines(&streaming, theme, width);
+        assert!(
+            lines
+                .iter()
+                .all(|line| display_width(&line.to_string()) <= width),
+            "width {width} overflowed: {lines:?}"
+        );
+    }
+    let wide = transcript_lines(&streaming, theme, 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(wide.contains("▸ Thinking:"), "{wide}");
+    assert!(wide.contains("(+2 lines)"), "{wide}");
+
+    // Title-only thought wrapped onto multiple rows at narrow width is NOT toggleable.
+    let mut title_only = TuiState::default();
+    title_only.set_thoughts_display(Full);
+    title_only.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-title-only",
+        "Inspecting workspace cache layout",
+        start,
+    )));
+    let narrow = draw_transcript_for_test(&mut title_only, theme, 18, 8);
+    assert!(!narrow.contains('▾'), "{narrow}");
+    let row = title_only.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(title_only.transcript_click_target(4, row), None);
+
+    // Empty streaming thought is NOT toggleable.
+    let mut empty = TuiState::default();
+    empty.set_thoughts_display(Full);
+    empty.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "r-empty", "", start,
+    )));
+    let _ = draw_transcript_for_test(&mut empty, theme, 40, 6);
+    let empty_row = empty.transcript_render_cache.row_starts()[0] as u16;
+    assert_eq!(empty.transcript_click_target(4, empty_row), None);
+}
+
+#[test]
+fn reasoning_reused_provider_item_ids_and_session_replace_lifecycle() {
+    use crate::frontend::command::ThoughtsDisplayMode::Full;
+
+    let start = std::time::Instant::now() - std::time::Duration::from_secs(5);
+    let theme = Theme::dark();
+    let mut state = TuiState::default();
+    state.set_thoughts_display(Full);
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "rs_same",
+        "First block\nfirst body",
+        start,
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "rs_same",
+        "First block\nfirst body",
+        start + std::time::Duration::from_secs(2),
+    )));
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "rs_same",
+        "Second block\nsecond body",
+        start + std::time::Duration::from_secs(3),
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "rs_same",
+        "Second block\nsecond body",
+        start + std::time::Duration::from_secs(4),
+    )));
+
+    let uid_first = match &state.active_timeline().items()[0] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected first reasoning item, got {other:?}"),
+    };
+    let uid_second = match &state.active_timeline().items()[1] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected second reasoning item, got {other:?}"),
+    };
+    assert_ne!(uid_first, uid_second);
+
+    state.toggle_reasoning_display(uid_first);
+    let rendered = transcript_lines(&state, theme, 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains("▸ Thought: First block · 2s (+1 line)"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("first body"), "{rendered}");
+    assert!(
+        rendered.contains("▾ Thought: Second block · 1s"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("second body"), "{rendered}");
+
+    // Session replacement clears stale overrides.
+    state.replace_session_timeline(Vec::new());
+    assert!(state.reasoning_display_overrides.is_empty());
+}
+
+#[test]
+fn reasoning_toggle_preserves_scroll_anchor_when_reading_history() {
+    use crate::frontend::command::ThoughtsDisplayMode::Titles;
+    use crate::frontend::tui::state::TranscriptClickTarget;
+
+    let start = std::time::Instant::now();
+    let theme = Theme::dark();
+    let mut state = TuiState::default();
+    state.set_thoughts_display(Titles);
+
+    for index in 0..8 {
+        state
+            .timeline
+            .push_restored_message(MessageRole::User, format!("before message {index}"));
+    }
+    let body = (1..=25)
+        .map(|line| format!("detail line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-tall",
+        format!("Anchored thought\n{body}"),
+        start,
+    )));
+    let reasoning_item_index = state.active_timeline().items().len() - 1;
+    let uid = match &state.active_timeline().items()[reasoning_item_index] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected reasoning item, got {other:?}"),
+    };
+    for index in 0..8 {
+        state
+            .timeline
+            .push_restored_message(MessageRole::Assistant, format!("after message {index}"));
+    }
+
+    // Initial render at bottom, then scroll up so the reasoning header sits at screen row 3.
+    let _ = draw_transcript_for_test(&mut state, theme, 80, 12);
+    let header_abs_row = state.transcript_render_cache.row_starts()[reasoning_item_index];
+    let target_top = header_abs_row.saturating_sub(3);
+    state.scroll_transcript_to_top_row(target_top);
+    let before = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert!(!state.auto_scroll);
+    assert_eq!(state.last_transcript_scroll_top, target_top);
+    let screen_row = (header_abs_row - state.last_transcript_scroll_top) as u16;
+    assert_eq!(screen_row, 3);
+    assert!(before.contains("▸ Thought: Anchored thought"), "{before}");
+
+    // Expand via clicked header coordinates: scroll top must remain anchored.
+    assert_eq!(
+        state.transcript_click_target(4, screen_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+    state.toggle_reasoning_display(uid);
+    let expanded = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert_eq!(state.last_transcript_scroll_top, target_top);
+    assert!(
+        expanded.contains("▾ Thought: Anchored thought"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("detail line 1"), "{expanded}");
+
+    // Collapse again from the exact same screen row: scroll top stays anchored.
+    assert_eq!(
+        state.transcript_click_target(4, screen_row),
+        Some(TranscriptClickTarget::ReasoningCard(uid))
+    );
+    state.toggle_reasoning_display(uid);
+    let collapsed_back = draw_transcript_for_test(&mut state, theme, 80, 12);
+    assert_eq!(state.last_transcript_scroll_top, target_top);
+    assert!(
+        collapsed_back.contains("▸ Thought: Anchored thought"),
+        "{collapsed_back}"
+    );
+    assert!(
+        !collapsed_back.contains("detail line 1"),
+        "{collapsed_back}"
+    );
+}
+
+#[test]
+fn rounded_frame_style_uses_rounded_corners_on_user_and_tool_cards() {
+    let mut state = TuiState::default();
+    state
+        .timeline
+        .push_restored_message(MessageRole::User, "hello rounded".into());
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent::new(
+        "call-1",
+        "shell__exec",
+        "cargo test",
+    )));
+    let mut finished =
+        ToolFinishedEvent::new("call-1", "shell__exec", "cargo test", ToolOutcome::Failure);
+    finished.output = Some("line 1\nline 2".into());
+    state.apply_event(SessionEvent::ToolFinished(finished));
+
+    let mut rounded = Theme::wireframe();
+    rounded.frame_style = crate::frontend::tui::theme::FrameStyle::Rounded;
+
+    let square_out = transcript_lines(&state, Theme::wireframe(), 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        square_out.contains('┌') && square_out.contains('└'),
+        "{square_out}"
+    );
+    assert!(
+        !square_out.contains('╭') && !square_out.contains('╰'),
+        "{square_out}"
+    );
+
+    let rounded_out = transcript_lines(&state, rounded, 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rounded_out.contains('╭')
+            && rounded_out.contains('╮')
+            && rounded_out.contains('╰')
+            && rounded_out.contains('╯'),
+        "{rounded_out}"
+    );
+    assert!(
+        !rounded_out.contains('┌') && !rounded_out.contains('└'),
+        "{rounded_out}"
+    );
+}
+
+#[test]
+fn transcript_cards_render_adaptive_user_bubble_and_assistant_model_card() {
+    use crate::frontend::tui::theme::{FrameStyle, TranscriptStyle};
+
+    let mut state = TuiState::default();
+    state.set_model("anthropic/claude-sonnet-4", "claude-sonnet-4");
+    let mut content = UserMessageContent::new("hi", Vec::new());
+    content.selected_skills = vec!["rust-review".into()];
+    state.apply_event(SessionEvent::UserMessage(
+        UserMessageEvent::from_submission(UserMessageSubmission::new("u-1", content)),
+    ));
+    state
+        .timeline
+        .push_restored_message(MessageRole::User, "word ".repeat(30));
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "Streaming assistant answer with enough text to wrap inside the card frame cleanly.",
+    )));
+
+    let mut rounded_cards = Theme::light();
+    rounded_cards.frame_style = FrameStyle::Rounded;
+    rounded_cards.transcript_style = TranscriptStyle::Cards;
+
+    let lines = transcript_lines(&state, rounded_cards, 80);
+    let rendered = lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("╭─ ❯ You "), "{rendered}");
+    assert!(rendered.contains("╭─ ✦ claude-sonnet-4 "), "{rendered}");
+
+    // Short user bubble shrinks to content rather than spanning the full 80-col viewport.
+    let short_top = lines
+        .iter()
+        .find(|line| line.to_string().contains("╭─ ❯ You "))
+        .expect("short user bubble top");
+    assert!(
+        display_width(&short_top.to_string()) < 40,
+        "short bubble should stay compact: {}",
+        short_top
+    );
+
+    // Skills inside a card bubble paint with root_bg rather than element_bg on light themes.
+    let skill_line = lines
+        .iter()
+        .find(|line| line.to_string().contains("skill 1"))
+        .expect("skill line");
+    assert!(
+        skill_line
+            .spans
+            .iter()
+            .all(|span| span.style.bg == Some(rounded_cards.root_bg)),
+        "expected root_bg on light card skill line: {:?}",
+        skill_line.spans
+    );
+
+    // Long user bubble caps at 80% viewport width (64 cols at width 80).
+    let bubble_tops: Vec<_> = lines
+        .iter()
+        .filter(|line| line.to_string().contains("╭─ ❯ You "))
+        .collect();
+    assert_eq!(bubble_tops.len(), 2);
+    assert_eq!(display_width(&bubble_tops[1].to_string()), 64);
+
+    // Streaming assistant card uses inner markdown width so every row stays within 80 cols.
+    let _ = cached_transcript_row_count(&mut state, rounded_cards, 80);
+    let user_doc = &state.transcript_render_cache.entries()[0].document;
+    for line in &user_doc.lines {
+        for span in &line.spans {
+            if span.source.is_some() {
+                assert!(
+                    !span.text.contains('╭')
+                        && !span.text.contains('│')
+                        && !span.text.contains('╰'),
+                    "card chrome must stay decoration-only: {:?}",
+                    span.text
+                );
+            }
+        }
+    }
+    let assistant_doc = &state.transcript_render_cache.entries()[2].document;
+    for line in &assistant_doc.lines {
+        let row_width: usize = line
+            .spans
+            .iter()
+            .map(|span| display_width(&span.text))
+            .sum();
+        assert_eq!(row_width, 80, "assistant card row width mismatch");
+    }
+
+    // FrameStyle::Square switches card corners to square while keeping embedded labels.
+    let mut square_cards = Theme::dark();
+    square_cards.frame_style = FrameStyle::Square;
+    square_cards.transcript_style = TranscriptStyle::Cards;
+    let square_out = transcript_lines(&state, square_cards, 80)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(square_out.contains("┌─ ❯ You "), "{square_out}");
+    assert!(square_out.contains("┌─ ✦ claude-sonnet-4 "), "{square_out}");
+    assert!(!square_out.contains('╭'), "{square_out}");
+
+    // Pending default model falls back to "Assistant".
+    let mut default_model_state = TuiState::default();
+    default_model_state
+        .timeline
+        .push_restored_message(MessageRole::Assistant, "ready".into());
+    let fallback_out = transcript_lines(&default_model_state, rounded_cards, 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(fallback_out.contains("╭─ ✦ Assistant "), "{fallback_out}");
+}
+
+#[test]
+fn transcript_cards_render_italic_reasoning_cards_and_preserve_toggle() {
+    use crate::frontend::command::ThoughtsDisplayMode;
+    use crate::frontend::tui::theme::{FrameStyle, SeparatorStyle, TranscriptStyle};
+    use ratatui::style::Modifier;
+
+    let mut state = TuiState::default();
+    state.set_thoughts_display(ThoughtsDisplayMode::Full);
+    let start = std::time::Instant::now() - std::time::Duration::from_secs(2);
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "r-1",
+        "Check cache\n\nline 1\nline 2\nline 3\nline 4",
+        start,
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-1",
+        "Check cache\n\nline 1\nline 2\nline 3\nline 4",
+        start + std::time::Duration::from_secs(2),
+    )));
+    let uid = match &state.timeline.items()[0] {
+        TimelineItem::Reasoning(reasoning) => reasoning.uid,
+        other => panic!("expected reasoning item, got {other:?}"),
+    };
+
+    let mut cards_space = Theme::glass();
+    cards_space.frame_style = FrameStyle::Rounded;
+    cards_space.transcript_style = TranscriptStyle::Cards;
+    cards_space.separator_style = SeparatorStyle::Space;
+
+    let expanded_lines = transcript_lines(&state, cards_space, 70);
+    let expanded_text = expanded_lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        expanded_text.contains("╭─ ▾ Thought  2s  Check cache "),
+        "{expanded_text}"
+    );
+    let body_line = expanded_lines
+        .iter()
+        .find(|line| line.to_string().contains("line 1"))
+        .expect("reasoning body line");
+    assert!(
+        body_line.spans.iter().any(|span| {
+            span.content.contains("line 1") && span.style.add_modifier.contains(Modifier::ITALIC)
+        }),
+        "expected italic reasoning body: {:?}",
+        body_line.spans
+    );
+
+    // SeparatorStyle::Dot composes with card thought headers.
+    let mut cards_dot = cards_space;
+    cards_dot.separator_style = SeparatorStyle::Dot;
+    let dot_text = transcript_lines(&state, cards_dot, 70)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        dot_text.contains("╭─ ▾ Thought · 2s · Check cache "),
+        "{dot_text}"
+    );
+
+    // Toggling collapses the card to a single toggleable summary line and expands back.
+    let _ = draw_transcript_for_test(&mut state, cards_space, 70, 12);
+    assert!(state.transcript_render_cache.is_reasoning_toggleable(0));
+    state.toggle_reasoning_display(uid);
+    let collapsed = draw_transcript_for_test(&mut state, cards_space, 70, 12);
+    assert!(
+        collapsed.contains("▸ Thought  2s  Check cache (+4 lines)"),
+        "{collapsed}"
+    );
+    assert!(!collapsed.contains("line 1"), "{collapsed}");
+    assert!(state.transcript_render_cache.is_reasoning_toggleable(0));
+    state.toggle_reasoning_display(uid);
+    let reexpanded = draw_transcript_for_test(&mut state, cards_space, 70, 12);
+    assert!(reexpanded.contains("line 1"), "{reexpanded}");
+
+    // Scroll mode keeps the last 3 lines and marks overflow toggleable.
+    state.set_thoughts_display(ThoughtsDisplayMode::Scroll);
+    let scrolled = draw_transcript_for_test(&mut state, cards_space, 70, 12);
+    assert!(
+        scrolled.contains("╭─ ▸ Thought  2s  Check cache "),
+        "{scrolled}"
+    );
+    assert!(!scrolled.contains("line 1"), "{scrolled}");
+    assert!(scrolled.contains("line 4"), "{scrolled}");
+    assert!(state.transcript_render_cache.is_reasoning_toggleable(0));
+}
+
+#[test]
+fn transcript_cards_render_error_shell_compaction_and_degrade_at_narrow_width() {
+    use crate::frontend::tui::theme::{FrameStyle, TranscriptStyle};
+
+    let mut state = TuiState::default();
+    let mut err = ErrorEvent::new("request failed");
+    err.details = Some("timeout after 30s".into());
+    state.apply_event(SessionEvent::Error(err));
+    state
+        .timeline
+        .push_user_shell_started("sh-1".into(), "cargo test".into());
+    state.apply_event(SessionEvent::CompactionStarted);
+    state.apply_event(SessionEvent::CompactionCommitted {
+        summary: Some("kept recent turns".into()),
+    });
+
+    let mut cards = Theme::glass();
+    cards.frame_style = FrameStyle::Rounded;
+    cards.transcript_style = TranscriptStyle::Cards;
+
+    let rendered = transcript_lines(&state, cards, 60)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(rendered.contains("╭─ ✕ Error "), "{rendered}");
+    assert!(rendered.contains("request failed"), "{rendered}");
+    assert!(rendered.contains("timeout after 30s"), "{rendered}");
+    assert!(rendered.contains("╭─ ! cargo test "), "{rendered}");
+    assert!(rendered.contains("running"), "{rendered}");
+    assert!(rendered.contains("╭─ Compaction "), "{rendered}");
+    assert!(rendered.contains("kept recent turns"), "{rendered}");
+
+    // Narrow viewports fall back cleanly without underflow, panic, or hiding the shell command.
+    for narrow_width in [6, 8, 10] {
+        let narrow_out = transcript_lines(&state, cards, narrow_width)
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!narrow_out.is_empty());
+        assert!(
+            narrow_out.contains('!'),
+            "shell command prefix should stay visible at width {narrow_width}: {narrow_out}"
+        );
+    }
+}

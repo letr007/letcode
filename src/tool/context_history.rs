@@ -1,5 +1,5 @@
 use super::{ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry};
-use crate::context_history::HistoryCursor;
+use crate::projection::context_history::HistoryCursor;
 use crate::tool::ToolPermissionClass;
 use anyhow::{Result, bail, ensure};
 use async_trait::async_trait;
@@ -16,9 +16,9 @@ struct HistoryTool {
 impl ToolHandler for HistoryTool {
     fn name(&self) -> &'static str {
         if self.expand {
-            crate::tool_names::TOOL_CONTEXT_EXPAND
+            crate::tool::names::TOOL_CONTEXT_EXPAND
         } else {
-            crate::tool_names::TOOL_CONTEXT_SEARCH
+            crate::tool::names::TOOL_CONTEXT_SEARCH
         }
     }
     fn description(&self) -> &'static str {
@@ -62,7 +62,7 @@ impl ToolHandler for HistoryTool {
             if same_session {
                 current.branch_id.clone()
             } else {
-                crate::context_tree::ROOT_CONTEXT_BRANCH_ID.into()
+                crate::projection::context_tree::state::ROOT_CONTEXT_BRANCH_ID.into()
             }
         });
         let leaf_sequence = if same_session && branch_id == current.branch_id {

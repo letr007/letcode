@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use super::{AdjacentRequestObservation, TodoItem};
 use crate::configuration::ApiProtocol;
-use crate::protocol_frames::AssistantPart;
+use crate::projection::protocol_frames::AssistantPart;
 use crate::tool::{ToolOutputStream, ToolResult};
 
 pub use crate::event_store::{
@@ -66,7 +66,8 @@ pub type ManualCompactionOutcome = CompactionAttemptOutcome;
 
 pub use crate::observability::CacheUsageReport;
 
-pub type PromptCompositionEntry = crate::request_builder::prompt_plan::PromptCompositionEntry;
+pub type PromptCompositionEntry =
+    crate::agent::request_builder::prompt_plan::PromptCompositionEntry;
 
 /// Safe, scalar-only provenance for one attempt of a logical model request.
 /// Prompt, tool, and provider payloads deliberately do not cross this boundary.
@@ -79,7 +80,7 @@ impl LlmRequestTelemetry {
         attempt: usize,
         model: String,
         protocol: ApiProtocol,
-        build: &crate::request_builder::BuildResult,
+        build: &crate::agent::request_builder::BuildResult,
         tool_call_count_before: usize,
         tool_definitions_count: usize,
         observation: AdjacentRequestObservation,
@@ -285,11 +286,11 @@ pub enum AgentEvent {
     #[cfg_attr(not(test), allow(dead_code))]
     ContextCompacted(ContextCompactionEvent),
     HistoryPublished {
-        publication: crate::context_history::HistoryPublication,
+        publication: crate::projection::context_history::HistoryPublication,
         revision: u64,
     },
     HistoryApplied {
-        application: crate::context_history::HistoryApplication,
+        application: crate::projection::context_history::HistoryApplication,
         revision: u64,
         blocking: bool,
     },

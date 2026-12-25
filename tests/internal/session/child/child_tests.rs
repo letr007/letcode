@@ -276,7 +276,7 @@ async fn nested_progress_and_questions_reach_the_direct_parent_and_root_once() {
         .send(SessionTransportEvent::BackgroundSubagentCompleted {
             parent_session_id: "member".into(),
             parent_tool_call_id: Some("call".into()),
-            result: crate::subagent::SubagentRunSummary {
+            result: crate::session::subagent::SubagentRunSummary {
                 run_id: "second".into(),
                 child_session_id: "nested".into(),
                 agent_name: "explorer".into(),
@@ -284,12 +284,13 @@ async fn nested_progress_and_questions_reach_the_direct_parent_and_root_once() {
                 summary: "done".into(),
                 failure_kind: None,
                 plain_result: true,
-                structured_result: crate::subagent::StructuredSubagentResult::from_runtime_status(
-                    SubagentStatus::Completed,
-                    "done".into(),
-                    "second",
-                    "nested",
-                ),
+                structured_result:
+                    crate::session::subagent::StructuredSubagentResult::from_runtime_status(
+                        SubagentStatus::Completed,
+                        "done".into(),
+                        "second",
+                        "nested",
+                    ),
             },
         })
         .unwrap();

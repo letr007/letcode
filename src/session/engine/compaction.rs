@@ -2,7 +2,7 @@ use super::control::{
     CommandQueue, ManualCompactionNavigation, ManualCompactionOperation, reject_busy,
 };
 use crate::agent::{Agent, AgentEvent, ManualCompactionOutcome};
-use crate::runtime_context::RuntimeActiveContext;
+use crate::projection::runtime_context::RuntimeActiveContext;
 use crate::session::child_view::ChildView;
 use crate::session::journal::persist_agent_event;
 use crate::session::restore::rehydrate_agent_from_transcript;

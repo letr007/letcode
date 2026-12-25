@@ -13,20 +13,19 @@ use crate::event_store::{
     InternalContinuationSource, TranscriptEvent, TurnStartedEvent, any_record_where,
     record_is_session_title, record_is_user_message,
 };
-use crate::permission::{PermissionApproval, PermissionRequest};
+use crate::projection::user_content::{
+    UserMessageContent, UserMessageSubmission, UserSkillMaterial,
+};
 use crate::session::TranscriptRecorder;
 use crate::session::child_view::ChildLiveText;
 use crate::session::journal::persist_turn_start;
-use crate::subagent::SubagentPool;
-use crate::subagent::events::SubagentEventSender;
-use crate::user_content::{UserMessageContent, UserMessageSubmission, UserSkillMaterial};
+use crate::session::permission::{PermissionApproval, PermissionRequest};
+use crate::session::subagent::SubagentPool;
+use crate::session::subagent::events::SubagentEventSender;
 
-#[path = "events.rs"]
 mod events;
 mod feedback;
-#[path = "formatting.rs"]
 mod formatting;
-#[path = "subagent_delegate.rs"]
 mod subagent_delegate;
 
 use events::SessionTransportEventMode;
@@ -201,7 +200,7 @@ impl AgentRunner {
     pub(crate) fn install_swarm(
         &self,
         agent: &mut Agent,
-        prepared: crate::subagent::PreparedSwarm,
+        prepared: crate::session::subagent::PreparedSwarm,
     ) {
         let delegate = self
             .subagent_delegate
@@ -456,7 +455,7 @@ impl AgentRunner {
         )?;
         agent
             .append_prepared_history_item(
-                crate::request_builder::HistoryItem::internal_continuation(text),
+                crate::agent::request_builder::HistoryItem::internal_continuation(text),
             )
             .or_else(|error| self.finish_with_error(error))
     }
@@ -614,7 +613,7 @@ impl AgentRunner {
             .await
     }
 
-    pub(crate) fn review_sink(&self) -> crate::permission::ResolutionSink {
+    pub(crate) fn review_sink(&self) -> crate::session::permission::ResolutionSink {
         let sender = self.event_tx.clone();
         let child_session_id = self.child_session_id.clone();
         let agent_name = self.permission_origin.clone();
@@ -831,7 +830,7 @@ impl AgentRunner {
         start: TurnStartedEvent,
     ) -> Result<()> {
         let mut event = UserMessageEvent::from_submission(UserMessageSubmission::new(
-            crate::subagent::generate_message_id(),
+            crate::session::subagent::generate_message_id(),
             message.clone(),
         ));
         record_transcript(&self.transcript, |recorder| {
@@ -843,7 +842,7 @@ impl AgentRunner {
                 start,
             )?;
             event.message_id = Some(format!("seq-{sequence}"));
-            event.content = UserMessageContent::from(crate::redact::restore_session_text(
+            event.content = UserMessageContent::from(crate::session::redact::restore_session_text(
                 recorder.session_id(),
                 &message.text,
             ));
@@ -1074,17 +1073,17 @@ async fn mask_session_title(
     if !redaction_enabled {
         return Ok(title);
     }
-    let Some(redactor) = crate::redact::installed() else {
+    let Some(redactor) = crate::session::redact::installed() else {
         return Ok(title);
     };
     let session_id = session_id.to_string();
     tokio::task::spawn_blocking(move || {
-        crate::redact::mask_text(&redactor, Some(&session_id), &title)
+        crate::session::redact::mask_text(&redactor, Some(&session_id), &title)
     })
     .await
     .map_err(|error| anyhow!("masking task failed: {error}"))?
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/runner/tests.rs"]
+#[path = "../../tests/internal/session/runner/runner_tests.rs"]
 mod tests;

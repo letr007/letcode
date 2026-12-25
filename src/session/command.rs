@@ -1,7 +1,7 @@
-use crate::fast_mode::FastModeTier;
-use crate::permission::PermissionMode;
-use crate::request_builder::ModelReasoningEffort;
-use crate::user_content::UserMessageSubmission;
+use crate::agent::request_builder::ModelReasoningEffort;
+use crate::projection::user_content::UserMessageSubmission;
+use crate::session::fast_mode::FastModeTier;
+use crate::session::permission::PermissionMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveTurnCommandDisposition {
@@ -63,7 +63,7 @@ pub enum SessionCommand {
     ToggleFastMode,
     SetFastMode(Option<FastModeTier>),
     SetReasoningEffort(ModelReasoningEffort),
-    SetFakeClient(Option<crate::fake::FakeClient>),
+    SetFakeClient(Option<crate::model::fake::FakeClient>),
     ResumeSession(String),
     RenameSession(String),
     NewSession,

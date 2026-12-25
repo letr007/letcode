@@ -1,12 +1,14 @@
-use crate::historian::{HistorianOutput, HistorianOutputSink, HistorianRuntime};
+mod runtime;
+
 use crate::session::TranscriptRecorder;
 use crate::session::child_view::ChildLiveText;
 use crate::session::runner::{
     SessionTransportEvent, SessionTransportEventSender, subagent_event_sender,
 };
+use crate::session::subagent::{SubagentPool, SubagentRunSummary};
 use crate::session::{AssistantDeltaEvent, SessionEvent, TurnOutcome};
-use crate::subagent::{SubagentPool, SubagentRunSummary};
 use anyhow::Result;
+use runtime::{HistorianOutput, HistorianOutputSink, HistorianRuntime};
 use std::sync::{Arc, Mutex};
 
 pub(crate) fn historian_runtime(
@@ -143,5 +145,5 @@ fn emit_historian_terminal_on_drop(
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/historian/tests.rs"]
+#[path = "../../tests/internal/session/historian/historian_tests.rs"]
 mod tests;

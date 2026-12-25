@@ -8,7 +8,7 @@ use super::args::optional_string;
 use super::{ToolHandler, ToolParallelism, ToolRegistry};
 use crate::configuration::{self, validate_config_file};
 use crate::tool::ToolPermissionClass;
-use crate::tool_names;
+use crate::tool::names;
 
 pub(super) fn register(registry: &mut ToolRegistry) {
     registry.register(ConfigValidateTool(Arc::clone(registry.workspace())));
@@ -19,7 +19,7 @@ struct ConfigValidateTool(Arc<Workspace>);
 #[async_trait]
 impl ToolHandler for ConfigValidateTool {
     fn name(&self) -> &'static str {
-        tool_names::TOOL_CONFIG_VALIDATE
+        names::TOOL_CONFIG_VALIDATE
     }
 
     fn description(&self) -> &'static str {

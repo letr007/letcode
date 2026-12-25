@@ -63,9 +63,9 @@ ACP Server 发起审批或问答时，记录协议请求与所属会话、`Inter
 
 ## 当前源码入口
 
-- `src/acp/mod.rs` 启动 ACP 服务端，接收客户端请求和通知。
-- `src/acp/driver/connection.rs` 按会话标识分发请求，轮询各会话的订阅和交互答复，在断开连接时关闭实例。
-- `src/acp/driver.rs` 跟踪单个会话的提示请求、取消和命令答复。
-- `src/acp/projection.rs` 将会话事件转换为 ACP 更新。
-- `src/acp/session_state.rs` 维护客户端可见的设置和模型摘要。
-- `src/acp/slash.rs` 解析客户端输入中的斜杠命令。
+- `src/server/acp.rs` 启动 ACP 服务端，接收客户端请求和通知。
+- `src/server/acp/driver/connection.rs` 按会话标识分发请求，轮询各会话的订阅和交互答复，在断开连接时关闭实例。
+- `src/server/acp/driver.rs` 跟踪单个会话的提示请求、取消和命令答复。
+- `src/server/acp/projection.rs` 将会话事件转换为 ACP 更新。
+- `src/server/acp/session_state.rs` 维护客户端可见的设置和模型摘要。
+- `src/server/acp/slash.rs` 解析客户端输入中的斜杠命令。

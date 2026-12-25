@@ -1,6 +1,6 @@
 use super::restore_latest_fake_client;
 use crate::event_store::read_records;
-use crate::fake::FakeClient;
+use crate::model::fake::FakeClient;
 use crate::session::TranscriptRecorder;
 
 #[test]

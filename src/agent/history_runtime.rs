@@ -1,12 +1,12 @@
 //! Incremental Historian orchestration at request boundaries.
 use super::*;
-use crate::context_history::{
-    HistoryApplication, HistoryCompartment, HistorySelection, HistoryTier, select_tiers,
-};
-use crate::historian::{
+use crate::agent::historian::{
     FailureClass, HistorianAttempt, HistorianRun, parse_publication, payload_bytes, repair_input,
 };
-use crate::user_content::UserMessageContent;
+use crate::projection::context_history::{
+    HistoryApplication, HistoryCompartment, HistorySelection, HistoryTier, select_tiers,
+};
+use crate::projection::user_content::UserMessageContent;
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -18,7 +18,7 @@ pub(crate) struct HistoryWork {
     pub(crate) source_ids: Vec<String>,
     pub(crate) uncovered_tokens: u64,
     pub(crate) chunk_tokens: u64,
-    pub(crate) input: crate::user_content::UserMessageContent,
+    pub(crate) input: crate::projection::user_content::UserMessageContent,
     pub(crate) project_path: String,
     pub(crate) external_fact_ids: Vec<String>,
     pub(crate) route: Option<ModelRoute>,
@@ -70,7 +70,7 @@ fn current_input_usage_and_limit(agent: &Agent) -> (u64, u64) {
     let model = agent.active_model_metadata();
     let tools = agent.tool_definitions();
     let tools_tokens = if model.supports_tools {
-        crate::request_builder::estimate_tools_tokens(&tools)
+        crate::agent::request_builder::estimate_tools_tokens(&tools)
     } else {
         0
     };
@@ -83,12 +83,12 @@ fn current_input_usage_and_limit(agent: &Agent) -> (u64, u64) {
     }
     let prelude_tokens: u64 = agent
         .static_messages()
-        .map(crate::request_builder::estimate_prompt_message_tokens)
+        .map(crate::agent::request_builder::estimate_prompt_message_tokens)
         .sum();
     let history_tokens: u64 = agent
         .active_history_items()
         .iter()
-        .map(crate::request_builder::estimate_history_item_tokens)
+        .map(crate::agent::request_builder::estimate_history_item_tokens)
         .sum();
     (
         prelude_tokens
@@ -156,10 +156,12 @@ fn work_for_route(
 ) -> Result<Option<HistoryWork>> {
     let snapshot = persisted_history_snapshot(agent)?;
     let frames = snapshot.active_protocol_frames();
-    let history = crate::protocol_frames::history_items_from_frames(&frames);
+    let history = crate::projection::protocol_frames::history_items_from_frames(&frames);
     let current_turn_start_index = Agent::current_turn_start_index_for_snapshot(&snapshot);
-    let analysis =
-        crate::protocol_frames::analyze_history_items(&history, current_turn_start_index)?;
+    let analysis = crate::projection::protocol_frames::analyze_history_items(
+        &history,
+        current_turn_start_index,
+    )?;
     let budget =
         effective_input_budget_tokens(&agent.active_model_metadata(), &agent.tool_definitions());
     let preserve = if manual {
@@ -219,7 +221,7 @@ fn work_for_route(
     for fact in snapshot.history_archive.facts_recent_first() {
         let item = serde_json::json!({"id":fact.id,"text":fact.text});
         let cost = (item.to_string().len() as u64).div_ceil(3);
-        if fact_tokens + cost <= crate::request_builder::fact_budget_tokens(budget) {
+        if fact_tokens + cost <= crate::agent::request_builder::fact_budget_tokens(budget) {
             facts.push(item);
             fact_tokens += cost;
         }
@@ -230,12 +232,14 @@ fn work_for_route(
     let chunk_tokens = historian_chunk_tokens(budget, helper_budget, manual);
     let uncovered_tokens: u64 = history[start..cut.cut_end]
         .iter()
-        .map(crate::request_builder::estimate_history_item_tokens)
+        .map(crate::agent::request_builder::estimate_history_item_tokens)
         .sum();
     let mut tokens = 0u64;
     let mut requested = start;
     for (offset, item) in history[start..cut.cut_end].iter().enumerate() {
-        tokens = tokens.saturating_add(crate::request_builder::estimate_history_item_tokens(item));
+        tokens = tokens.saturating_add(
+            crate::agent::request_builder::estimate_history_item_tokens(item),
+        );
         // A single message that exceeds the budget is still sent whole: the host
         // cannot cut inside a message.
         if tokens > chunk_tokens && offset > 0 {
@@ -244,9 +248,10 @@ fn work_for_route(
         requested = start + offset + 1;
     }
     if requested > start {
-        let capped = crate::protocol_frames::canonical_compaction_boundary_with_transcript(
-            &analysis, requested,
-        )?;
+        let capped =
+            crate::projection::protocol_frames::canonical_compaction_boundary_with_transcript(
+                &analysis, requested,
+            )?;
         if capped > start && capped < end {
             end = capped;
         }
@@ -256,9 +261,10 @@ fn work_for_route(
     // by the last length this session has not yet seen rejected.
     if let Some(limit) = pass_limit {
         let requested = start.saturating_add(limit).min(end);
-        let capped = crate::protocol_frames::canonical_compaction_boundary_with_transcript(
-            &analysis, requested,
-        )?;
+        let capped =
+            crate::projection::protocol_frames::canonical_compaction_boundary_with_transcript(
+                &analysis, requested,
+            )?;
         if capped > start {
             end = capped;
         }
@@ -278,7 +284,8 @@ fn work_for_route(
                     .ok_or_else(|| anyhow!("historian source has no durable identity"))
             })
             .collect::<Result<Vec<_>>>()?;
-        let input = crate::historian::history_input(&history[start..end], &references, &facts);
+        let input =
+            crate::agent::historian::history_input(&history[start..end], &references, &facts);
         match protocol_stream::prepare_resolved_oneshot_request(
             route,
             helper.active_model_metadata(),
@@ -315,7 +322,7 @@ fn work_for_route(
                 if compaction::is_recognized_request_budget_overflow(&error)
                     || error.to_string().contains("input budget") =>
             {
-                end = crate::protocol_frames::canonical_compaction_boundary_with_transcript(
+                end = crate::projection::protocol_frames::canonical_compaction_boundary_with_transcript(
                     &analysis,
                     end - 1,
                 )?;
@@ -464,7 +471,8 @@ fn pending_application(agent: &Agent, hard: bool) -> Result<Option<HistoryApplic
         for id in archive.effective_fact_ids(&publication_ids) {
             let cost = (archive.render_facts(std::slice::from_ref(&id)).len() as u64).div_ceil(3);
             if fact_cost + cost
-                <= crate::request_builder::fact_budget_tokens(input_budget).min(history_budget)
+                <= crate::agent::request_builder::fact_budget_tokens(input_budget)
+                    .min(history_budget)
             {
                 fact_cost += cost;
                 baseline_fact_ids.push(id);
@@ -624,7 +632,7 @@ async fn run_direct(
         else {
             return Err(error);
         };
-        let class = crate::historian::classify_failure(&error.to_string());
+        let class = crate::agent::historian::classify_failure(&error.to_string());
         let len = work.source_ids.len();
         if class == FailureClass::Overflow
             && !shrunk
@@ -804,7 +812,7 @@ where
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/agent/history_runtime/tests.rs"]
+#[path = "../../tests/internal/agent/history_runtime/history_runtime_tests.rs"]
 mod tests;
 
 #[cfg(test)]

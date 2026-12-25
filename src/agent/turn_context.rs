@@ -2,7 +2,7 @@ use super::{
     ActiveEpoch, ActiveEpochPreparation, ActiveEpochPreview, ActiveEpochTransition, Agent,
     ApiProtocol, HistoryItem, PromptMessage, UserMessageContent,
 };
-use crate::request_builder::{LogicalRequestObservation, ToolSpec};
+use crate::agent::request_builder::{LogicalRequestObservation, ToolSpec};
 use anyhow::{Result, ensure};
 
 #[cfg_attr(test, derive(Default))]

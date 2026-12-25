@@ -6,11 +6,11 @@ use std::path::PathBuf;
 #[test]
 fn subagent_control_tools_are_internal_preview_operations() {
     for tool in [
-        tool_names::TOOL_AGENT_JOBS,
-        tool_names::TOOL_AGENT_STATUS,
-        tool_names::TOOL_AGENT_WAIT,
-        tool_names::TOOL_AGENT_CANCEL,
-        tool_names::TOOL_AGENT_SEND,
+        names::TOOL_AGENT_JOBS,
+        names::TOOL_AGENT_STATUS,
+        names::TOOL_AGENT_WAIT,
+        names::TOOL_AGENT_CANCEL,
+        names::TOOL_AGENT_SEND,
     ] {
         assert!(is_internal_tool(tool));
         assert_eq!(classify_tool(tool), ToolPermissionClass::Preview);
@@ -64,7 +64,7 @@ async fn unclassified_tools_request_a_user_or_reviewer_decision() {
                 },
                 |_| async {
                     Ok(AutoReviewResolution {
-                        outcome: crate::permission::AutoReviewOutcome::Deny,
+                        outcome: crate::session::permission::AutoReviewOutcome::Deny,
                         reason: "review".into(),
                         risk: None,
                         reviewer_child_session_id: None,

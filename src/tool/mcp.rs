@@ -176,8 +176,8 @@ impl ToolHandler for McpTool {
         false
     }
 
-    fn origin(&self) -> crate::request_builder::ToolOrigin {
-        crate::request_builder::ToolOrigin::Mcp
+    fn origin(&self) -> crate::agent::request_builder::ToolOrigin {
+        crate::agent::request_builder::ToolOrigin::Mcp
     }
 
     fn permission_class(&self) -> ToolPermissionClass {

@@ -4,8 +4,8 @@ use super::{
     SessionContextCursor, branch, resolve_branch_context, restore_history_projection,
     runtime_projection_records,
 };
+use crate::agent::request_builder::HistoryItem;
 use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord};
-use crate::request_builder::HistoryItem;
 use anyhow::ensure;
 
 /// Resolves each branch tip and validates the replacement events visible on
@@ -310,7 +310,7 @@ fn validate_history_event_projection(
                     .eq(publication.source_ids.iter()),
                 "history publication does not cover the next visible raw prefix"
             );
-            crate::protocol_frames::validate_history_items_complete(
+            crate::projection::protocol_frames::validate_history_items_complete(
                 &head.iter().map(|e| e.item.clone()).collect::<Vec<_>>(),
                 None,
             )?;
@@ -360,7 +360,7 @@ fn validate_history_event_projection(
                 "history application retires raw sources not covered by its publications"
             );
             let tail: Vec<_> = history[end..].iter().map(|e| e.item.clone()).collect();
-            crate::protocol_frames::validate_history_items_complete(&tail, None)?;
+            crate::projection::protocol_frames::validate_history_items_complete(&tail, None)?;
             archive.apply(application.clone())?;
         }
         _ => anyhow::bail!("not a history publication or application"),

@@ -1,7 +1,7 @@
+use crate::agent::request_builder::{HistoryItem, HistoryToolCall};
 #[cfg(test)]
 use crate::event_store::{ConversationMessage, ConversationRole};
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
-use crate::request_builder::{HistoryItem, HistoryToolCall};
 use anyhow::{Context, Result};
 #[cfg(test)]
 use anyhow::{anyhow, ensure};
@@ -35,14 +35,14 @@ pub(crate) fn restore_session_history(records: &[TranscriptRecord]) -> Result<Ve
 #[cfg(test)]
 pub(crate) fn restore_session_protocol_frames(
     records: &[TranscriptRecord],
-) -> Result<Vec<crate::protocol_frames::ProtocolFrame>> {
+) -> Result<Vec<crate::projection::protocol_frames::ProtocolFrame>> {
     super::restore_session_protocol_frames_projection(records)
 }
 
 #[cfg(test)]
 pub(crate) fn restore_runtime_snapshot(
     records: &[TranscriptRecord],
-) -> Result<crate::runtime_context::RuntimeSnapshot> {
+) -> Result<crate::projection::runtime_context::RuntimeSnapshot> {
     let session_id = records
         .first()
         .map(|record| record.session_id.clone())
@@ -88,14 +88,16 @@ pub fn restore_latest_permission_mode(records: &[TranscriptRecord]) -> Option<St
     })
 }
 
-pub fn restore_latest_fake_client(records: &[TranscriptRecord]) -> Option<crate::fake::FakeClient> {
+pub fn restore_latest_fake_client(
+    records: &[TranscriptRecord],
+) -> Option<crate::model::fake::FakeClient> {
     super::restore_latest_fake_client_projection(records)
 }
 
 pub fn restore_latest_reasoning_effort(
     records: &[TranscriptRecord],
     model_id: &str,
-) -> Option<crate::request_builder::ModelReasoningEffort> {
+) -> Option<crate::agent::request_builder::ModelReasoningEffort> {
     super::restore_latest_reasoning_effort_projection(records, model_id)
 }
 
@@ -128,24 +130,28 @@ pub(crate) fn append_history_item_from_transcript_record(
         } => {
             let mut parts = Vec::new();
             if let Some(text) = text {
-                parts.push(crate::protocol_frames::AssistantPart::Text { text: text.clone() });
+                parts.push(crate::projection::protocol_frames::AssistantPart::Text {
+                    text: text.clone(),
+                });
             }
             let replay = reasoning_wire.as_deref().and_then(
-                crate::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json,
+                crate::projection::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json,
             );
             if reasoning_content.is_some() || replay.is_some() {
-                parts.push(crate::protocol_frames::AssistantPart::Reasoning {
-                    item_id: None,
-                    text: reasoning_content.clone().unwrap_or_default(),
-                    replay,
-                    progress_update: false,
-                });
+                parts.push(
+                    crate::projection::protocol_frames::AssistantPart::Reasoning {
+                        item_id: None,
+                        text: reasoning_content.clone().unwrap_or_default(),
+                        replay,
+                        progress_update: false,
+                    },
+                );
             }
             parts.extend(
                 calls
                     .iter()
                     .cloned()
-                    .map(crate::protocol_frames::AssistantPart::ToolCall),
+                    .map(crate::projection::protocol_frames::AssistantPart::ToolCall),
             );
             Some(HistoryItem::AssistantTurn { parts })
         }
@@ -154,7 +160,7 @@ pub(crate) fn append_history_item_from_transcript_record(
             name,
             args,
         } => Some(HistoryItem::AssistantTurn {
-            parts: vec![crate::protocol_frames::AssistantPart::ToolCall(
+            parts: vec![crate::projection::protocol_frames::AssistantPart::ToolCall(
                 HistoryToolCall {
                     call_id: call_id.clone(),
                     name: name.clone(),

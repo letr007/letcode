@@ -7,7 +7,7 @@ use crate::model::runtime::{
     ModelTurnContext,
 };
 use crate::model::{ModelEvent, ModelFailure, ModelMessage, TerminalStatus};
-use crate::user_content::UserMessageContent;
+use crate::projection::user_content::UserMessageContent;
 use std::collections::{BTreeMap, BTreeSet};
 use tokio::time::Instant;
 
@@ -31,25 +31,31 @@ fn reasoning_done_presentation_text<'a>(
     }
 }
 
-fn assistant_history_parts(assistant: &ModelMessage) -> Vec<crate::protocol_frames::AssistantPart> {
+fn assistant_history_parts(
+    assistant: &ModelMessage,
+) -> Vec<crate::projection::protocol_frames::AssistantPart> {
     assistant_history_parts_filtered(assistant, None)
 }
 
 fn assistant_history_parts_filtered(
     assistant: &ModelMessage,
     allowed_call_ids: Option<&BTreeSet<String>>,
-) -> Vec<crate::protocol_frames::AssistantPart> {
+) -> Vec<crate::projection::protocol_frames::AssistantPart> {
     let mut parts = Vec::new();
     for part in &assistant.content {
         match part {
             crate::model::ContentPart::MessageBoundary { item_id, phase } => {
-                parts.push(crate::protocol_frames::AssistantPart::MessageBoundary {
-                    item_id: item_id.clone(),
-                    phase: phase.clone(),
-                });
+                parts.push(
+                    crate::projection::protocol_frames::AssistantPart::MessageBoundary {
+                        item_id: item_id.clone(),
+                        phase: phase.clone(),
+                    },
+                );
             }
             crate::model::ContentPart::Text(text) => {
-                parts.push(crate::protocol_frames::AssistantPart::Text { text: text.clone() });
+                parts.push(crate::projection::protocol_frames::AssistantPart::Text {
+                    text: text.clone(),
+                });
             }
             crate::model::ContentPart::Reasoning {
                 item_id,
@@ -57,19 +63,21 @@ fn assistant_history_parts_filtered(
                 replay,
                 progress_update,
             } => {
-                parts.push(crate::protocol_frames::AssistantPart::Reasoning {
-                    item_id: Some(item_id.clone()),
-                    text: text.clone(),
-                    replay: replay.clone(),
-                    progress_update: *progress_update,
-                });
+                parts.push(
+                    crate::projection::protocol_frames::AssistantPart::Reasoning {
+                        item_id: Some(item_id.clone()),
+                        text: text.clone(),
+                        replay: replay.clone(),
+                        progress_update: *progress_update,
+                    },
+                );
             }
             crate::model::ContentPart::ToolCall {
                 id,
                 name,
                 arguments,
             } if allowed_call_ids.is_none_or(|allowed| allowed.contains(id)) => parts.push(
-                crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
+                crate::projection::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                     call_id: id.clone(),
                     name: name.clone(),
                     arguments_json: arguments.to_string(),
@@ -88,7 +96,7 @@ fn llm_request_telemetry(
     attempt: usize,
     model: &str,
     protocol: ApiProtocol,
-    build: &crate::request_builder::BuildResult,
+    build: &crate::agent::request_builder::BuildResult,
     tool_call_count_before: usize,
     tool_definitions_count: usize,
     observation: AdjacentRequestObservation,
@@ -168,10 +176,10 @@ fn failure_error_class(failure: &ModelFailure) -> LlmRequestErrorClass {
 }
 
 struct PreparedResolvedIteration {
-    build: crate::request_builder::BuildResult,
+    build: crate::agent::request_builder::BuildResult,
     epoch_preview: crate::agent::ActiveEpochPreview,
     telemetry: LlmRequestTelemetry,
-    observation: crate::request_builder::LogicalRequestObservation,
+    observation: crate::agent::request_builder::LogicalRequestObservation,
 }
 
 pub(crate) struct ResolvedTurnDriver<'a, F, E, A> {
@@ -474,11 +482,14 @@ where
         }
         let parts = assistant_history_parts_filtered(assistant, allowed_call_ids);
         let has_text = parts.iter().any(
-            |part| matches!(part, crate::protocol_frames::AssistantPart::Text { text } if !text.is_empty()),
+            |part| matches!(part, crate::projection::protocol_frames::AssistantPart::Text { text } if !text.is_empty()),
         );
-        let has_calls = parts
-            .iter()
-            .any(|part| matches!(part, crate::protocol_frames::AssistantPart::ToolCall(_)));
+        let has_calls = parts.iter().any(|part| {
+            matches!(
+                part,
+                crate::projection::protocol_frames::AssistantPart::ToolCall(_)
+            )
+        });
         // The flag tracks that this attempt's assistant output was handled, not that
         // a turn exists.
         self.attempt_assistant_persisted = true;
@@ -568,7 +579,7 @@ where
     Afut: Future<Output = Result<PermissionApproval>> + Send,
 {
     fn prompt_source(&self, segment_id: &str) -> Option<ModelPromptSource> {
-        use crate::request_builder::prompt_plan::{PromptSegmentContent, PromptSegmentRole};
+        use crate::agent::request_builder::prompt_plan::{PromptSegmentContent, PromptSegmentRole};
 
         let segment = self
             .prepared
@@ -604,7 +615,8 @@ where
             .iter()
             .rev()
             .find_map(|frame| {
-                let crate::protocol_frames::ProtocolFrameItem::AssistantTurn { .. } = &frame.item
+                let crate::projection::protocol_frames::ProtocolFrameItem::AssistantTurn { .. } =
+                    &frame.item
                 else {
                     return None;
                 };
@@ -863,7 +875,7 @@ where
                 .map_err(preparation_failure)?;
         turn.protected_start_index = prepared.protected_start_index;
         let model = self.agent.active_model_metadata();
-        let project = |plan: &crate::request_builder::prompt_plan::PromptPlan| {
+        let project = |plan: &crate::agent::request_builder::prompt_plan::PromptPlan| {
             model_request_from_prompt_plan(route, &model, plan, &tools)
                 .map_err(|error| runtime_failure(crate::model::FailurePhase::Prepare, error))
         };
@@ -878,8 +890,8 @@ where
                 project(&stable)
             })
             .transpose()?;
-        let restore = crate::redact::installed().and_then(|redactor| {
-            crate::redact::session_restore_map(&redactor, self.agent.session_id())
+        let restore = crate::session::redact::installed().and_then(|redactor| {
+            crate::session::redact::session_restore_map(&redactor, self.agent.session_id())
         });
         let request = context.prepare(&input, stable_input.as_ref(), restore)?;
         let inspection = request.inspection();
@@ -1192,9 +1204,9 @@ where
                     runtime_failure(crate::model::FailurePhase::Finish, error),
                 )
             })?;
-        let text = crate::protocol_frames::assistant_parts_text(&assistant_history_parts(
-            &partial.assistant,
-        ))
+        let text = crate::projection::protocol_frames::assistant_parts_text(
+            &assistant_history_parts(&partial.assistant),
+        )
         .unwrap_or_default();
         let pending = pending_ordered.iter().cloned().collect::<BTreeMap<_, _>>();
         Ok(build_stream_interrupt_continuation(&text, &pending))
@@ -1259,7 +1271,7 @@ async fn prepare_protocol_stream_request<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &mut AgentTurnContext,
-    tool_definitions: &[crate::request_builder::ToolSpec],
+    tool_definitions: &[crate::agent::request_builder::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
 where
@@ -1274,7 +1286,7 @@ async fn prepare_canonical_protocol_stream_request<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &mut AgentTurnContext,
-    tool_definitions: &[crate::request_builder::ToolSpec],
+    tool_definitions: &[crate::agent::request_builder::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
 where
@@ -1346,7 +1358,7 @@ pub(super) async fn prepare_canonical_protocol_stream_request_for_test<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &mut AgentTurnContext,
-    tool_definitions: &[crate::request_builder::ToolSpec],
+    tool_definitions: &[crate::agent::request_builder::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
 where
@@ -1361,7 +1373,7 @@ async fn compact_for_request_pressure<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &mut AgentTurnContext,
-    tool_definitions: &[crate::request_builder::ToolSpec],
+    tool_definitions: &[crate::agent::request_builder::ToolSpec],
     on_event: &mut E,
 ) -> Result<crate::agent::compaction::PreparedRequestBuild>
 where
@@ -1386,13 +1398,14 @@ fn build_oneshot_request(
     model_id: &str,
     model: ModelRequestMetadata,
     prelude: &[PromptMessage],
-    user_content: &crate::user_content::UserMessageContent,
+    user_content: &crate::projection::user_content::UserMessageContent,
     redact: bool,
-) -> Result<crate::request_builder::BuildResult> {
+) -> Result<crate::agent::request_builder::BuildResult> {
     let mut snapshot = RuntimeSnapshot::new("helper-oneshot");
-    let frames = crate::protocol_frames::history_items_to_frames(&[HistoryItem::user_content(
-        user_content.clone(),
-    )]);
+    let frames =
+        crate::projection::protocol_frames::history_items_to_frames(&[HistoryItem::user_content(
+            user_content.clone(),
+        )]);
     for (ordinal, frame) in frames.into_iter().enumerate() {
         let stable_key = frame.stable_prompt_key();
         let runtime_frame = RuntimeFrame::new(
@@ -1432,7 +1445,7 @@ pub(super) fn preflight_resolved_oneshot_text_request(
     model: ModelRequestMetadata,
     prelude: &[PromptMessage],
     user_text: &str,
-) -> Result<crate::request_builder::BuildResult> {
+) -> Result<crate::agent::request_builder::BuildResult> {
     prepare_resolved_oneshot_request(
         route,
         model,
@@ -1452,7 +1465,7 @@ pub(super) fn prepare_resolved_oneshot_request<'route>(
     decorator: Option<&crate::model::decorator::FakeRequestDecorator>,
     redact: bool,
 ) -> Result<(
-    crate::request_builder::BuildResult,
+    crate::agent::request_builder::BuildResult,
     ModelPreparedRequest<'route>,
 )> {
     model.supports_reasoning = false;
@@ -1562,5 +1575,5 @@ where
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/agent/protocol_stream/integration_tests.rs"]
+#[path = "../../tests/internal/agent/protocol_stream/protocol_stream_integration_tests.rs"]
 mod integration_tests;

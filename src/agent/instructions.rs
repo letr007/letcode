@@ -1,6 +1,6 @@
 use super::Agent;
+use crate::agent::request_builder::PromptMessage;
 use crate::guidance::instructions::Instruction;
-use crate::request_builder::PromptMessage;
 
 impl Agent {
     pub(crate) fn install_instructions(&mut self, files: &[Instruction]) {

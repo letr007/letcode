@@ -47,7 +47,7 @@ letcode 提供可选的客户端特征仿真机制（Fake / Request Disguise）�
 
 ## 源码索引
 
-- `src/fake.rs`：实现客户端特征仿真模型、宿主环境检测与请求元数据添加。
-- `src/agent/protocol_stream.rs`：在普通回合请求准备流程中连接装饰器。
-- `src/command.rs` 解析 `/fake` 命令，`src/session/command.rs` 定义会话命令及其处理时机。
+- `src/model/fake.rs` 实现客户端特征仿真模型、宿主环境检测与请求元数据添加。
+- `src/agent/protocol_stream.rs` 在普通回合请求准备流程中连接装饰器。
+- `src/frontend/command.rs` 解析 `/fake` 命令，`src/session/command.rs` 定义会话命令及其处理时机。
 - `src/configuration/fake.rs` 解析 `[fake]` 配置。

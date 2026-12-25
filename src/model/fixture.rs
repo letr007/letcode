@@ -665,7 +665,7 @@ pub(crate) fn synthetic_installation_id() -> String {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/fake/tests.rs"]
+#[path = "../../tests/internal/model/fixture/fixture_tests.rs"]
 mod tests;
 
 pub(crate) mod defaults {

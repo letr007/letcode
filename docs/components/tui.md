@@ -112,23 +112,23 @@ TUI 内置英文和简体中文。
 
 ## 源码索引
 
-- `src/tui/terminal.rs` 管理终端初始化、原始输入模式和终端恢复。
-- `src/tui/runtime.rs` 处理事件、输入动作、弹窗和视图切换。
-- `src/tui/runtime/queue.rs` 显示排队输入和待生效的设置。
-- `src/tui/runtime/child.rs` 切换子会话的只读视图，接收当前子会话的实时输出。
-- `src/tui/runtime/interaction.rs` 管理审批和问答的展示顺序。
-- `src/tui/runtime/history_tree_dialog.rs` 展示历史树条目和节点详情。
-- `src/tui/timeline.rs` 管理时间线条目和事件投影。
-- `src/tui/components/transcript.rs` 负责时间线排版、卡片渲染和虚拟滚动。
-- `src/tui/components/composer.rs` 渲染输入面板和模型、权限信息。
-- `src/tui/components/footer.rs` 渲染执行状态、Token 用量和速率信息。
-- `src/tui/components/sidebar.rs` 渲染上下文用量、MCP 状态和任务清单。
-- `src/tui/help.rs` 管理手册章节和阅读状态。
-- `src/tui/components/help_reader.rs` 渲染帮助面板、目录和正文。
-- `src/tui/input.rs` 映射键盘、鼠标和粘贴事件。
-- `src/command.rs` 定义命令元数据和参数解析。
-- `src/tui/slash.rs` 匹配命令补全条目。
-- `src/tui/markdown.rs`、`src/tui/math.rs` 和 `src/tui/mermaid/` 渲染 Markdown、公式和图表。
-- `src/tui/i18n.rs` 提供界面翻译。
-- `src/tui/theme.rs` 和 `src/tui/theme_file.rs` 管理内置与外部主题。
-- `src/tui/components/delegation_card.rs` 渲染子会话的结构化委派卡片。
+- `src/frontend/tui/terminal.rs` 管理终端初始化、原始输入模式和终端恢复。
+- `src/frontend/tui/runtime.rs` 处理事件、输入动作、弹窗和视图切换。
+- `src/frontend/tui/runtime/queue.rs` 显示排队输入和待生效的设置。
+- `src/frontend/tui/runtime/child.rs` 切换子会话的只读视图，接收当前子会话的实时输出。
+- `src/frontend/tui/runtime/interaction.rs` 管理审批和问答的展示顺序。
+- `src/frontend/tui/runtime/history_tree_dialog.rs` 展示历史树条目和节点详情。
+- `src/frontend/tui/timeline.rs` 管理时间线条目和事件投影。
+- `src/frontend/tui/components/transcript.rs` 负责时间线排版、卡片渲染和虚拟滚动。
+- `src/frontend/tui/components/composer.rs` 渲染输入面板和模型、权限信息。
+- `src/frontend/tui/components/footer.rs` 渲染执行状态、Token 用量和速率信息。
+- `src/frontend/tui/components/sidebar.rs` 渲染上下文用量、MCP 状态和任务清单。
+- `src/frontend/tui/help.rs` 管理手册章节和阅读状态。
+- `src/frontend/tui/components/help_reader.rs` 渲染帮助面板、目录和正文。
+- `src/frontend/tui/input.rs` 映射键盘、鼠标和粘贴事件。
+- `src/frontend/command.rs` 定义命令元数据和参数解析。
+- `src/frontend/tui/slash.rs` 匹配命令补全条目。
+- `src/frontend/tui/markdown.rs`、`src/frontend/tui/math.rs` 和 `src/frontend/tui/mermaid/` 渲染 Markdown、公式和图表。
+- `src/frontend/tui/i18n.rs` 提供界面翻译。
+- `src/frontend/tui/theme.rs` 和 `src/frontend/tui/theme_file.rs` 管理内置与外部主题。
+- `src/frontend/tui/components/delegation_card.rs` 渲染子会话的结构化委派卡片。

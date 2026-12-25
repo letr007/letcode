@@ -429,15 +429,23 @@ SessionManager 从 EventStore 的[会话索引](storage.md#会话发现索引)�
 - `src/session/subscription.rs` 维护会话视图，按发布顺序向订阅方交付事件。
 - `src/session/queue.rs` 定义输入、设置变更和配置更新在队列中的表示。
 - `src/session/output.rs` 保留生成中的回复和推理，为每次工具调用和每条用户 Shell 命令维护输出窗口。
-- `src/session/engine.rs` 处理会话命令和执行事件。
+- `src/session/engine.rs` 启动会话引擎，连接命令通道、事件订阅和配置订阅。
+- `src/session/engine/control.rs` 维护待执行命令的顺序，处理撤回、中断和关闭。
+- `src/session/engine/runtime.rs` 持有会话的运行资源，在会话空闲时分派命令。
+- `src/session/engine/runtime/turn.rs` 驱动当前回合，响应执行中的命令，在迭代边界处理排队输入和后台结果。
+- `src/session/engine/runtime/replacement.rs` 处理会话切换，清理原实例的任务，接入新实例的交互与工具。
+- `src/session/engine/runtime/routing.rs` 应用配置快照、主模型和专家模型设置。
 - `src/session/child.rs` 按主会话登记子会话实例，向直接父会话和主会话报告进度与交互请求。
 - `src/session/interaction.rs` 管理审批和问答，校验并交付答复，通知各端结束等待。
 - `src/session/engine/config_reload.rs` 处理配置热重载、指纹比对与路由重装逻辑。
+- `src/session/tasks/delivery.rs` 记录待交付的后台结果，判断结果能否进入当前回合或唤醒空闲会话。
 - `src/session/tasks/view.rs` 按所属会话跟踪后台 Shell 和子代理的运行状态。
 - `src/session/tasks/model_shell.rs` 登记模型发起的 Shell 任务，管理等待、取消和完成通知。
 - `src/session/tasks/user_shell.rs` 处理用户直接提交的 Shell 命令。
 - `src/session/scheduler.rs` 调度迭代，跟踪迭代次数、工具调用次数和恢复次数。
-- `src/session/runner.rs` 转换回合执行事件，处理交互并接收子代理事件。
+- `src/session/runner.rs` 准备回合输入，处理交互并接收子代理事件。
+- `src/session/runner/feedback.rs` 接收 Agent 事件，提交日志并发布会话更新。
+- `src/session/interrupt.rs` 根据活动回合和挂起调用生成中断记录。
 - `src/session/journal.rs` 提交回合开始事务，将 Agent 事件写入会话日志。
 - `src/session/recorder.rs` 跟踪当前分支、活动回合和未结束的工具调用。
 - `src/session/navigation.rs` 根据游标位置决定是否创建子分支。

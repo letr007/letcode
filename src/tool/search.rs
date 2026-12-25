@@ -459,5 +459,5 @@ async fn present_counts(
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/tool/search/tests.rs"]
+#[path = "../../tests/internal/tool/search/search_tests.rs"]
 mod tests;

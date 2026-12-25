@@ -1,5 +1,5 @@
 use super::*;
-use crate::fake::{FakeIdentity, FakeRequestContext};
+use crate::model::fake::{FakeIdentity, FakeRequestContext};
 use std::collections::BTreeMap;
 
 fn request(protocol: &str, body: Value) -> PreparedHttpRequest {
@@ -28,7 +28,7 @@ fn codex_context() -> FakeRequestContext {
 fn claude_context() -> FakeRequestContext {
     FakeRequestContext::Claude(FakeIdentity::new("fake-installation").claude_turn_context(
         &crate::configuration::FakeConfig::default(),
-        crate::permission::PermissionMode::Auto,
+        crate::session::permission::PermissionMode::Auto,
     ))
 }
 

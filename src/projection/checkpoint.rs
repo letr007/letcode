@@ -5,13 +5,13 @@ use super::{
     resolve_branch_context, restore_history_projection, runtime_projection_records,
 };
 #[cfg(test)]
-use crate::context_view::{self, ContextBlockKind, ContextBlockSource};
+use crate::agent::request_builder::HistoryItem;
 #[cfg(test)]
 use crate::event_store::LogicalCheckpointSourceSpanV1;
 use crate::event_store::{LogicalCheckpointAuditSourceV1, LogicalCheckpointEventV1};
-use crate::protocol_frames::analyze_history_items;
 #[cfg(test)]
-use crate::request_builder::HistoryItem;
+use crate::projection::context_view::{self, ContextBlockKind, ContextBlockSource};
+use crate::projection::protocol_frames::analyze_history_items;
 use serde::Serialize;
 #[cfg(test)]
 use sha2::{Digest, Sha256};
@@ -136,10 +136,8 @@ pub(crate) fn validate_logical_checkpoint_candidate(
     });
     let protocol = analyze_history_items(&items, start)?;
     ensure!(
-        protocol
-            .tool_call_groups
-            .iter()
-            .all(|group| group.status != crate::protocol_frames::ToolCallGroupStatus::Incomplete),
+        protocol.tool_call_groups.iter().all(|group| group.status
+            != crate::projection::protocol_frames::ToolCallGroupStatus::Incomplete),
         "logical checkpoint requires complete protocol groups"
     );
     let expected = checkpoint_spans_from_history(&closed);
@@ -219,7 +217,7 @@ pub(crate) fn prepare_logical_checkpoint_candidate(
     let protocol = analyze_history_items(&history_items, start)?;
     ensure!(
         protocol.tool_call_groups.iter().all(|group| {
-            group.status != crate::protocol_frames::ToolCallGroupStatus::Incomplete
+            group.status != crate::projection::protocol_frames::ToolCallGroupStatus::Incomplete
         }),
         "logical checkpoint requires complete protocol groups"
     );
@@ -714,7 +712,7 @@ fn current_workflow_item(
         let matches = groups
             .iter()
             .filter(|group| {
-                group.name == crate::tool_names::TOOL_WORKFLOW_TODOS
+                group.name == crate::tool::names::TOOL_WORKFLOW_TODOS
                     && group.assistant_sequence <= record.sequence
                     && record.sequence <= group.finished_sequence
             })

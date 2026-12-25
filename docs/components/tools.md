@@ -17,6 +17,7 @@ Tool 按操作定义接口，Session 提供实现。每个处理器只取得执�
 
 | 工具 | 处理器请求的操作 | Session 的职责 |
 | --- | --- | --- |
+| `peer__discover`、`peer__send` | 发现本机的其他主会话，向指定地址发送消息 | Session 维护本机注册信息和通信连接，按地址把消息交给目标实例 |
 | `question` | 提交问题并等待答复 | [Interaction](session.md#审批与问答) 管理待处理请求，返回用户答复 |
 | `context__search`、`context__expand` | 按会话、分支和游标检索历史或展开原文 | SessionManager 通过[会话查询](session.md#会话查询)取得指定范围的已提交记录和投影 |
 | `shell__output`、`shell__wait`、`shell__cancel` | 读取输出、等待或取消后台命令 | [Tasks](session.md#任务归属与等待) 按 `TaskId` 定位任务，管理等待方，通过执行句柄读取输出或请求取消 |
@@ -108,14 +109,16 @@ Tool 报告操作的执行状态。已执行（`Executed`）表示处理器运�
 ## 源码索引
 
 - `src/tool/registry.rs` 注册工具，按作用域提供目录，分发流式调用。
+- `src/tool/peer.rs` 定义本机会话发现和消息发送接口。
+- `src/tool/context_history.rs` 在 SessionManager 返回的历史条目中检索和展开原文。
 - `src/tool/classification.rs` 定义工具类别和调用作用域。
 - `src/tool/prepare.rs` 解析调用参数，为权限判定和实际执行准备同一组目标资源。
 - `src/tool/subagent.rs` 生成当前会话可用的委派和任务控制工具定义，解析调用参数。
 - `src/tool/delegation.rs` 规范化委派输入，检查操作路径的作用域。
-- `src/tool/fs.rs`、`src/tool/apply_patch.rs`：提供文件系统操作与代码补丁处理器。
+- `src/tool/fs.rs`、`src/tool/apply_patch.rs` 提供文件系统操作与代码补丁处理器。
 - `src/tool/command.rs` 执行命令，捕获输出，处理超时和进程清理。
 - `src/tool/background.rs` 提供 Shell 执行句柄，保存后台命令的输出窗口。
-- `src/tool/workflow.rs`、`src/tool/memory.rs`、`src/tool/config_validate.rs`：实现待办事项、项目记忆与配置校验工具。
-- `src/tool/code_analysis.rs`、`src/tool/search.rs`：提供代码语法树分析与文本搜索工具。
-- `src/tool/git.rs`、`src/tool/web_fetch.rs`、`src/tool/question.rs`：实现版本控制、网页拉取与交互提问工具。
-- `src/subagent/pool.rs`、`src/session/subagent_delegate.rs`：管理子代理任务池与控制工具行为。
+- `src/tool/workflow.rs`、`src/tool/memory.rs`、`src/tool/config_validate.rs` 实现待办事项、项目记忆与配置校验工具。
+- `src/tool/code_analysis.rs`、`src/tool/search.rs` 提供代码语法树分析与文本搜索工具。
+- `src/tool/git.rs`、`src/tool/web_fetch.rs`、`src/tool/question.rs` 实现版本控制、网页拉取与交互提问工具。
+- `src/session/subagent/pool.rs`、`src/session/runner/subagent_delegate.rs` 管理子代理任务池与控制工具行为。

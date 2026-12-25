@@ -1,6 +1,6 @@
 use super::*;
 #[cfg(test)]
-use crate::protocol_frames::analyze_history_items;
+use crate::projection::protocol_frames::analyze_history_items;
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 
@@ -19,7 +19,7 @@ enum PressureAdmissionError {
 
 pub(super) struct PreparedRequestBuild {
     pub(super) protected_start_index: usize,
-    pub(super) build: crate::request_builder::BuildResult,
+    pub(super) build: crate::agent::request_builder::BuildResult,
     /// Retained through physical retries and committed at the send boundary.
     pub(super) epoch_preview: super::ActiveEpochPreview,
 }
@@ -33,7 +33,7 @@ struct PreparedCompaction {
 #[cfg(test)]
 struct PreparedLocalCompaction {
     current_turn_start_index: Option<usize>,
-    runtime_snapshot: crate::runtime_context::RuntimeSnapshot,
+    runtime_snapshot: crate::projection::runtime_context::RuntimeSnapshot,
 }
 
 pub(super) async fn compact_session_stream_async<E, Efut, S>(
@@ -68,7 +68,7 @@ pub(super) fn compact_for_request_pressure<'a, E, Efut>(
     agent: &'a mut Agent,
     protocol: ApiProtocol,
     turn: &'a AgentTurnContext,
-    tool_definitions: &'a [crate::request_builder::ToolSpec],
+    tool_definitions: &'a [crate::agent::request_builder::ToolSpec],
     on_event: &'a mut E,
 ) -> BoxFuture<'a, Result<PreparedRequestBuild>>
 where
@@ -196,8 +196,10 @@ where
         .turn
         .current_turn_start_index
         .and_then(|start| (start >= cut.cut_end).then(|| 1 + start.saturating_sub(cut.cut_end)));
-    let transcript =
-        crate::protocol_frames::analyze_history_items(&history, current_turn_start_index)?;
+    let transcript = crate::projection::protocol_frames::analyze_history_items(
+        &history,
+        current_turn_start_index,
+    )?;
     let protocol_frames = compacted_protocol_frames(agent, &transcript.frames, &cut)?;
     let mut runtime_snapshot = agent.rebuilt_runtime_snapshot_from_protocol_frames(
         &protocol_frames,
@@ -230,9 +232,9 @@ where
 #[cfg(test)]
 fn compacted_protocol_frames(
     agent: &Agent,
-    candidate_frames: &[crate::protocol_frames::ProtocolFrame],
+    candidate_frames: &[crate::projection::protocol_frames::ProtocolFrame],
     cut: &super::history_compact::TurnCut,
-) -> Result<Vec<crate::protocol_frames::ProtocolFrame>> {
+) -> Result<Vec<crate::projection::protocol_frames::ProtocolFrame>> {
     let live_frames = agent.active_protocol_frames();
     let live_history = agent.active_history_items();
     anyhow::ensure!(
@@ -259,8 +261,8 @@ fn compacted_protocol_frames(
 
 #[cfg(test)]
 fn inherit_protocol_identity(
-    candidate: Option<&mut crate::protocol_frames::ProtocolFrame>,
-    retained: Option<&crate::protocol_frames::ProtocolFrame>,
+    candidate: Option<&mut crate::projection::protocol_frames::ProtocolFrame>,
+    retained: Option<&crate::projection::protocol_frames::ProtocolFrame>,
 ) -> Result<()> {
     let candidate =
         candidate.ok_or_else(|| anyhow::anyhow!("missing compacted candidate frame"))?;
@@ -302,7 +304,7 @@ fn pressure_successor_request(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &AgentTurnContext,
-    tool_definitions: &[crate::request_builder::ToolSpec],
+    tool_definitions: &[crate::agent::request_builder::ToolSpec],
 ) -> Result<PreparedRequestBuild> {
     let epoch_preview = turn.preview(agent, protocol, tool_definitions)?;
     Ok(PreparedRequestBuild {
@@ -319,7 +321,7 @@ pub(super) async fn compact_for_request_pressure_with_callback(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &AgentTurnContext,
-    tool_definitions: &[crate::request_builder::ToolSpec],
+    tool_definitions: &[crate::agent::request_builder::ToolSpec],
     on_event: &mut EventCallback<'_>,
 ) -> Result<PreparedRequestBuild>
 where
@@ -519,7 +521,7 @@ pub(super) async fn prepare_request_build<E, Efut>(
     agent: &mut Agent,
     protocol: ApiProtocol,
     turn: &AgentTurnContext,
-    tool_definitions: &[crate::request_builder::ToolSpec],
+    tool_definitions: &[crate::agent::request_builder::ToolSpec],
     on_event: &mut E,
 ) -> Result<PreparedRequestBuild>
 where
@@ -551,13 +553,15 @@ pub(super) fn is_recognized_request_budget_overflow(error: &anyhow::Error) -> bo
 fn fit_compaction_cut_to_summary_budget(
     agent: &Agent,
     live_history: &[HistoryItem],
-    transcript: &crate::protocol_frames::ProtocolTranscript,
+    transcript: &crate::projection::protocol_frames::ProtocolTranscript,
     planned: &super::history_compact::TurnCut,
 ) -> Result<Option<super::history_compact::TurnCut>> {
     let base_start = planned.cut_end.saturating_sub(planned.prefix.len());
     let boundaries = (base_start + 1..=planned.cut_end)
         .filter(|boundary| {
-            crate::protocol_frames::is_canonical_compaction_boundary(transcript, *boundary)
+            crate::projection::protocol_frames::is_canonical_compaction_boundary(
+                transcript, *boundary,
+            )
         })
         .collect::<Vec<_>>();
     if boundaries.is_empty() {
@@ -961,5 +965,5 @@ fn truncate_for_compaction(text: &str, max_chars: usize, marker: &str) -> String
 mod transaction_tests;
 
 #[cfg(test)]
-#[path = "../../tests/internal/agent/compaction/integration_tests.rs"]
+#[path = "../../tests/internal/agent/compaction/compaction_integration_tests.rs"]
 mod integration_tests;

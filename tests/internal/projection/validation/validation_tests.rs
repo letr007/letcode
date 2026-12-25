@@ -1,15 +1,15 @@
 //! History validation replay equivalence and source-scope tests.
 
 use super::*;
+use crate::projection::user_content::UserMessageContent;
 use crate::projection::{project_runtime_restore_snapshot, restore_session_history_projection};
-use crate::user_content::UserMessageContent;
 
-use crate::context_history::{
+use crate::agent::request_builder::{HistoryItem, HistoryToolCall};
+use crate::event_store::{InternalContinuationSource, TranscriptAssistantTurn};
+use crate::projection::context_history::{
     HistoryApplication, HistoryCompartment, HistoryFact, HistoryFactCategory, HistoryPublication,
     HistorySelection, HistoryTier,
 };
-use crate::event_store::{InternalContinuationSource, TranscriptAssistantTurn};
-use crate::request_builder::{HistoryItem, HistoryToolCall};
 use crate::tool::ToolResult;
 use serde_json::json;
 
@@ -109,7 +109,8 @@ fn history_validation_reuses_published_prefixes() {
         validate_history_event_projection(&mut archive, &history, &record.event).unwrap();
         assert_eq!(
             archive,
-            crate::context_history::HistoryArchive::from_records(&records[..=index]).unwrap()
+            crate::projection::context_history::HistoryArchive::from_records(&records[..=index])
+                .unwrap()
         );
     }
     assert_eq!(cache.total_applied_records, records.len() - 1);
@@ -204,7 +205,7 @@ fn history_validation_rebuilds_for_sibling_branch_sources() {
         let (archive, history) = cache.snapshot(selected);
         assert_eq!(
             archive,
-            crate::context_history::HistoryArchive::from_records(selected).unwrap()
+            crate::projection::context_history::HistoryArchive::from_records(selected).unwrap()
         );
         assert!(archive.publications.contains_key(branch));
         assert!(!archive.publications.contains_key(excluded));
@@ -255,7 +256,7 @@ fn history_snapshot_normalization_preserves_pending_tool_state() {
     );
     state.apply_record(&completed);
     let (_, complete) = state.snapshot();
-    assert!(complete.iter().any(|entry| matches!(&entry.item, HistoryItem::AssistantTurn { parts, .. } if crate::protocol_frames::assistant_parts_calls(parts).any(|call| call.call_id == "read"))));
+    assert!(complete.iter().any(|entry| matches!(&entry.item, HistoryItem::AssistantTurn { parts, .. } if crate::projection::protocol_frames::assistant_parts_calls(parts).any(|call| call.call_id == "read"))));
     assert!(complete.iter().any(
         |entry| matches!(&entry.item, HistoryItem::ToolOutput { call_id, .. } if call_id == "read")
     ));
@@ -302,7 +303,7 @@ fn history_snapshot_normalization_preserves_pending_tool_state() {
         format!("{view:?}"),
         format!("{:?}", restore_history_projection(&records))
     );
-    crate::protocol_frames::validate_history_items_complete(
+    crate::projection::protocol_frames::validate_history_items_complete(
         &view.into_iter().map(|entry| entry.item).collect::<Vec<_>>(),
         None,
     )
@@ -324,7 +325,7 @@ fn history_snapshot_places_a_completion_recorded_while_a_tool_call_was_open() {
                 text: None,
                 reasoning_content: None,
                 reasoning_wire: None,
-                calls: vec![crate::request_builder::HistoryToolCall {
+                calls: vec![crate::agent::request_builder::HistoryToolCall {
                     call_id: "wait".into(),
                     name: "agent__wait".into(),
                     arguments_json: "{}".into(),
@@ -364,7 +365,7 @@ fn history_snapshot_places_a_completion_recorded_while_a_tool_call_was_open() {
         .position(|item| matches!(item, HistoryItem::InternalContinuation { .. }))
         .expect("completion notice");
     assert!(output < notice, "{history:?}");
-    crate::protocol_frames::validate_history_items_complete(&history, None)
+    crate::projection::protocol_frames::validate_history_items_complete(&history, None)
         .expect("a following turn is accepted");
 }
 
@@ -380,7 +381,7 @@ fn history_application_retires_published_sources_recorded_inside_a_tool_group() 
         entry(
             1,
             TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-                parts: vec![crate::protocol_frames::AssistantPart::ToolCall(
+                parts: vec![crate::projection::protocol_frames::AssistantPart::ToolCall(
                     call.clone(),
                 )],
             }),
@@ -411,7 +412,7 @@ fn history_application_retires_published_sources_recorded_inside_a_tool_group() 
         entry(
             5,
             TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-                parts: vec![crate::protocol_frames::AssistantPart::Text {
+                parts: vec![crate::projection::protocol_frames::AssistantPart::Text {
                     text: "continue".into(),
                 }],
             }),
@@ -463,7 +464,7 @@ fn history_application_retires_published_sources_recorded_inside_a_tool_group() 
         }
         other => panic!("unexpected replay: {other:?}"),
     }
-    crate::protocol_frames::validate_history_items_complete(&history, None)
+    crate::projection::protocol_frames::validate_history_items_complete(&history, None)
         .expect("the retained tail replays as a complete protocol prefix");
 }
 
@@ -474,7 +475,7 @@ fn history_application_retires_a_prefix_containing_a_synthesized_source() {
         entry(
             1,
             TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
-                parts: vec![crate::protocol_frames::AssistantPart::ToolCall(
+                parts: vec![crate::projection::protocol_frames::AssistantPart::ToolCall(
                     HistoryToolCall {
                         call_id: "call-1".into(),
                         name: "shell__exec".into(),

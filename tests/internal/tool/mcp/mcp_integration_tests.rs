@@ -139,7 +139,7 @@ async fn mcp_names_keep_builtin_tools_and_delegations_distinct() {
             ToolPermissionClass::Unknown
         );
         assert!(registry.specs().iter().any(|spec| {
-            spec.name == name && spec.origin == crate::request_builder::ToolOrigin::Mcp
+            spec.name == name && spec.origin == crate::agent::request_builder::ToolOrigin::Mcp
         }));
     }
 }

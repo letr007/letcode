@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::fast_mode::FastModeTier;
+use crate::session::fast_mode::FastModeTier;
 
 use super::ResolvedModelRoute;
 

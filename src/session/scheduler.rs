@@ -4,8 +4,8 @@ use crate::configuration::SubmitWhileRunning;
 use crate::event_store::{SubagentRunSummary, TurnStartedEvent};
 use crate::model::runtime::ModelTurnContext;
 use crate::model::{FailureKind, FailurePhase, ModelFailure, ResolvedModelRoute};
-use crate::permission::{PermissionApproval, PermissionRequest};
-use crate::user_content::UserMessageContent;
+use crate::projection::user_content::UserMessageContent;
+use crate::session::permission::{PermissionApproval, PermissionRequest};
 
 use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -103,7 +103,7 @@ impl TurnBoundaries {
 pub(crate) struct Scheduler<'a> {
     updates: &'a Mutex<TurnUpdates>,
     members: Option<Arc<dyn SubagentDelegate>>,
-    redactor: Option<Arc<crate::redact::Redactor>>,
+    redactor: Option<Arc<crate::session::redact::Redactor>>,
     boundaries: Option<TurnBoundaries>,
     max_iterations: usize,
     max_tool_calls: Option<usize>,

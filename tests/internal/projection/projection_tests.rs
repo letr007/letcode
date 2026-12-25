@@ -1,27 +1,29 @@
 use super::checkpoint::{CoveredCallGroup, validate_current_fact_provenance};
 use super::runtime::snapshot_for_context_view_for_test as snapshot_for_context_view;
 use super::*;
+use crate::agent::request_builder::{HistoryItem, HistoryToolCall};
 use crate::agent::{CompactionCheckpoint, CompactionFileOperations, ContextCompactionEvent};
 use crate::agent::{ToolExecutionSummaryEvent, TurnStartedEvent, ValidationAdvisory};
-use crate::context_history::HistoryApplication;
-use crate::context_tree::ContextNodeId;
-use crate::context_tree::ContextNodeStatus;
-use crate::context_view::{
-    ContextBlock, ContextBlockId, ContextBlockKind, ContextBlockSource, ContextViewOperation,
-    ContextViewProjection, ContextViewState, ProtectedReason,
-};
 use crate::event_store::LogicalCheckpointRetainedItemV1;
 use crate::event_store::{
     LogicalCheckpointAuditSourceV1, LogicalCheckpointEventV1, LogicalCheckpointSourceSpanV1,
     ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord,
 };
-use crate::protocol_frames::history_items_from_frames;
-use crate::protocol_frames::{analyze_history_items, history_items_to_frames};
-use crate::request_builder::{HistoryItem, HistoryToolCall};
-use crate::runtime_context::RuntimeSnapshot;
-use crate::runtime_context::{FrameVisibility, RuntimeFrameId, RuntimeFrameKind, SourceSpan};
+use crate::projection::context_history::HistoryApplication;
+use crate::projection::context_tree::state::ContextNodeId;
+use crate::projection::context_tree::state::ContextNodeStatus;
+use crate::projection::context_view::{
+    ContextBlock, ContextBlockId, ContextBlockKind, ContextBlockSource, ContextViewOperation,
+    ContextViewProjection, ContextViewState, ProtectedReason,
+};
+use crate::projection::protocol_frames::history_items_from_frames;
+use crate::projection::protocol_frames::{analyze_history_items, history_items_to_frames};
+use crate::projection::runtime_context::RuntimeSnapshot;
+use crate::projection::runtime_context::{
+    FrameVisibility, RuntimeFrameId, RuntimeFrameKind, SourceSpan,
+};
+use crate::projection::user_content::UserMessageContent;
 use crate::tool::ToolResult;
-use crate::user_content::UserMessageContent;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -598,7 +600,7 @@ fn explicit_leaf_truncates_future_records() {
     assert!(matches!(
         snapshot.history.as_slice(),
         [HistoryItem::UserMessage { .. }, HistoryItem::AssistantTurn { parts, .. }]
-            if crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("visible")
+            if crate::projection::protocol_frames::assistant_parts_text(parts).as_deref() == Some("visible")
     ));
 }
 
@@ -1080,15 +1082,15 @@ fn legacy_tool_start_does_not_merge_into_preceding_text_assistant_turn() {
             HistoryItem::AssistantTurn { parts, .. },
             HistoryItem::AssistantTurn { parts: call_parts, .. },
             HistoryItem::ToolOutput { call_id, .. },
-        ] if crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("answer")
-            && crate::protocol_frames::assistant_parts_calls(parts).next().is_none()
-            && crate::protocol_frames::assistant_parts_calls(call_parts)
+        ] if crate::projection::protocol_frames::assistant_parts_text(parts).as_deref() == Some("answer")
+            && crate::projection::protocol_frames::assistant_parts_calls(parts).next().is_none()
+            && crate::projection::protocol_frames::assistant_parts_calls(call_parts)
                 .map(|call| call.call_id.as_str())
                 .collect::<Vec<_>>()
                 == ["call-1"]
             && call_id == "call-1"
     ));
-    crate::protocol_frames::validate_history_items_complete(&restored, None)
+    crate::projection::protocol_frames::validate_history_items_complete(&restored, None)
         .expect("legacy tool start remains a separate complete group");
 }
 
@@ -1151,14 +1153,14 @@ fn legacy_cancelled_tool_call_restores_as_terminal_output() {
         if call_id == "call-1" && output_json == r#"{"status":"cancelled","summary":"user cancelled"}"#)
     );
     restored.push(HistoryItem::user("new prompt"));
-    crate::protocol_frames::validate_history_items_complete(&restored, None)
+    crate::projection::protocol_frames::validate_history_items_complete(&restored, None)
         .expect("cancelled legacy call is terminal");
 }
 
 #[test]
 fn early_tool_start_and_committed_batch_restore_one_call_group() {
     use crate::event_store::{InternalContinuationSource, TranscriptAssistantTurn};
-    use crate::protocol_frames::AssistantPart;
+    use crate::projection::protocol_frames::AssistantPart;
 
     let call = |id: &str| HistoryToolCall {
         call_id: id.into(),
@@ -1271,7 +1273,7 @@ fn early_tool_start_and_committed_batch_restore_one_call_group() {
         ] if denied == "denied" && output_json.contains("denied") && second == "second"
             && cancellation.contains("cancelled") && first == "first"
     ));
-    crate::protocol_frames::validate_history_items_complete(&restored, None)
+    crate::projection::protocol_frames::validate_history_items_complete(&restored, None)
         .expect("the complete batch precedes interleaved messages");
 }
 
@@ -1311,7 +1313,7 @@ fn cancelled_durable_multi_call_batch_restores_every_terminal_output() {
     let restored = restore_session_history_projection(&records);
     assert!(
         matches!(restored.first(), Some(HistoryItem::AssistantTurn { parts, .. })
-            if crate::protocol_frames::assistant_parts_calls(parts).count() == 2)
+            if crate::projection::protocol_frames::assistant_parts_calls(parts).count() == 2)
     );
     assert_eq!(
         restored
@@ -1320,7 +1322,7 @@ fn cancelled_durable_multi_call_batch_restores_every_terminal_output() {
             .count(),
         2
     );
-    crate::protocol_frames::validate_history_items_complete(&restored, None)
+    crate::projection::protocol_frames::validate_history_items_complete(&restored, None)
         .expect("all cancelled batch calls have terminal outputs");
 }
 
@@ -1431,7 +1433,7 @@ fn active_context_projection_matches_the_full_runtime_snapshot() {
 
     assert_eq!(
         active,
-        crate::runtime_context::RuntimeActiveContext::try_from(&full.snapshot)
+        crate::projection::runtime_context::RuntimeActiveContext::try_from(&full.snapshot)
             .expect("snapshot context")
     );
 }
@@ -1983,7 +1985,7 @@ fn standalone_projection_rejects_branch_scoped_content_without_its_journal() {
         .filter(|record| record.context_branch_id.as_deref() == Some("child"))
         .collect::<Vec<_>>();
 
-    assert!(crate::context_view::project_context_view(&selected_content).is_err());
+    assert!(crate::projection::context_view::project_context_view(&selected_content).is_err());
 }
 
 #[test]
@@ -2330,7 +2332,7 @@ fn checkpoint_and_compaction_preserve_active_frames_and_retire_closed_artifacts(
         .map(|frame| frame.runtime_frame_id)
         .collect::<Vec<_>>();
     assert!(before.snapshot.active_history_items().iter().any(
-        |item| matches!(item, HistoryItem::AssistantTurn { parts, .. } if crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("active segment"))
+        |item| matches!(item, HistoryItem::AssistantTurn { parts, .. } if crate::projection::protocol_frames::assistant_parts_text(parts).as_deref() == Some("active segment"))
     ));
     assert_eq!(
         active_ids,
@@ -2408,7 +2410,7 @@ fn replay_derived_compaction_retires_context_without_persisted_spans() {
 
     assert!(runtime.snapshot.frames.iter().any(|frame| {
         frame.kind == RuntimeFrameKind::ContextBlock
-            && frame.visibility == crate::runtime_context::FrameVisibility::Retired
+            && frame.visibility == crate::projection::runtime_context::FrameVisibility::Retired
             && frame
                 .provenance
                 .source_span
@@ -2435,7 +2437,7 @@ fn old_transcripts_have_exact_history_and_runtime_projection_without_checkpoints
             3,
             TranscriptEvent::ToolCallStarted {
                 call_id: "call".into(),
-                name: crate::tool_names::TOOL_FS_READ.into(),
+                name: crate::tool::names::TOOL_FS_READ.into(),
                 args: json!({"path": "src/lib.rs"}),
             },
         ),
@@ -2443,9 +2445,9 @@ fn old_transcripts_have_exact_history_and_runtime_projection_without_checkpoints
             4,
             TranscriptEvent::ToolCallFinished {
                 call_id: "call".into(),
-                name: crate::tool_names::TOOL_FS_READ.into(),
+                name: crate::tool::names::TOOL_FS_READ.into(),
                 ok: true,
-                output: ToolResult::ok(crate::tool_names::TOOL_FS_READ, json!({"content": "ok"})),
+                output: ToolResult::ok(crate::tool::names::TOOL_FS_READ, json!({"content": "ok"})),
             },
         ),
     ];
@@ -3040,7 +3042,7 @@ fn redaction_state_marks_content_at_creation() {
         .filter(|frame| {
             matches!(
                 frame.protocol,
-                Some(crate::protocol_frames::ProtocolFrameItem::UserMessage { .. })
+                Some(crate::projection::protocol_frames::ProtocolFrameItem::UserMessage { .. })
             )
         })
         .map(|frame| frame.provenance.redaction_eligible)

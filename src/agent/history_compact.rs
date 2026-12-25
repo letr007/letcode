@@ -1,9 +1,9 @@
+use crate::agent::request_builder::{HistoryItem, estimate_history_item_tokens};
 #[cfg(test)]
-use crate::protocol_frames::analyze_history_items;
-use crate::protocol_frames::{
+use crate::projection::protocol_frames::analyze_history_items;
+use crate::projection::protocol_frames::{
     ProtocolTranscript, ToolCallGroupStatus, canonical_compaction_boundary_with_transcript,
 };
-use crate::request_builder::{HistoryItem, estimate_history_item_tokens};
 use anyhow::Result;
 #[cfg(test)]
 use anyhow::bail;
@@ -115,5 +115,5 @@ pub(crate) fn compose_with_summary(
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/agent/history_compact/tests.rs"]
+#[path = "../../tests/internal/agent/history_compact/history_compact_tests.rs"]
 mod tests;

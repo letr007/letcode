@@ -19,7 +19,7 @@ struct QuestionTool;
 #[async_trait]
 impl ToolHandler for QuestionTool {
     fn name(&self) -> &'static str {
-        crate::tool_names::TOOL_QUESTION
+        crate::tool::names::TOOL_QUESTION
     }
 
     fn description(&self) -> &'static str {

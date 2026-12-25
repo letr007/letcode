@@ -1,8 +1,8 @@
 use super::*;
-use crate::protocol_frames::{AssistantPart, ProtocolFrame, ProtocolToolCall};
-use crate::request_builder::prompt_plan::{PromptPlanBuildInput, build_prompt_plan};
-use crate::request_builder::{HistoryItem, PromptMessage};
-use crate::runtime_context::RuntimeSnapshot;
+use crate::agent::request_builder::prompt_plan::{PromptPlanBuildInput, build_prompt_plan};
+use crate::agent::request_builder::{HistoryItem, PromptMessage};
+use crate::projection::protocol_frames::{AssistantPart, ProtocolFrame, ProtocolToolCall};
+use crate::projection::runtime_context::RuntimeSnapshot;
 
 fn replay_test_route(protocol: &str) -> ResolvedModelRoute {
     crate::model::RuntimeConfig::from_toml(&format!(
@@ -54,9 +54,9 @@ fn history_replay_preserves_native_state_and_converts_foreign_messages() {
         };
         let history = vec![
             HistoryItem::UserMessage {
-                content: crate::user_content::UserMessageContent::new(
+                content: crate::projection::user_content::UserMessageContent::new(
                     "question",
-                    vec![crate::user_content::UserAttachment::from_bytes(
+                    vec![crate::projection::user_content::UserAttachment::from_bytes(
                         "image",
                         "image/png",
                         b"png",
@@ -194,8 +194,8 @@ fn history_replay_preserves_native_state_and_converts_foreign_messages() {
 
 #[test]
 fn disabled_parallel_tool_calls_stay_off_the_wire() {
-    use crate::request_builder::{TestRequestBuilderInput, build_test_request};
-    use crate::user_content::UserMessageContent;
+    use crate::agent::request_builder::{TestRequestBuilderInput, build_test_request};
+    use crate::projection::user_content::UserMessageContent;
 
     let history = vec![HistoryItem::user_content(UserMessageContent::new(
         "hello",
@@ -231,8 +231,8 @@ fn disabled_parallel_tool_calls_stay_off_the_wire() {
 
 #[test]
 fn image_budget_and_wire_content_follow_route_capabilities() {
-    use crate::request_builder::{TestRequestBuilderInput, build_test_request};
-    use crate::user_content::{UserAttachment, UserMessageContent};
+    use crate::agent::request_builder::{TestRequestBuilderInput, build_test_request};
+    use crate::projection::user_content::{UserAttachment, UserMessageContent};
 
     let image = UserAttachment::from_bytes("frame.png", "image/png", b"png");
     let history = vec![
@@ -364,10 +364,11 @@ fn projection_preserves_replay_tools_images_and_cache_boundary() {
         r#"[{"type":"thinking","thinking":"plan","signature":"signed"}]"#,
     )
     .unwrap();
-    let image = crate::user_content::UserAttachment::from_bytes("image", "image/png", b"png");
+    let image =
+        crate::projection::user_content::UserAttachment::from_bytes("image", "image/png", b"png");
     let history = vec![
         HistoryItem::UserMessage {
-            content: crate::user_content::UserMessageContent::new("hello", vec![image]),
+            content: crate::projection::user_content::UserMessageContent::new("hello", vec![image]),
         },
         HistoryItem::AssistantTurn {
             parts: vec![
@@ -444,7 +445,7 @@ base_url = "https://example.invalid/v1"
             description: "search".into(),
             parameters: serde_json::json!({"type":"object"}),
             strict: true,
-            origin: crate::request_builder::ToolOrigin::Builtin,
+            origin: crate::agent::request_builder::ToolOrigin::Builtin,
         }],
     )
     .unwrap();
@@ -467,7 +468,7 @@ base_url = "https://example.invalid/v1"
 
 #[test]
 fn selected_skills_are_blocks_in_their_user_message() {
-    let project = |content: crate::user_content::UserMessageContent| {
+    let project = |content: crate::projection::user_content::UserMessageContent| {
         let frames = vec![ProtocolFrame::from_history_item(
             0,
             &HistoryItem::UserMessage { content },
@@ -489,20 +490,21 @@ fn selected_skills_are_blocks_in_their_user_message() {
         .unwrap()
     };
 
-    let mut selected = crate::user_content::UserMessageContent::default()
+    let mut selected = crate::projection::user_content::UserMessageContent::default()
         .with_selected_skills(vec!["demo".into(), "second".into()]);
     selected.skill_material = vec![
-        crate::user_content::UserSkillMaterial {
+        crate::projection::user_content::UserSkillMaterial {
             name: "demo".into(),
             content: Some("first body".into()),
         },
-        crate::user_content::UserSkillMaterial {
+        crate::projection::user_content::UserSkillMaterial {
             name: "second".into(),
             content: Some("second body".into()),
         },
     ];
     for text in ["", "check this"] {
-        selected.replace_parts(crate::user_content::UserMessageContent::from(text).parts());
+        selected
+            .replace_parts(crate::projection::user_content::UserMessageContent::from(text).parts());
         let request = project(selected.clone());
         let mut user_messages = request
             .messages
@@ -528,7 +530,10 @@ fn selected_skills_are_blocks_in_their_user_message() {
                 && message.content == [ContentPart::Text("[Skill: demo]".into())])
     );
 
-    let request = project(crate::user_content::UserMessageContent::new("", vec![]));
+    let request = project(crate::projection::user_content::UserMessageContent::new(
+        "",
+        vec![],
+    ));
     assert!(
         request
             .messages
@@ -539,12 +544,13 @@ fn selected_skills_are_blocks_in_their_user_message() {
 
 #[test]
 fn plain_text_attachments_stay_structured_and_inline_at_projection() {
-    let attachment = crate::user_content::UserAttachment::from_bytes(
+    let attachment = crate::projection::user_content::UserAttachment::from_bytes(
         "memtest.log",
         "text/plain",
         b"line 1\nline 2",
     );
-    let content = crate::user_content::UserMessageContent::new("check this", vec![attachment]);
+    let content =
+        crate::projection::user_content::UserMessageContent::new("check this", vec![attachment]);
     assert_eq!(content.text, "check this");
     assert_eq!(content.attachments.len(), 1);
 

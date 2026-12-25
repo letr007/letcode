@@ -1,5 +1,5 @@
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
-use crate::workflow_state::TodoItem;
+use crate::projection::workflow_state::TodoItem;
 
 pub fn restore_latest_todo_snapshot(records: &[TranscriptRecord]) -> Option<Vec<TodoItem>> {
     let items = records

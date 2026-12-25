@@ -1,5 +1,5 @@
-use crate::permission::PermissionMode;
-use crate::permission::review::{REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
+use crate::session::permission::PermissionMode;
+use crate::session::permission::review::{REVIEW_INSTRUCTIONS, REVIEW_OUTCOME_CRITERIA};
 use crate::tool::ToolScope;
 #[cfg(test)]
 use crate::tool::subagent::SUBAGENT_CATALOG;
@@ -92,7 +92,7 @@ impl AgentTemplate {
         let mut template = Self::read_only(
             "historian",
             "后台历史整理",
-            crate::historian::HISTORIAN_PROMPT,
+            crate::agent::historian::HISTORIAN_PROMPT,
         );
         template.timeout_secs = Some(600);
         template.max_tool_calls = Some(0);
@@ -155,5 +155,5 @@ impl AgentTemplate {
 pub struct AgentFactory;
 
 #[cfg(test)]
-#[path = "../../tests/internal/agent/catalog/tests.rs"]
+#[path = "../../tests/internal/agent/catalog/catalog_tests.rs"]
 mod tests;

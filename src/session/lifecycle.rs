@@ -10,8 +10,8 @@ use crate::event_store::{
     ROOT_CONTEXT_BRANCH_ID, read_records, remove_empty_session_file, resolve_session_id,
 };
 use crate::guidance::memory::MemorySnapshot;
+use crate::projection::runtime_context::{RuntimeActiveContext, RuntimeSnapshot};
 use crate::projection::{RuntimeRestoreSnapshot, SessionContextCursor};
-use crate::runtime_context::{RuntimeActiveContext, RuntimeSnapshot};
 use crate::session::TranscriptRecorder;
 use crate::session::restore::project_runtime_restore_snapshot_with_children;
 
@@ -324,5 +324,5 @@ pub fn cleanup_replaced_empty_session(old_path: PathBuf, new_path: &Path) -> Res
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/lifecycle/integration_tests.rs"]
+#[path = "../../tests/internal/session/lifecycle/lifecycle_integration_tests.rs"]
 mod integration_tests;

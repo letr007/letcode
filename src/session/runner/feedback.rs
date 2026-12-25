@@ -263,14 +263,14 @@ pub(crate) fn clear_live_text_before_assistant_persist(
 fn committed_detail(session_id: Option<&str>, event: &AgentEvent) -> Option<SessionTransportEvent> {
     let values = || {
         let id = session_id?;
-        let redactor = crate::redact::installed()?;
-        crate::redact::session_restore_map(&redactor, Some(id))
+        let redactor = crate::session::redact::installed()?;
+        crate::session::redact::session_restore_map(&redactor, Some(id))
     };
     Some(match event {
         AgentEvent::ReasoningDone { item_id, text } => {
             let text = values().map_or_else(
                 || text.clone(),
-                |values| crate::redact::restore_text(&values, text),
+                |values| crate::session::redact::restore_text(&values, text),
             );
             SessionTransportEvent::ReasoningDone(ReasoningDoneEvent::new(item_id, text))
         }
@@ -281,7 +281,7 @@ fn committed_detail(session_id: Option<&str>, event: &AgentEvent) -> Option<Sess
         } => {
             let mut args = args.clone();
             if let Some(values) = values() {
-                crate::redact::restore_value(&values, &mut args);
+                crate::session::redact::restore_value(&values, &mut args);
             }
             SessionTransportEvent::ToolStarted(tool_started_event(
                 call_id.clone(),
@@ -298,10 +298,10 @@ fn committed_detail(session_id: Option<&str>, event: &AgentEvent) -> Option<Sess
             let mut output = output.clone();
             if let Some(values) = values() {
                 if let Some(data) = output.data.as_mut() {
-                    crate::redact::restore_value(&values, data);
+                    crate::session::redact::restore_value(&values, data);
                 }
                 if let Some(error) = output.error.as_mut() {
-                    error.message = crate::redact::restore_text(&values, &error.message);
+                    error.message = crate::session::redact::restore_text(&values, &error.message);
                 }
             }
             SessionTransportEvent::ToolFinished(tool_finished_event(

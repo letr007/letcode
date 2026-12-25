@@ -3,13 +3,14 @@ use super::control::{
 };
 use super::{SessionEngineConfig, compaction, mcp, send_missing_api_key_error};
 use crate::agent::Agent;
-use crate::peer::PeerRuntime;
-use crate::permission::AutoReviewService;
 use crate::session::child_view::ChildView;
 use crate::session::handle::Lease;
 use crate::session::interaction::Interactions;
 use crate::session::navigation::Navigation;
+use crate::session::peer::PeerRuntime;
+use crate::session::permission::AutoReviewService;
 use crate::session::restore::initial_session_metadata;
+use crate::session::subagent::SubagentPool;
 use crate::session::subscription::SessionTransportEventSender;
 use crate::session::tasks::delivery::{BackgroundCompletion, Deliveries};
 use crate::session::tasks::{SessionShellTasks, UserShells, shutdown_shells};
@@ -17,7 +18,6 @@ use crate::session::{
     AgentRunner, ErrorEvent, NoticeEvent, NoticeId, SessionCommand, SessionTransportEvent,
     TranscriptRecorder, TurnOutcome,
 };
-use crate::subagent::SubagentPool;
 use crate::workspace::Workspace;
 use anyhow::{Result, anyhow};
 use indexmap::IndexMap;
@@ -57,7 +57,7 @@ pub(super) async fn run(
     transcript: Arc<Mutex<TranscriptRecorder>>,
     mut config: SessionEngineConfig,
     lease: Lease,
-    jev_reviewer: Option<Arc<dyn crate::permission::AutoReviewService>>,
+    jev_reviewer: Option<Arc<dyn crate::session::permission::AutoReviewService>>,
     control_rx: mpsc::UnboundedReceiver<SessionEngineControl>,
     control_tx: mpsc::UnboundedSender<SessionEngineControl>,
     session_transport_tx: SessionTransportEventSender,
@@ -77,7 +77,7 @@ pub(super) async fn run(
             .mcp_config_path
             .parent()
             .ok_or_else(|| anyhow!("configuration path has no parent directory"))?;
-        let runtime = crate::peer::PeerRuntime::start(
+        let runtime = crate::session::peer::PeerRuntime::start(
             config_dir,
             Some(workspace.root().to_owned()),
             session_id,
@@ -111,20 +111,21 @@ pub(super) async fn run(
     let provider_api_key_hints = Arc::new(Mutex::new(std::mem::take(
         &mut config.provider_api_key_hints,
     )));
-    let auto_review_service: Arc<dyn crate::permission::AutoReviewService> = match jev_reviewer {
-        Some(service) => service,
-        None => Arc::new(crate::session::auto_review::StickyAutoReviewer::new(
-            subagent_runtime.clone(),
-            config.sessions_dir.clone(),
-            Arc::clone(&transcript),
-            Some(crate::session::runner::subagent_event_sender(
-                child_event_tx.clone(),
+    let auto_review_service: Arc<dyn crate::session::permission::AutoReviewService> =
+        match jev_reviewer {
+            Some(service) => service,
+            None => Arc::new(crate::session::auto_review::StickyAutoReviewer::new(
+                subagent_runtime.clone(),
+                config.sessions_dir.clone(),
+                Arc::clone(&transcript),
+                Some(crate::session::runner::subagent_event_sender(
+                    child_event_tx.clone(),
+                )),
+                Arc::clone(&route_api_key_configured),
+                Arc::clone(&provider_api_key_hints),
+                config.api_key_hint.clone(),
             )),
-            Arc::clone(&route_api_key_configured),
-            Arc::clone(&provider_api_key_hints),
-            config.api_key_hint.clone(),
-        )),
-    };
+        };
     agent.set_auto_review_service(Some(Arc::clone(&auto_review_service)));
     agent.historian_runtime = Some(Arc::new(crate::session::historian::historian_runtime(
         subagent_runtime.clone(),
@@ -449,9 +450,9 @@ impl Runtime {
                                 continue;
                             }
                         };
-                    crate::user_content::UserMessageSubmission::new(
-                        crate::subagent::generate_message_id(),
-                        crate::user_content::UserMessageContent::from(message),
+                    crate::projection::user_content::UserMessageSubmission::new(
+                        crate::session::subagent::generate_message_id(),
+                        crate::projection::user_content::UserMessageContent::from(message),
                     )
                 }
                 Request(SessionCommand::SubmitPrompt(prompt)) => prompt,
@@ -503,9 +504,9 @@ impl Runtime {
                     if message.to.session_id != current_session_id {
                         continue;
                     }
-                    crate::user_content::UserMessageSubmission::new(
-                        crate::subagent::generate_message_id(),
-                        crate::user_content::UserMessageContent::from(format!(
+                    crate::projection::user_content::UserMessageSubmission::new(
+                        crate::session::subagent::generate_message_id(),
+                        crate::projection::user_content::UserMessageContent::from(format!(
                             "[Peer message from {}. The source is routing metadata.]\n{}",
                             serde_json::to_string(&message.from).expect("peer address serializes"),
                             message.message,
@@ -522,9 +523,9 @@ impl Runtime {
                 }
                 SessionEngineCommand::ContinueSession(completion) => {
                     continuation = Some(completion);
-                    crate::user_content::UserMessageSubmission::new(
+                    crate::projection::user_content::UserMessageSubmission::new(
                         "internal-continuation",
-                        crate::user_content::UserMessageContent::default(),
+                        crate::projection::user_content::UserMessageContent::default(),
                     )
                 }
                 Request(SessionCommand::Compact) => {

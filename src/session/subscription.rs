@@ -8,10 +8,10 @@ use super::tasks::{SessionTaskKind, SessionTaskStatus, SessionTasks};
 use super::{InteractionId, SessionResumeSource, SessionTransportEvent, TokenUsageEvent};
 use super::{SessionQueue, SessionQueueItem};
 use crate::agent::Agent;
+use crate::agent::request_builder::ModelReasoningEffort;
 use crate::event_store::{TranscriptRecord, unix_timestamp_ms};
-use crate::request_builder::ModelReasoningEffort;
-use crate::runtime_context::RuntimeActiveContext;
-use crate::workflow_state::TodoItem;
+use crate::projection::runtime_context::RuntimeActiveContext;
+use crate::projection::workflow_state::TodoItem;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
@@ -168,8 +168,9 @@ impl SessionView {
                 if session_id == &self.projection.session_id =>
             {
                 self.updated_at_ms = unix_timestamp_ms();
-                self.projection.session_title =
-                    Some(crate::redact::restore_session_text(session_id, title));
+                self.projection.session_title = Some(crate::session::redact::restore_session_text(
+                    session_id, title,
+                ));
             }
             ModelChanged {
                 model_id,

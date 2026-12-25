@@ -1,6 +1,6 @@
 use super::paths::{join_workspace_path, syntactic_outside_workspace_label};
 use super::{ExternalWorkspaceAccess, PermissionResource, path_preview};
-use crate::tool_names;
+use crate::tool::names;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ impl BoundPath {
     pub(super) fn prepare(root: &Path, name: &str, args: &Value) -> Result<Option<Self>> {
         let raw = args.get("path").and_then(Value::as_str);
         let path = match name {
-            tool_names::TOOL_FS_MKDIR => {
+            names::TOOL_FS_MKDIR => {
                 return raw
                     .map(|path| {
                         BoundDirectory::prepare(&join_workspace_path(root, path))
@@ -27,11 +27,11 @@ impl BoundPath {
                     })
                     .transpose();
             }
-            tool_names::TOOL_SEARCH_RG => raw.unwrap_or("."),
-            tool_names::TOOL_FS_READ
-            | tool_names::TOOL_FS_LIST
-            | tool_names::TOOL_CODE_AST_SEARCH
-            | tool_names::TOOL_CODE_AST_REPLACE_PREVIEW => {
+            names::TOOL_SEARCH_RG => raw.unwrap_or("."),
+            names::TOOL_FS_READ
+            | names::TOOL_FS_LIST
+            | names::TOOL_CODE_AST_SEARCH
+            | names::TOOL_CODE_AST_REPLACE_PREVIEW => {
                 let Some(path) = raw else { return Ok(None) };
                 path
             }
@@ -76,7 +76,7 @@ impl BoundPath {
                     path,
                 })
             }
-            Self::Existing(_) if name == tool_names::TOOL_FS_READ && !path.is_dir() => {
+            Self::Existing(_) if name == names::TOOL_FS_READ && !path.is_dir() => {
                 Some(PermissionResource::ExactPath {
                     tool: name.into(),
                     path,

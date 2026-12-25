@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
-use crate::permission::path_preview;
-use crate::tool_names;
+use crate::session::permission::path_preview;
+use crate::tool::names;
 
 use super::paths::{join_workspace_path, outside_new_workspace_path, outside_workspace_label};
 use super::{
@@ -42,7 +42,7 @@ impl NormalizedSubagentInput {
             ));
         }
 
-        if tool_name == tool_names::TOOL_AGENT_EXPLORE {
+        if tool_name == names::TOOL_AGENT_EXPLORE {
             lines.push("模式：仅只读探索。".into());
         }
 
@@ -117,10 +117,10 @@ fn path_under_root(path: &Path, root: &Path) -> bool {
 pub(crate) fn is_delegation_path_scoped_tool(name: &str) -> bool {
     matches!(
         name,
-        tool_names::TOOL_FS_WRITE
-            | tool_names::TOOL_FS_APPEND
-            | tool_names::TOOL_FS_MKDIR
-            | tool_names::TOOL_EDIT_APPLY_PATCH
+        names::TOOL_FS_WRITE
+            | names::TOOL_FS_APPEND
+            | names::TOOL_FS_MKDIR
+            | names::TOOL_EDIT_APPLY_PATCH
     )
 }
 
@@ -137,7 +137,7 @@ pub(crate) fn delegation_scope_denial(
         return None;
     }
 
-    if tool == tool_names::TOOL_EDIT_APPLY_PATCH {
+    if tool == names::TOOL_EDIT_APPLY_PATCH {
         let Some(prepared) = prepared_patch else {
             return Some(
                 "delegated path scope denied: edit__apply_patch missing prepared targets".into(),
@@ -162,7 +162,7 @@ pub(crate) fn delegation_scope_denial(
         return None;
     }
 
-    if matches!(tool, tool_names::TOOL_FS_WRITE | tool_names::TOOL_FS_APPEND) {
+    if matches!(tool, names::TOOL_FS_WRITE | names::TOOL_FS_APPEND) {
         let Some(prepared) = prepared_writable else {
             return Some(format!(
                 "delegated path scope denied: {tool} missing prepared writable leaf"
@@ -304,7 +304,7 @@ pub fn normalize_subagent_input(tool_name: &str, args: &Value) -> Result<Normali
     let owned_paths = optional_trimmed_string_list(args, "owned_paths")?;
     if matches!(
         tool_name,
-        tool_names::TOOL_AGENT_FIXER | tool_names::TOOL_AGENT_GENERAL
+        names::TOOL_AGENT_FIXER | names::TOOL_AGENT_GENERAL
     ) && owned_paths.is_empty()
     {
         bail!("{tool_name} requires non-empty owned_paths for file-level write locking");

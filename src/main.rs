@@ -10,48 +10,26 @@
     clippy::type_complexity
 )]
 
-mod acp;
 mod agent;
-mod cli;
-mod command;
 mod configuration;
-mod context_history;
-mod context_tree;
-mod context_view;
-mod delegation;
 mod event_store;
-mod fake;
-mod fast_mode;
+mod frontend;
 mod guidance;
-mod historian;
 pub(crate) mod model;
 mod observability;
-mod peer;
-mod permission;
 mod projection;
-mod protocol_frames;
-mod redact;
-mod request_builder;
-mod runtime_context;
 mod server;
 mod session;
-mod subagent;
-mod tagged_text;
 mod tool;
-mod tool_format;
-mod tool_names;
-mod tui;
-mod updater;
-mod user_content;
-mod workflow_state;
 mod workspace;
 
+use agent::delegation::supported_agent_names;
 #[cfg(test)]
 use agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory as _};
 use anyhow::{Context, Result, anyhow};
-use cli::{CliOptions, EntryMode, USAGE};
 use configuration::AppConfig;
-use delegation::supported_agent_names;
+use frontend::cli::{CliOptions, EntryMode, USAGE};
+use frontend::tui::runtime::{AvailableExpert, AvailableModel};
 use guidance::Guidance;
 #[cfg(test)]
 use indexmap::IndexMap;
@@ -65,20 +43,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
-use tui::runtime::{AvailableExpert, AvailableModel};
 use workspace::Workspace;
 
 #[tokio::main]
 async fn main() -> Result<()> {
     if env::args().nth(1).as_deref() == Some("__workspace-worker") {
-        return server::run_worker(fast_preferences).await;
+        return server::web::run_worker(fast_preferences).await;
     }
     let options = CliOptions::parse()?;
     dotenvy::dotenv().ok();
     match options.entry_mode {
-        EntryMode::ValidateConfig { path } => return cli::run_config_validate(path),
-        EntryMode::GenerateSchema { check } => return cli::run_generate_schema(check),
-        EntryMode::UpdateModels => return cli::run_update_models().await,
+        EntryMode::ValidateConfig { path } => return frontend::cli::run_config_validate(path),
+        EntryMode::GenerateSchema { check } => return frontend::cli::run_generate_schema(check),
+        EntryMode::UpdateModels => return frontend::cli::run_update_models().await,
         EntryMode::Version => {
             println!("letcode {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -88,7 +65,7 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         EntryMode::Update { check_only } => {
-            return tokio::task::spawn_blocking(move || updater::run(check_only))
+            return tokio::task::spawn_blocking(move || frontend::updater::run(check_only))
                 .await
                 .context("updater task failed")?;
         }
@@ -100,7 +77,9 @@ async fn main() -> Result<()> {
     }
     if !config_path.exists() {
         match options.entry_mode {
-            EntryMode::Tui | EntryMode::Resume { .. } if !tui::setup::run(&config_path)? => {
+            EntryMode::Tui | EntryMode::Resume { .. }
+                if !frontend::tui::setup::run(&config_path)? =>
+            {
                 return Ok(());
             }
             _ => {}
@@ -114,7 +93,7 @@ async fn main() -> Result<()> {
                 EntryMode::Tui | EntryMode::Resume { .. }
             ) =>
         {
-            tui::recover::run(&config_path, &error)?
+            frontend::tui::recover::run(&config_path, &error)?
         }
         Err(error) => return Err(error),
     };
@@ -122,7 +101,7 @@ async fn main() -> Result<()> {
     let snapshot = configuration.snapshot();
     let config = Arc::clone(&snapshot.config);
     observability::init_tracing(&config.global.log_file);
-    redact::install(&config.config_dir, &config.global.sessions_dir);
+    session::redact::install(&config.config_dir, &config.global.sessions_dir);
 
     let workspace = Arc::new(Workspace::open(env::current_dir()?)?);
     let guidance = Arc::new(Guidance::load(
@@ -135,7 +114,8 @@ async fn main() -> Result<()> {
         Arc::clone(&guidance.workspace),
         config.global.sessions_dir.clone(),
     );
-    let mut preferences = tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
+    let mut preferences =
+        frontend::tui::preferences::TuiPreferences::load_from_dir(&config.config_dir);
     let installation_id = match config.fake.identity.installation_id.clone() {
         Some(declared) => declared,
         None => ensure_installation_id(&config.config_dir, &mut preferences)
@@ -149,7 +129,7 @@ async fn main() -> Result<()> {
             fast_preferences,
             false,
         );
-        return acp::run(manager, factory, options.fake_client).await;
+        return server::acp::run(manager, factory, options.fake_client).await;
     }
     let startup = session::SessionStartup {
         snapshot,
@@ -174,9 +154,9 @@ async fn main() -> Result<()> {
     )?;
     match options.entry_mode {
         EntryMode::Cli { prompt, json } => match prompt {
-            Some(prompt) => cli::run_one_shot(engine, projection, prompt, json).await?,
+            Some(prompt) => frontend::cli::run_one_shot(engine, projection, prompt, json).await?,
             None => {
-                cli::run_repl(
+                frontend::cli::run_repl(
                     engine,
                     projection,
                     &config,
@@ -191,7 +171,7 @@ async fn main() -> Result<()> {
                 EntryMode::Resume { session_id } => Some(session_id),
                 _ => None,
             };
-            tui::run_tui(
+            frontend::tui::run_tui(
                 engine,
                 projection,
                 &config,
@@ -235,7 +215,7 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn run_server(cli: &server::ServerCliOptions, config_path: PathBuf) -> Result<()> {
+async fn run_server(cli: &server::web::ServerCliOptions, config_path: PathBuf) -> Result<()> {
     let config_dir = configuration::config_dir_of(&config_path);
     let (server_config, log_file, installation_id) = if config_path.exists() {
         let config = AppConfig::load_from_path(&config_path)?;
@@ -252,37 +232,37 @@ async fn run_server(cli: &server::ServerCliOptions, config_path: PathBuf) -> Res
         )
     };
     observability::init_tracing(&log_file);
-    let settings = server::ResolvedServerSettings::resolve(cli, &server_config)?;
-    let mut preferences = tui::preferences::TuiPreferences::load_from_dir(&config_dir);
+    let settings = server::web::ResolvedServerSettings::resolve(cli, &server_config)?;
+    let mut preferences = frontend::tui::preferences::TuiPreferences::load_from_dir(&config_dir);
     let installation_id = match installation_id {
         Some(id) => id,
         None => ensure_installation_id(&config_dir, &mut preferences)?,
     };
     let language = preferences
         .explicit_language()
-        .unwrap_or_else(tui::i18n::system_language);
-    server::run_supervisor(config_path, settings, installation_id, |startup| {
-        cli::print_server_banner(startup, language);
+        .unwrap_or_else(frontend::tui::i18n::system_language);
+    server::web::run_supervisor(config_path, settings, installation_id, |startup| {
+        frontend::cli::print_server_banner(startup, language);
     })
     .await
 }
 
 fn fast_preferences(config_dir: &Path) -> (Option<String>, bool) {
-    let preferences = tui::preferences::TuiPreferences::load_from_dir(config_dir);
+    let preferences = frontend::tui::preferences::TuiPreferences::load_from_dir(config_dir);
     (preferences.fast_mode_tier, preferences.fast_mode)
 }
 
 fn ensure_installation_id(
     config_dir: &Path,
-    preferences: &mut tui::preferences::TuiPreferences,
+    preferences: &mut frontend::tui::preferences::TuiPreferences,
 ) -> Result<String> {
     let id = preferences.ensure_fake_installation_id();
-    tui::preferences::TuiPreferences::update_in_dir(config_dir, |prefs| {
+    frontend::tui::preferences::TuiPreferences::update_in_dir(config_dir, |prefs| {
         prefs.fake_installation_id = Some(id.clone());
     })?;
     Ok(id)
 }
 
 #[cfg(test)]
-#[path = "../tests/internal/main/tests.rs"]
+#[path = "../tests/internal/main/main_tests.rs"]
 mod tests;

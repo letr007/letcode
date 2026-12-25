@@ -68,7 +68,9 @@ fn append_live_group(
         .append_history_item(HistoryItem::AssistantTurn {
             parts: calls
                 .iter()
-                .map(|call| crate::protocol_frames::AssistantPart::ToolCall(call.clone()))
+                .map(|call| {
+                    crate::projection::protocol_frames::AssistantPart::ToolCall(call.clone())
+                })
                 .collect(),
         })
         .unwrap();
@@ -79,7 +81,7 @@ fn append_live_group(
             calls
                 .clone()
                 .into_iter()
-                .map(crate::protocol_frames::AssistantPart::ToolCall)
+                .map(crate::projection::protocol_frames::AssistantPart::ToolCall)
                 .collect(),
         )
         .unwrap();
@@ -231,13 +233,13 @@ max_output_tokens=4096
                 .unwrap();
             recorder
                 .record_assistant_parts(vec![
-                    crate::protocol_frames::AssistantPart::Reasoning {
+                    crate::projection::protocol_frames::AssistantPart::Reasoning {
                         item_id: None,
                         text: "READABLE-REASONING".into(),
                         replay: None,
                         progress_update: false,
                     },
-                    crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
+                    crate::projection::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                         call_id: "read-1".into(),
                         name: "fs__read".into(),
                         arguments_json: r#"{"path":"parser.rs"}"#.into(),
@@ -277,7 +279,7 @@ max_output_tokens=4096
             agent.reload_runtime_snapshot_from_provider().unwrap();
             let (tx, _rx) = crate::session::runner::SessionTransportEventSender::channel();
             let runtime = Arc::new(crate::session::historian::historian_runtime(
-                crate::subagent::SubagentPool::new(),
+                crate::session::subagent::SubagentPool::new(),
                 directory.path().into(),
                 recorder.clone(),
                 tx,
@@ -363,7 +365,7 @@ max_output_tokens=4096
 
     #[tokio::test]
     async fn one_historian_work_covers_a_bounded_chunk_of_the_uncovered_region() {
-        use crate::request_builder::HistoryToolCall;
+        use crate::agent::request_builder::HistoryToolCall;
         let root = tempfile::tempdir().unwrap();
         let (mut agent, recorder) = agent_with_recorder(root.path());
         {
@@ -375,13 +377,15 @@ max_output_tokens=4096
             for index in 0..40 {
                 let call_id = format!("read-{index}");
                 recorder
-                    .record_assistant_parts(vec![crate::protocol_frames::AssistantPart::ToolCall(
-                        HistoryToolCall {
-                            call_id: call_id.clone(),
-                            name: "fs__read".into(),
-                            arguments_json: r#"{"path":"source.rs"}"#.into(),
-                        },
-                    )])
+                    .record_assistant_parts(vec![
+                        crate::projection::protocol_frames::AssistantPart::ToolCall(
+                            HistoryToolCall {
+                                call_id: call_id.clone(),
+                                name: "fs__read".into(),
+                                arguments_json: r#"{"path":"source.rs"}"#.into(),
+                            },
+                        ),
+                    ])
                     .unwrap();
                 recorder
                     .record_tool_call_finished(
@@ -417,7 +421,7 @@ max_output_tokens=4096
             .and_then(|provenance| provenance.source_id.clone());
         assert_eq!(Some(prepared.source_ids[0].clone()), oldest);
 
-        let publication = crate::historian::parse_publication(
+        let publication = crate::agent::historian::parse_publication(
             &prepared.id,
             &prepared.source_ids,
             &format!(
@@ -496,7 +500,7 @@ max_output_tokens=4096
         assert_eq!(prepared.source_ids, expected);
         assert_eq!(prepared.source_ids.len(), 10);
         assert!(prepared.input.text.contains("unique body first-7"));
-        let mut publication = crate::historian::parse_publication(
+        let mut publication = crate::agent::historian::parse_publication(
             &prepared.id,
             &prepared.source_ids,
             "<episode><end>10</end><title>Inspected sources</title><importance>70</importance><detailed>Detailed result</detailed><compact>Result</compact><anchor>Sources</anchor></episode>",
@@ -529,7 +533,7 @@ max_output_tokens=4096
             Some(&tail.last().unwrap().item)
         );
         let second = work(&agent, true, None).unwrap().unwrap();
-        let publication = crate::historian::parse_publication(
+        let publication = crate::agent::historian::parse_publication(
             &second.id,
             &second.source_ids,
             &format!(
@@ -772,7 +776,7 @@ fallback_to_main = {enabled}
             let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
             if hosted {
                 agent.historian_runtime = Some(Arc::new(crate::session::historian::historian_runtime(
-                    crate::subagent::SubagentPool::new(), dir.path().into(), recorder.clone(), tx,
+                    crate::session::subagent::SubagentPool::new(), dir.path().into(), recorder.clone(), tx,
                     crate::session::child_view::ChildLiveText::default(),
                 )));
             }

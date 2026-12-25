@@ -5,19 +5,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Result, anyhow};
 use serde_json::Value;
 
-use crate::permission::{
+use crate::session::permission::{
     AutoReviewResolution, PermissionApproval, PermissionMode, PermissionRequest, PermissionResource,
 };
 use crate::tool::ExternalWorkspaceAccess;
 use crate::tool::ToolPermissionClass;
-use crate::tool_format::format_tool_call;
-use crate::tool_names;
+use crate::tool::format::format_tool_call;
+use crate::tool::names;
 
 #[derive(Clone, Default)]
 pub(crate) struct SessionAuthorization {
     state: Arc<Mutex<PermissionSessionState>>,
-    pub(crate) reviewer: Option<Arc<dyn crate::permission::AutoReviewService>>,
-    pub(crate) resolution_sink: Option<crate::permission::ResolutionSink>,
+    pub(crate) reviewer: Option<Arc<dyn crate::session::permission::AutoReviewService>>,
+    pub(crate) resolution_sink: Option<crate::session::permission::ResolutionSink>,
 }
 
 pub(crate) struct SessionAuthorizationRequest<'a> {
@@ -443,9 +443,7 @@ impl PermissionPolicy {
     ) -> PermissionDecision {
         match self.mode {
             PermissionMode::Safe => PermissionDecision::Ask,
-            PermissionMode::Default | PermissionMode::Auto
-                if tool == tool_names::TOOL_WEB_FETCH =>
-            {
+            PermissionMode::Default | PermissionMode::Auto if tool == names::TOOL_WEB_FETCH => {
                 PermissionDecision::Ask
             }
             PermissionMode::Default | PermissionMode::Auto => match class {
@@ -464,20 +462,20 @@ impl PermissionPolicy {
 fn is_internal_tool(tool: &str) -> bool {
     matches!(
         tool,
-        tool_names::TOOL_UTIL_ECHO
-            | tool_names::TOOL_QUESTION
-            | tool_names::TOOL_SKILL
-            | tool_names::TOOL_SKILL_RESOURCE_LIST
-            | tool_names::TOOL_SKILL_RESOURCE_READ
-            | tool_names::TOOL_MEMORY_READ
-            | tool_names::TOOL_WORKFLOW_TODOS
-            | tool_names::TOOL_AGENT_JOBS
-            | tool_names::TOOL_AGENT_STATUS
-            | tool_names::TOOL_AGENT_WAIT
-            | tool_names::TOOL_AGENT_CANCEL
-            | tool_names::TOOL_AGENT_SEND
-            | tool_names::TOOL_PEER_DISCOVER
-            | tool_names::TOOL_PEER_SEND
+        names::TOOL_UTIL_ECHO
+            | names::TOOL_QUESTION
+            | names::TOOL_SKILL
+            | names::TOOL_SKILL_RESOURCE_LIST
+            | names::TOOL_SKILL_RESOURCE_READ
+            | names::TOOL_MEMORY_READ
+            | names::TOOL_WORKFLOW_TODOS
+            | names::TOOL_AGENT_JOBS
+            | names::TOOL_AGENT_STATUS
+            | names::TOOL_AGENT_WAIT
+            | names::TOOL_AGENT_CANCEL
+            | names::TOOL_AGENT_SEND
+            | names::TOOL_PEER_DISCOVER
+            | names::TOOL_PEER_SEND
     )
 }
 

@@ -12,7 +12,7 @@ fn incremental_agent_append_matches_cold_rebuild_with_metadata() {
         HistoryItem::user("current request"),
         HistoryItem::AssistantTurn {
             parts: vec![
-                crate::protocol_frames::AssistantPart::Reasoning {
+                crate::projection::protocol_frames::AssistantPart::Reasoning {
                     item_id: None,
                     text: "reasoning".into(),
                     replay: crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(
@@ -20,15 +20,15 @@ fn incremental_agent_append_matches_cold_rebuild_with_metadata() {
                     ),
                     progress_update: false,
                 },
-                crate::protocol_frames::AssistantPart::Text {
+                crate::projection::protocol_frames::AssistantPart::Text {
                     text: "working".into(),
                 },
-                crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
+                crate::projection::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                     call_id: "call-1".into(),
                     name: "fs__read".into(),
                     arguments_json: r#"{"path":"a"}"#.into(),
                 }),
-                crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
+                crate::projection::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                     call_id: "call-2".into(),
                     name: "fs__read".into(),
                     arguments_json: r#"{"path":"b"}"#.into(),

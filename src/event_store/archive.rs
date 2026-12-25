@@ -1127,5 +1127,5 @@ fn now_ms() -> u128 {
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/event_store/archive/integration_tests.rs"]
+#[path = "../../tests/internal/event_store/archive/archive_integration_tests.rs"]
 mod integration_tests;

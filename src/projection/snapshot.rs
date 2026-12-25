@@ -13,16 +13,16 @@ use super::{
     restore_latest_model_projection, restore_latest_todo_snapshot, restore_max_turn_id_projection,
 };
 #[cfg(test)]
-use crate::context_view::{self, ContextViewProjection};
+use crate::agent::request_builder::HistoryItem;
 #[cfg(test)]
 use crate::event_store::ConversationMessage;
 use crate::event_store::{ChildSessionSummary, TranscriptRecord};
-use crate::protocol_frames::ProtocolFrame;
 #[cfg(test)]
-use crate::protocol_frames::history_items_to_frames;
+use crate::projection::context_view::{self, ContextViewProjection};
+use crate::projection::protocol_frames::ProtocolFrame;
 #[cfg(test)]
-use crate::request_builder::HistoryItem;
-use crate::runtime_context::RuntimeSnapshot;
+use crate::projection::protocol_frames::history_items_to_frames;
+use crate::projection::runtime_context::RuntimeSnapshot;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SessionContextCursor {
@@ -92,7 +92,7 @@ pub(crate) fn project_context_view(
 pub(crate) fn project_context_tree_for_active_branch(
     records: &[TranscriptRecord],
     current_branch_id: Option<&str>,
-) -> anyhow::Result<crate::context_tree::ContextTreeState> {
+) -> anyhow::Result<crate::projection::context_tree::state::ContextTreeState> {
     let resolved = resolve_branch_context(
         records,
         SessionContextCursor {
@@ -159,11 +159,11 @@ pub(crate) fn project_runtime_active_context(
     session_id: &str,
     records: &[TranscriptRecord],
     cursor: SessionContextCursor,
-) -> anyhow::Result<crate::runtime_context::RuntimeActiveContext> {
+) -> anyhow::Result<crate::projection::runtime_context::RuntimeActiveContext> {
     let resolved = resolve_branch_context(records, cursor)?;
     let context = runtime::RuntimeContextProjection::build(records, &resolved)?;
 
-    Ok(crate::runtime_context::RuntimeActiveContext {
+    Ok(crate::projection::runtime_context::RuntimeActiveContext {
         session_id: session_id.to_string(),
         leaf_sequence: resolved.leaf_sequence,
         context_scope_revision: context_scope_revision(records, &resolved),

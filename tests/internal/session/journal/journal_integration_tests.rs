@@ -214,11 +214,12 @@ fn early_tool_execution_restores_after_completion_or_interruption() {
             crate::agent::TurnStartedEvent { turn_id: 1 },
         )
         .unwrap();
-        let calls = ["early-1", "early-2"].map(|id| crate::request_builder::HistoryToolCall {
-            call_id: id.into(),
-            name: "lookup".into(),
-            arguments_json: "{}".into(),
-        });
+        let calls =
+            ["early-1", "early-2"].map(|id| crate::agent::request_builder::HistoryToolCall {
+                call_id: id.into(),
+                name: "lookup".into(),
+                arguments_json: "{}".into(),
+            });
         for call in &calls {
             persist_agent_event(
                 &mut recorder,
@@ -234,17 +235,17 @@ fn early_tool_execution_restores_after_completion_or_interruption() {
             &mut recorder,
             &AgentEvent::AssistantToolCallBatch {
                 parts: vec![
-                    crate::protocol_frames::AssistantPart::Reasoning {
+                    crate::projection::protocol_frames::AssistantPart::Reasoning {
                         item_id: None,
                         text: "Read both inputs".into(),
                         replay: None,
                         progress_update: false,
                     },
-                    crate::protocol_frames::AssistantPart::Text {
+                    crate::projection::protocol_frames::AssistantPart::Text {
                         text: "Inspecting".into(),
                     },
-                    crate::protocol_frames::AssistantPart::ToolCall(calls[0].clone()),
-                    crate::protocol_frames::AssistantPart::ToolCall(calls[1].clone()),
+                    crate::projection::protocol_frames::AssistantPart::ToolCall(calls[0].clone()),
+                    crate::projection::protocol_frames::AssistantPart::ToolCall(calls[1].clone()),
                 ],
             },
         )
@@ -274,30 +275,33 @@ fn early_tool_execution_restores_after_completion_or_interruption() {
             history
                 .iter()
                 .filter(|item| matches!(item,
-                    crate::request_builder::HistoryItem::AssistantTurn { parts, .. }
-                        if crate::protocol_frames::assistant_parts_calls(parts).next().is_some()
+                    crate::agent::request_builder::HistoryItem::AssistantTurn { parts, .. }
+                        if crate::projection::protocol_frames::assistant_parts_calls(parts).next().is_some()
                 ))
                 .count(),
             1
         );
         assert!(history.iter().any(|item| matches!(item,
-                crate::request_builder::HistoryItem::AssistantTurn { parts, .. }
-                    if crate::protocol_frames::assistant_parts_text(parts).as_deref() == Some("Inspecting")
-                        && crate::protocol_frames::assistant_parts_reasoning(parts) == "Read both inputs"
-                        && crate::protocol_frames::assistant_parts_calls(parts).count() == 2
+                crate::agent::request_builder::HistoryItem::AssistantTurn { parts, .. }
+                    if crate::projection::protocol_frames::assistant_parts_text(parts).as_deref() == Some("Inspecting")
+                        && crate::projection::protocol_frames::assistant_parts_reasoning(parts) == "Read both inputs"
+                        && crate::projection::protocol_frames::assistant_parts_calls(parts).count() == 2
             )));
         assert_eq!(
             history
                 .iter()
                 .filter(|item| matches!(
                     item,
-                    crate::request_builder::HistoryItem::ToolOutput { .. }
+                    crate::agent::request_builder::HistoryItem::ToolOutput { .. }
                 ))
                 .count(),
             2
         );
-        history.push(crate::request_builder::HistoryItem::user("next prompt"));
-        crate::protocol_frames::validate_history_items_complete(&history, None).unwrap();
+        history.push(crate::agent::request_builder::HistoryItem::user(
+            "next prompt",
+        ));
+        crate::projection::protocol_frames::validate_history_items_complete(&history, None)
+            .unwrap();
     }
 }
 
@@ -306,7 +310,7 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
     let mut recorder = recorder("assistant-tool-reasoning");
     let mut event = AgentEvent::AssistantToolCallBatch {
         parts: vec![
-            crate::protocol_frames::AssistantPart::Reasoning {
+            crate::projection::protocol_frames::AssistantPart::Reasoning {
                 item_id: None,
                 text: "inspect the requested file".into(),
                 replay: Some(
@@ -317,8 +321,8 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
                 ),
                 progress_update: false,
             },
-            crate::protocol_frames::AssistantPart::ToolCall(
-                crate::request_builder::HistoryToolCall {
+            crate::projection::protocol_frames::AssistantPart::ToolCall(
+                crate::agent::request_builder::HistoryToolCall {
                     call_id: "call-1".into(),
                     name: "fs__read".into(),
                     arguments_json: r#"{"path":"src/main.rs"}"#.into(),
@@ -332,13 +336,13 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
     };
     parts.insert(
         1,
-        crate::protocol_frames::AssistantPart::Text {
+        crate::projection::protocol_frames::AssistantPart::Text {
             text: "checking".into(),
         },
     );
     parts.insert(
         2,
-        crate::protocol_frames::AssistantPart::Reasoning {
+        crate::projection::protocol_frames::AssistantPart::Reasoning {
             item_id: Some("r2".into()),
             text: String::new(),
             replay: crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(
@@ -367,7 +371,7 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
             if turn.display_reasoning() == "inspect the requested file"
                 && turn.parts.iter().any(|part| matches!(
                     part,
-                    crate::protocol_frames::AssistantPart::Reasoning {
+                    crate::projection::protocol_frames::AssistantPart::Reasoning {
                         replay: Some(state),
                         ..
                     } if state
@@ -389,8 +393,8 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
     assert!(matches!(
         restore_session_history(&records).expect("restore history").as_slice(),
         [
-            crate::request_builder::HistoryItem::AssistantTurn { parts, .. },
-            crate::request_builder::HistoryItem::ToolOutput { .. }
+            crate::agent::request_builder::HistoryItem::AssistantTurn { parts, .. },
+            crate::agent::request_builder::HistoryItem::ToolOutput { .. }
         ] if parts == &expected_parts
     ));
 }

@@ -7,13 +7,13 @@ use crate::agent::Agent;
 use crate::configuration::ModelRoute;
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::guidance::memory::MemorySnapshot;
-use crate::permission::PermissionMode;
 use crate::projection::{
     RuntimeRestoreSnapshot, SessionContextCursor, project_recorded_runtime_restore_snapshot,
     project_runtime_restore_snapshot, resolve_branch_records,
 };
 use crate::session::child_view::list_child_sessions_for_parent;
 use crate::session::lifecycle::{cleanup_replaced_empty_session, replace_live_transcript};
+use crate::session::permission::PermissionMode;
 use crate::session::{TranscriptRecorder, sync_recorder_branch};
 
 /// Attempts to open a transcript whose archive state may change while a
@@ -95,7 +95,7 @@ fn project_recorded_resume_snapshot(
 /// Session-owned resume package: records + restore snapshot + open recorder
 /// with legacy branch adopted. Agent restore remains the caller's job.
 pub struct PreparedResume {
-    pub(super) swarm: Option<crate::subagent::swarm::SwarmSnapshot>,
+    pub(super) swarm: Option<crate::session::subagent::swarm::SwarmSnapshot>,
     pub session_id: String,
     pub subagents_policy: crate::configuration::SubagentsConfig,
     pub snapshot: RuntimeRestoreSnapshot,
@@ -148,7 +148,10 @@ pub fn prepare_resume_package(
     let (records, mut recorder) = load_and_open_for_resume(sessions_dir, &session_id)?;
     let subagents_policy = crate::projection::restore_subagents_policy(&records)?;
     let swarm = if subagents_policy.mode == crate::configuration::SubagentMode::Swarm {
-        Some(crate::subagent::swarm::project(sessions_dir, &records)?)
+        Some(crate::session::subagent::swarm::project(
+            sessions_dir,
+            &records,
+        )?)
     } else {
         None
     };
@@ -210,7 +213,7 @@ impl PreparedRestoredRoute {
     pub(crate) fn candidate_session_usage_with_composition(
         &self,
         agent: &Agent,
-        runtime_snapshot: &crate::runtime_context::RuntimeSnapshot,
+        runtime_snapshot: &crate::projection::runtime_context::RuntimeSnapshot,
         memory_snapshot: Option<&MemorySnapshot>,
     ) -> Result<(
         crate::agent::TokenUsageEstimate,
@@ -241,7 +244,7 @@ impl PreparedRestoredRoute {
 pub(crate) fn prepare_restored_fast_mode(
     agent: &Agent,
     route: Option<&PreparedRestoredRoute>,
-) -> Option<crate::fast_mode::PreparedFastModeDisable> {
+) -> Option<crate::session::fast_mode::PreparedFastModeDisable> {
     match route {
         Some(PreparedRestoredRoute::Prepared { route, .. }) => {
             agent.prepare_fast_disable_for_route(route.resolved_route())
@@ -346,10 +349,10 @@ pub(crate) fn apply_restored_model_route(
 pub struct PreparedRoutedResumeInstall {
     prepared: PreparedResume,
     route: Option<PreparedRestoredRoute>,
-    runtime_snapshot: crate::runtime_context::RuntimeSnapshot,
+    runtime_snapshot: crate::projection::runtime_context::RuntimeSnapshot,
     memory_snapshot: Option<MemorySnapshot>,
     token_usage: crate::session::event::TokenUsageEvent,
-    prepared_fast_mode_disable: Option<crate::fast_mode::PreparedFastModeDisable>,
+    prepared_fast_mode_disable: Option<crate::session::fast_mode::PreparedFastModeDisable>,
     old_path: std::path::PathBuf,
     new_path: std::path::PathBuf,
 }
@@ -496,7 +499,7 @@ pub(crate) fn session_title_from_records(records: &[TranscriptRecord]) -> Option
     records.iter().rev().find_map(|record| match &record.event {
         TranscriptEvent::SessionTitle { title } => Some(
             session_id
-                .map(|session_id| crate::redact::restore_session_text(session_id, title))
+                .map(|session_id| crate::session::redact::restore_session_text(session_id, title))
                 .unwrap_or_else(|| title.clone()),
         ),
         _ => None,
@@ -517,14 +520,14 @@ pub(crate) fn initial_session_metadata(
 
 pub(crate) fn restored_redacted_messages(
     session_id: &str,
-    frames: &[crate::protocol_frames::ProtocolFrame],
+    frames: &[crate::projection::protocol_frames::ProtocolFrame],
 ) -> Vec<crate::agent::ConversationMessage> {
     let mut messages = restored_messages_from_protocol_frames(frames);
-    if let Some(values) = crate::redact::installed()
-        .and_then(|redactor| crate::redact::session_restore_map(&redactor, Some(session_id)))
-    {
+    if let Some(values) = crate::session::redact::installed().and_then(|redactor| {
+        crate::session::redact::session_restore_map(&redactor, Some(session_id))
+    }) {
         for message in &mut messages {
-            message.content = crate::redact::restore_text(&values, &message.content);
+            message.content = crate::session::redact::restore_text(&values, &message.content);
         }
     }
     messages
@@ -532,30 +535,30 @@ pub(crate) fn restored_redacted_messages(
 
 /// Timeline-facing conversation messages restored from protocol frames.
 pub fn restored_messages_from_protocol_frames(
-    protocol_frames: &[crate::protocol_frames::ProtocolFrame],
+    protocol_frames: &[crate::projection::protocol_frames::ProtocolFrame],
 ) -> Vec<crate::agent::ConversationMessage> {
-    crate::protocol_frames::history_items_from_frames(protocol_frames)
+    crate::projection::protocol_frames::history_items_from_frames(protocol_frames)
         .into_iter()
         .filter_map(|item| match item {
-            crate::request_builder::HistoryItem::ContextSummary { text } => {
+            crate::agent::request_builder::HistoryItem::ContextSummary { text } => {
                 Some(crate::agent::ConversationMessage {
                     role: crate::agent::ConversationRole::Summary,
                     content: text,
                 })
             }
-            crate::request_builder::HistoryItem::UserMessage { content } => {
+            crate::agent::request_builder::HistoryItem::UserMessage { content } => {
                 Some(crate::agent::ConversationMessage {
                     role: crate::agent::ConversationRole::User,
                     content: content.display_text(),
                 })
             }
-            crate::request_builder::HistoryItem::InternalContinuation { text } => {
+            crate::agent::request_builder::HistoryItem::InternalContinuation { text } => {
                 Some(crate::agent::ConversationMessage {
                     role: crate::agent::ConversationRole::User,
                     content: text,
                 })
             }
-            item @ crate::request_builder::HistoryItem::AssistantTurn { .. } => item
+            item @ crate::agent::request_builder::HistoryItem::AssistantTurn { .. } => item
                 .assistant_text()
                 .map(|content| crate::agent::ConversationMessage {
                     role: crate::agent::ConversationRole::Assistant,
@@ -573,7 +576,7 @@ pub fn restored_messages_from_protocol_frames(
 pub fn restored_session_token_usage(
     agent: &Agent,
     model_id: &str,
-    runtime_snapshot: &crate::runtime_context::RuntimeSnapshot,
+    runtime_snapshot: &crate::projection::runtime_context::RuntimeSnapshot,
 ) -> Result<crate::session::event::TokenUsageEvent> {
     let (usage, prompt_composition) = agent.candidate_session_usage_with_composition(
         model_id,
@@ -598,5 +601,5 @@ fn restored_usage_event(
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/restore/integration_tests.rs"]
+#[path = "../../tests/internal/session/restore/restore_integration_tests.rs"]
 mod integration_tests;

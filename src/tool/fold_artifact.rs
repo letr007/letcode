@@ -87,7 +87,7 @@ pub(super) fn is_trusted_artifact_path(
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/tool/fold_artifact/tests.rs"]
+#[path = "../../tests/internal/tool/fold_artifact/fold_artifact_tests.rs"]
 mod tests;
 
 /// Promote built-in folded outputs before their tool result enters the journal.

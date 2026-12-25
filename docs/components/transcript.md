@@ -251,4 +251,4 @@ Projection 根据分支创建事件重建分支拓扑。会话级事件对所有
 - `src/projection/turn.rs` 按分支跟踪活动回合和待完成的工具调用。
 - `src/projection/job_board.rs` 按委派标识重建任务看板，按子会话标识汇总摘要。
 - `src/session/restore.rs` 校验恢复数据包、检查路由可用性并执行记录器切换。
-- `src/protocol_frames.rs` 定义协议历史项、不透明重放状态和协议兼容性作用域。
+- `src/projection/protocol_frames.rs` 定义协议历史项、不透明重放状态和协议兼容性作用域。

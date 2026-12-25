@@ -9,7 +9,7 @@ mod session_index;
 mod summary;
 mod writer;
 
-pub use crate::runtime_context::{HistoryArchive, HistoryPublication};
+pub use crate::projection::runtime_context::{HistoryArchive, HistoryPublication};
 pub(crate) use catalog::{TranscriptFile, transcript_files};
 #[cfg(test)]
 pub(crate) use files::read_child_session_records;
@@ -43,7 +43,7 @@ pub use summary::{
     sort_child_session_summaries,
 };
 
-pub(crate) use crate::context_tree::ROOT_CONTEXT_BRANCH_ID;
+pub(crate) use crate::projection::context_tree::state::ROOT_CONTEXT_BRANCH_ID;
 #[cfg(test)]
 pub use journal::read_resumable_records;
 #[cfg(test)]
@@ -66,15 +66,15 @@ pub(crate) use tests::sync_failing_sink;
 pub(crate) use writer::{EventTransaction, EventWriter, TranscriptWriterLock};
 
 #[cfg(test)]
-use crate::context_tree::{
+use crate::agent::request_builder::{HistoryItem, HistoryToolCall};
+#[cfg(test)]
+use crate::projection::context_tree::state::{
     ContextBlockRef, ContextNodeId, ContextNodeStatus, ContextSourceRef, ContextTreeOp,
 };
 #[cfg(test)]
-use crate::request_builder::{HistoryItem, HistoryToolCall};
+use crate::projection::user_content::UserMessageContent;
 #[cfg(test)]
-use crate::user_content::UserMessageContent;
-#[cfg(test)]
-use crate::workflow_state::TodoItem;
+use crate::projection::workflow_state::TodoItem;
 pub(crate) use files::unix_timestamp_ms;
 #[cfg(test)]
 use serde_json::Value;

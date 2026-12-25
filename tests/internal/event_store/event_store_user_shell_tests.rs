@@ -1,6 +1,6 @@
 use super::*;
+use crate::agent::request_builder::HistoryItem;
 use crate::projection::restore_session_history;
-use crate::request_builder::HistoryItem;
 use crate::session::TranscriptRecorder;
 use crate::tool::command::ShellResult;
 use serde_json::json;
@@ -84,7 +84,7 @@ fn user_shell_events_persist_and_project_as_one_history_frame() {
     assert!(!record_is_user_message(finished));
 
     let history = restore_session_history(&records).expect("history restores");
-    crate::protocol_frames::validate_history_items_complete(&history, None)
+    crate::projection::protocol_frames::validate_history_items_complete(&history, None)
         .expect("history stays protocol valid");
 
     let shell_positions = history

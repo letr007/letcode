@@ -9,63 +9,61 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{debug, warn};
 
+use crate::agent::request_builder::{
+    HistoryItem, HistoryToolCall, ModelReasoningEffort, ModelRequestMetadata, PromptMessage,
+    PromptMessageOrigin, ProtectedContextPolicy, RequestBuilderInput, SelectedPromptRequestInput,
+    build_request_for_usage_estimate, build_request_from_selected_prompt,
+    build_request_with_policy, effective_input_budget_tokens, observe_logical_request,
+};
 use crate::configuration::{
     ApiProtocol, CompactionConfig, ModelRoute, ProviderConfig, RetryConfig,
 };
 use crate::event_store::ROOT_CONTEXT_BRANCH_ID;
 use crate::guidance::skills::{SkillCard, SkillRegistry};
 use crate::model::{ResolvedModelRoute, ResolvedRuntimeCatalog};
-use crate::permission::{PermissionApproval, PermissionMode, PermissionRequest};
-use crate::request_builder::{
-    HistoryItem, HistoryToolCall, ModelReasoningEffort, ModelRequestMetadata, PromptMessage,
-    PromptMessageOrigin, ProtectedContextPolicy, RequestBuilderInput, SelectedPromptRequestInput,
-    build_request_for_usage_estimate, build_request_from_selected_prompt,
-    build_request_with_policy, effective_input_budget_tokens, observe_logical_request,
-};
-use crate::runtime_context::{
+use crate::projection::runtime_context::{
     FrameVisibility, RuntimeFrame, RuntimeFrameIdSeed, RuntimeFrameKind, RuntimeFrameProvenance,
     RuntimeSnapshot, RuntimeSource, SourceSpan,
 };
+use crate::projection::user_content::UserMessageContent;
 use crate::session::authorization::SessionAuthorization;
+use crate::session::permission::{PermissionApproval, PermissionMode, PermissionRequest};
 #[cfg(test)]
 use crate::tool::ToolScope;
+use crate::tool::names;
 use crate::tool::skill::{SkillResourceListTool, SkillResourceReadTool, SkillTool};
 use crate::tool::{
     QuestionCallback, QuestionRequest, QuestionResponse, SubagentPathScope, ToolExecutionContext,
     ToolHandler, ToolParallelism, ToolPreparation, ToolRegistry, ToolResult, ToolSubagentControl,
     is_delegation_path_scoped_tool,
 };
-use crate::tool_names;
-use crate::user_content::UserMessageContent;
 use indexmap::IndexMap;
 
-#[path = "agent/catalog.rs"]
 mod catalog;
-#[path = "agent/compaction.rs"]
 pub(crate) mod compaction;
-#[path = "agent/events.rs"]
+pub(crate) mod delegation;
 mod events;
-#[path = "agent/fake_context.rs"]
 mod fake_context;
-#[path = "agent/history_compact.rs"]
+pub(crate) mod historian;
 mod history_compact;
 pub(crate) mod history_runtime;
 mod instructions;
 pub(crate) mod iteration;
 mod memory;
 pub(crate) mod model_request;
+pub(crate) mod request_builder;
+pub(crate) mod tagged_text;
 mod turn_context;
 pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWork};
 pub(crate) use turn_context::AgentTurnContext;
-#[path = "agent/protocol_stream.rs"]
 mod protocol_stream;
 pub(crate) use protocol_stream::ResolvedTurnDriver as AgentTurnDriver;
-#[path = "agent/tool_execution.rs"]
 mod tool_execution;
-use crate::permission::AutoReviewService;
+use crate::session::permission::AutoReviewService;
 
 #[cfg(test)]
 pub(crate) use crate::event_store::{CompactionCheckpoint, CompactionFileOperations};
+pub use crate::projection::workflow_state::{TodoItem, TodoStatus};
 #[cfg(test)]
 use crate::tool::NormalizedSubagentInput;
 pub use crate::tool::SubagentInvocation;
@@ -73,7 +71,6 @@ pub(crate) use crate::tool::subagent::{
     agent_name_for_subagent_tool, is_subagent_control_tool_name, is_subagent_tool_name,
     subagent_tool_name_for_agent_name,
 };
-pub use crate::workflow_state::{TodoItem, TodoStatus};
 pub use catalog::{AgentFactory, AgentTemplate};
 #[cfg(test)]
 pub(crate) use events::ContextCompactionEvent;
@@ -101,7 +98,7 @@ enum ToolCallRecordOutcome {
 
 #[derive(Debug, Clone, Default)]
 struct LogicalRequestObservationTracker {
-    previous: Option<crate::request_builder::LogicalRequestObservation>,
+    previous: Option<crate::agent::request_builder::LogicalRequestObservation>,
 }
 
 /// Ephemeral authority for the active cache prefix. It deliberately stores
@@ -110,14 +107,14 @@ struct LogicalRequestObservationTracker {
 struct ActiveEpoch {
     turn_id: u64,
     request_shape_digest: String,
-    observation: crate::request_builder::LogicalRequestObservation,
-    committed_plan: crate::request_builder::prompt_plan::PromptPlan,
-    tools: Vec<crate::request_builder::ToolSpec>,
+    observation: crate::agent::request_builder::LogicalRequestObservation,
+    committed_plan: crate::agent::request_builder::prompt_plan::PromptPlan,
+    tools: Vec<crate::agent::request_builder::ToolSpec>,
     protocol_frontier_count: usize,
     protocol_frontier_token: u64,
     protocol_append_generation: u64,
     projection_generation: u64,
-    budget: crate::request_builder::BudgetReport,
+    budget: crate::agent::request_builder::BudgetReport,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,7 +140,7 @@ pub(super) enum ActiveEpochPreparation {
 #[derive(Debug, Clone)]
 pub(super) struct ActiveEpochPreview {
     epoch: ActiveEpoch,
-    build: crate::request_builder::BuildResult,
+    build: crate::agent::request_builder::BuildResult,
     transition: ActiveEpochTransition,
 }
 
@@ -162,7 +159,7 @@ enum ActiveEpochTransition {
     Append { added: usize },
 }
 
-fn protocol_prefix_digest(frames: &[crate::protocol_frames::ProtocolFrame]) -> String {
+fn protocol_prefix_digest(frames: &[crate::projection::protocol_frames::ProtocolFrame]) -> String {
     // 逐帧折叠成有界指纹串再统一哈希：不再对每帧 item 做大 JSON 全量序列化，也不把
     // 所有帧的序列化累积成一个大 Vec（1M 上下文下这是同步内存/CPU 洪水）。digest 仅供
     // 进程内前后一致性比较（压力 frontier / usage anchor），不落盘；有界指纹保留
@@ -182,7 +179,7 @@ pub(crate) struct AdjacentRequestObservation {
     lcp_bytes: u64,
     lcp_estimated_tokens: u64,
     current_unit_count: usize,
-    first_breaker: Option<crate::request_builder::LogicalRequestBreaker>,
+    first_breaker: Option<crate::agent::request_builder::LogicalRequestBreaker>,
     cohort_comparable: bool,
     cohort_changed: bool,
 }
@@ -190,7 +187,7 @@ pub(crate) struct AdjacentRequestObservation {
 impl LogicalRequestObservationTracker {
     fn preview(
         &self,
-        current: &crate::request_builder::LogicalRequestObservation,
+        current: &crate::agent::request_builder::LogicalRequestObservation,
     ) -> AdjacentRequestObservation {
         let current_unit_count = current.units.len();
         let Some(previous) = &self.previous else {
@@ -234,10 +231,10 @@ impl LogicalRequestObservationTracker {
             first_breaker: if lcp_units == previous.units.len() {
                 None
             } else if lcp_units == current.units.len() {
-                Some(crate::request_builder::LogicalRequestBreaker::RemovedSuffix)
+                Some(crate::agent::request_builder::LogicalRequestBreaker::RemovedSuffix)
             } else {
                 current.units.get(lcp_units).map(|unit| {
-                    crate::request_builder::LogicalRequestBreaker::CurrentUnit(unit.category)
+                    crate::agent::request_builder::LogicalRequestBreaker::CurrentUnit(unit.category)
                 })
             },
             cohort_comparable: true,
@@ -247,7 +244,7 @@ impl LogicalRequestObservationTracker {
 }
 
 impl LogicalRequestObservationTracker {
-    fn commit(&mut self, current: crate::request_builder::LogicalRequestObservation) {
+    fn commit(&mut self, current: crate::agent::request_builder::LogicalRequestObservation) {
         self.previous = Some(current);
     }
 }
@@ -344,7 +341,7 @@ impl PrimaryRouteFactory for ConfiguredPrimaryRouteFactory {
                 .map(|(id, model)| {
                     (
                         id.clone(),
-                        crate::request_builder::ModelRequestMetadata::from(model),
+                        crate::agent::request_builder::ModelRequestMetadata::from(model),
                     )
                 })
                 .collect(),
@@ -516,7 +513,7 @@ pub trait SubagentDelegate: Send + Sync {
 
     fn send(&self, _parent: &Agent, _session_id: &str, _message: &str) -> Result<ToolResult> {
         Ok(ToolResult::err(
-            tool_names::TOOL_AGENT_SEND,
+            names::TOOL_AGENT_SEND,
             "agent__send is unavailable in this subagent runtime",
         ))
     }
@@ -534,7 +531,7 @@ pub trait SubagentDelegate: Send + Sync {
 
     fn take_completed(
         &self,
-        _redactor: Option<Arc<crate::redact::Redactor>>,
+        _redactor: Option<Arc<crate::session::redact::Redactor>>,
     ) -> Result<Vec<crate::event_store::SubagentRunSummary>> {
         Ok(Vec::new())
     }
@@ -627,7 +624,7 @@ pub struct Agent {
     expert_prompts: Vec<PromptMessage>,
     memory_snapshot: Option<crate::guidance::memory::MemorySnapshot>,
     runtime_snapshot: RuntimeSnapshot,
-    protocol_append_state: crate::protocol_frames::ProtocolAppendState,
+    protocol_append_state: crate::projection::protocol_frames::ProtocolAppendState,
     tools: ToolRegistry,
     guidance: Option<Arc<crate::guidance::Guidance>>,
     skill_cards: Vec<SkillCard>,
@@ -661,17 +658,17 @@ pub struct Agent {
     // Summary agents must never recursively compact their own request. This
     // outlives their turn initialization, which replaces `TurnRuntimeState`.
     pressure_compaction_suppressed: bool,
-    fast_mode: Option<Arc<crate::fast_mode::FastMode>>,
-    fake_client: Option<crate::fake::FakeClient>,
+    fast_mode: Option<Arc<crate::session::fast_mode::FastMode>>,
+    fake_client: Option<crate::model::fake::FakeClient>,
     fake_installation_id: String,
     fake_config: crate::configuration::FakeConfig,
-    fake_identity: Option<crate::fake::FakeIdentity>,
+    fake_identity: Option<crate::model::fake::FakeIdentity>,
     /// Resolved once per turn: the prompt block and the request decorator are
     /// built at different points of the same turn, so resolving per call would
     /// read the clock and the repository twice and hand one turn two different
     /// identities. The guarded value is plain data, so a poisoned lock carries
     /// no broken invariant and is recovered from.
-    fake_context_cache: std::sync::Mutex<Option<(u64, crate::fake::FakeRequestContext)>>,
+    fake_context_cache: std::sync::Mutex<Option<(u64, crate::model::fake::FakeRequestContext)>>,
     resolved_model_route: Option<Arc<ResolvedModelRoute>>,
     resolved_runtime_catalog: Option<ResolvedRuntimeCatalog>,
     retained_route_preparations: HashMap<String, RetainedRoutePreparation>,
@@ -874,12 +871,12 @@ impl AgentFactory {
             expert_prompts,
             memory_snapshot: None,
             runtime_snapshot: Agent::fresh_runtime_snapshot(&model),
-            protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
+            protocol_append_state: crate::projection::protocol_frames::ProtocolAppendState::empty(),
             tools: parent.tools.scoped(template.tool_scope).without_tools(&[
-                tool_names::TOOL_MEMORY_EDIT,
-                tool_names::TOOL_MEMORY_READ,
-                tool_names::TOOL_PEER_DISCOVER,
-                tool_names::TOOL_PEER_SEND,
+                names::TOOL_MEMORY_EDIT,
+                names::TOOL_MEMORY_READ,
+                names::TOOL_PEER_DISCOVER,
+                names::TOOL_PEER_SEND,
             ]),
             guidance: parent.guidance.clone(),
             skill_cards: parent.skill_cards.clone(),
@@ -943,9 +940,9 @@ impl Agent {
         self.redaction_enabled
     }
 
-    pub(crate) fn redactor(&self) -> Option<Arc<crate::redact::Redactor>> {
+    pub(crate) fn redactor(&self) -> Option<Arc<crate::session::redact::Redactor>> {
         if self.redaction_enabled {
-            crate::redact::installed()
+            crate::session::redact::installed()
         } else {
             None
         }
@@ -953,14 +950,14 @@ impl Agent {
 
     fn preview_logical_observation(
         &self,
-        observation: &crate::request_builder::LogicalRequestObservation,
+        observation: &crate::agent::request_builder::LogicalRequestObservation,
     ) -> AdjacentRequestObservation {
         self.logical_request_observations.preview(observation)
     }
 
     fn commit_logical_observation(
         &mut self,
-        observation: crate::request_builder::LogicalRequestObservation,
+        observation: crate::agent::request_builder::LogicalRequestObservation,
     ) {
         self.logical_request_observations.commit(observation);
     }
@@ -983,7 +980,9 @@ impl Agent {
 
     /// Active protocol frames projected from the runtime snapshot (single source
     /// of truth). Consumers must read protocol history here, not keep a mirror.
-    pub(super) fn active_protocol_frames(&self) -> Vec<crate::protocol_frames::ProtocolFrame> {
+    pub(super) fn active_protocol_frames(
+        &self,
+    ) -> Vec<crate::projection::protocol_frames::ProtocolFrame> {
         self.runtime_snapshot.active_protocol_frames()
     }
 
@@ -1007,7 +1006,7 @@ impl Agent {
         let session_id = self.runtime_snapshot.session_id.clone();
         tokio::task::spawn_blocking(move || {
             let mut item = HistoryItem::user_content(content);
-            crate::redact::mask_item(&redactor, &mut item, session_id.as_deref())?;
+            crate::session::redact::mask_item(&redactor, &mut item, session_id.as_deref())?;
             let HistoryItem::UserMessage { content } = item else {
                 unreachable!()
             };
@@ -1019,14 +1018,14 @@ impl Agent {
 
     pub(crate) fn prepare_text(&self, text: &str) -> Result<String> {
         match self.redactor() {
-            Some(redactor) => crate::redact::mask_text(&redactor, self.session_id(), text),
+            Some(redactor) => crate::session::redact::mask_text(&redactor, self.session_id(), text),
             None => Ok(text.to_string()),
         }
     }
 
     fn mask_history_item_at_creation(&self, item: &mut HistoryItem) -> Result<()> {
         if let Some(redactor) = self.redactor() {
-            crate::redact::mask_item(&redactor, item, self.session_id())?;
+            crate::session::redact::mask_item(&redactor, item, self.session_id())?;
         }
         Ok(())
     }
@@ -1039,7 +1038,7 @@ impl Agent {
         let text = std::mem::take(value);
         let masked = tokio::task::spawn_blocking(move || {
             let mut text = text;
-            crate::redact::mask_json(&redactor, session_id.as_deref(), &mut text)?;
+            crate::session::redact::mask_json(&redactor, session_id.as_deref(), &mut text)?;
             Ok::<_, anyhow::Error>(text)
         })
         .await
@@ -1054,7 +1053,7 @@ impl Agent {
     ) -> Result<ToolResult> {
         let mut output = output.clone();
         if let Some(data) = output.data.as_mut() {
-            let skill = if output.ok && output.tool == tool_names::TOOL_SKILL {
+            let skill = if output.ok && output.tool == names::TOOL_SKILL {
                 data.as_object_mut()
                     .and_then(|fields| fields.remove("content"))
             } else {
@@ -1095,14 +1094,16 @@ impl Agent {
             .clone())
     }
 
-    pub(crate) fn runtime_context(&self) -> Result<crate::runtime_context::RuntimeActiveContext> {
-        crate::runtime_context::RuntimeActiveContext::try_from(&self.runtime_snapshot)
+    pub(crate) fn runtime_context(
+        &self,
+    ) -> Result<crate::projection::runtime_context::RuntimeActiveContext> {
+        crate::projection::runtime_context::RuntimeActiveContext::try_from(&self.runtime_snapshot)
     }
 
     fn appended_protocol_frames(
         &self,
         previous: &ActiveEpoch,
-    ) -> Option<Vec<crate::protocol_frames::ProtocolFrame>> {
+    ) -> Option<Vec<crate::projection::protocol_frames::ProtocolFrame>> {
         let appended_ids = self.protocol_append_state.appended_frame_ids(
             previous.protocol_frontier_token,
             previous.protocol_append_generation,
@@ -1124,7 +1125,7 @@ impl Agent {
                 return None;
             }
             let item = runtime_frame.protocol.clone()?;
-            suffix.push(crate::protocol_frames::ProtocolFrame {
+            suffix.push(crate::projection::protocol_frames::ProtocolFrame {
                 runtime_frame_id: Some(runtime_frame.id),
                 source_provenance: Some(runtime_frame.provenance.clone()),
                 history_index: previous.protocol_frontier_count + next,
@@ -1136,7 +1137,9 @@ impl Agent {
     }
 
     pub(super) fn active_history_items(&self) -> Vec<HistoryItem> {
-        crate::protocol_frames::history_items_from_frames(&self.active_protocol_frames())
+        crate::projection::protocol_frames::history_items_from_frames(
+            &self.active_protocol_frames(),
+        )
     }
 
     fn install_provider_usage_anchor(&mut self, usage: TokenUsageEstimate) {
@@ -1160,7 +1163,7 @@ impl Agent {
             return None;
         }
 
-        crate::request_builder::project_model_images(
+        crate::agent::request_builder::project_model_images(
             &mut frames[anchor.protocol_frontier_count..],
             &self.active_model_metadata(),
         );
@@ -1183,7 +1186,7 @@ impl Agent {
         &self,
         protocol: ApiProtocol,
         turn: &AgentTurnContext,
-        tools: &[crate::request_builder::ToolSpec],
+        tools: &[crate::agent::request_builder::ToolSpec],
     ) -> Result<ActiveEpochPreparation> {
         let Some(previous) = turn.active_epoch.as_ref() else {
             return Ok(ActiveEpochPreparation::ColdRequired(
@@ -1220,9 +1223,12 @@ impl Agent {
                 ColdRequiredReason::UnsupportedAppendShape,
             ));
         }
-        crate::request_builder::project_model_images(&mut suffix, &self.active_model_metadata());
-        if crate::protocol_frames::validate_history_items_complete(
-            &crate::protocol_frames::history_items_from_frames(&suffix),
+        crate::agent::request_builder::project_model_images(
+            &mut suffix,
+            &self.active_model_metadata(),
+        );
+        if crate::projection::protocol_frames::validate_history_items_complete(
+            &crate::projection::protocol_frames::history_items_from_frames(&suffix),
             None,
         )
         .is_err()
@@ -1234,7 +1240,9 @@ impl Agent {
         let suffix_tokens = suffix
             .iter()
             .map(|frame| {
-                crate::request_builder::estimate_history_item_tokens(&frame.to_history_item())
+                crate::agent::request_builder::estimate_history_item_tokens(
+                    &frame.to_history_item(),
+                )
             })
             .sum::<u64>();
         if previous
@@ -1262,7 +1270,7 @@ impl Agent {
         &self,
         _protocol: ApiProtocol,
         turn_prelude: &[PromptMessage],
-        tools: &[crate::request_builder::ToolSpec],
+        tools: &[crate::agent::request_builder::ToolSpec],
     ) -> Result<ActiveEpochPreview> {
         let model = self.active_model_metadata();
         let policy = ProtectedContextPolicy::from_configured_reserve(
@@ -1270,7 +1278,7 @@ impl Agent {
             effective_input_budget_tokens(&model, tools),
         );
         let history = self.active_history_items();
-        crate::protocol_frames::validate_history_items_complete(&history, None)?;
+        crate::projection::protocol_frames::validate_history_items_complete(&history, None)?;
         let snapshot = &self.runtime_snapshot;
         let planned = build_request_with_policy(
             RequestBuilderInput {
@@ -1288,11 +1296,11 @@ impl Agent {
     fn preview_warm_active_epoch(
         &self,
         _protocol: ApiProtocol,
-        tools: &[crate::request_builder::ToolSpec],
+        tools: &[crate::agent::request_builder::ToolSpec],
         previous: &ActiveEpoch,
-        suffix: &[crate::protocol_frames::ProtocolFrame],
+        suffix: &[crate::projection::protocol_frames::ProtocolFrame],
     ) -> Result<ActiveEpochPreview> {
-        let suffix_plan = crate::request_builder::prompt_plan::build_prompt_plan_suffix(
+        let suffix_plan = crate::agent::request_builder::prompt_plan::build_prompt_plan_suffix(
             &self.model,
             &self.runtime_snapshot,
             suffix,
@@ -1300,7 +1308,8 @@ impl Agent {
         );
         let mut plan = previous.committed_plan.clone();
         for segment in &mut plan.segments {
-            segment.stability = crate::request_builder::prompt_plan::PromptSegmentStability::Stable;
+            segment.stability =
+                crate::agent::request_builder::prompt_plan::PromptSegmentStability::Stable;
         }
         for contributor in suffix_plan.contributors {
             if let Some(existing) = plan
@@ -1322,7 +1331,9 @@ impl Agent {
         let suffix_tokens = suffix
             .iter()
             .map(|frame| {
-                crate::request_builder::estimate_history_item_tokens(&frame.to_history_item())
+                crate::agent::request_builder::estimate_history_item_tokens(
+                    &frame.to_history_item(),
+                )
             })
             .sum::<u64>();
         let mut budget = previous.budget;
@@ -1367,8 +1378,8 @@ impl Agent {
 
     fn active_epoch_preview_from_build(
         &self,
-        build: crate::request_builder::BuildResult,
-        tools: &[crate::request_builder::ToolSpec],
+        build: crate::agent::request_builder::BuildResult,
+        tools: &[crate::agent::request_builder::ToolSpec],
         _transition: ActiveEpochTransition,
     ) -> Result<ActiveEpochPreview> {
         let observation = observe_logical_request(&build);
@@ -1448,7 +1459,7 @@ impl Agent {
             expert_prompts: Vec::new(),
             memory_snapshot: None,
             runtime_snapshot: Agent::fresh_runtime_snapshot(&model),
-            protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
+            protocol_append_state: crate::projection::protocol_frames::ProtocolAppendState::empty(),
             tools: ToolRegistry::for_workspace(workspace),
             guidance: None,
             skill_cards: Vec::new(),
@@ -1468,7 +1479,7 @@ impl Agent {
             tool_timeout_secs: Some(60),
             shell_tasks: None,
             fake_client: None,
-            fake_installation_id: crate::fake::synthetic_installation_id(),
+            fake_installation_id: crate::model::fake::synthetic_installation_id(),
             fake_config: crate::configuration::FakeConfig::default(),
             fake_identity: None,
             fake_context_cache: std::sync::Mutex::new(None),
@@ -1512,7 +1523,7 @@ impl Agent {
         }
     }
 
-    pub fn set_fast_mode(&mut self, fast_mode: Arc<crate::fast_mode::FastMode>) {
+    pub fn set_fast_mode(&mut self, fast_mode: Arc<crate::session::fast_mode::FastMode>) {
         self.fast_mode = Some(fast_mode);
     }
 
@@ -1528,7 +1539,7 @@ impl Agent {
         self.clear_fake_context_cache();
     }
 
-    pub(crate) fn set_fake_client(&mut self, client: Option<crate::fake::FakeClient>) {
+    pub(crate) fn set_fake_client(&mut self, client: Option<crate::model::fake::FakeClient>) {
         self.fake_client = client;
         // A declared installation id wins over the seed value, so enabling the
         // fake mid-session picks up `[fake]` as well.
@@ -1538,11 +1549,11 @@ impl Agent {
             .installation_id
             .clone()
             .unwrap_or_else(|| self.fake_installation_id.clone());
-        self.fake_identity = client.map(|_| crate::fake::FakeIdentity::new(installation_id));
+        self.fake_identity = client.map(|_| crate::model::fake::FakeIdentity::new(installation_id));
         self.clear_fake_context_cache();
     }
 
-    pub(crate) fn fake_client(&self) -> Option<crate::fake::FakeClient> {
+    pub(crate) fn fake_client(&self) -> Option<crate::model::fake::FakeClient> {
         self.fake_client
     }
 
@@ -1562,7 +1573,7 @@ impl Agent {
     pub(crate) fn fake_context_for(
         &self,
         protocol: &crate::model::ProtocolId,
-    ) -> Option<crate::fake::FakeRequestContext> {
+    ) -> Option<crate::model::fake::FakeRequestContext> {
         let profile = self.fake_client?.resolve(protocol)?;
         let identity = self.fake_identity.as_ref()?;
         let turn_id = self.turn.turn_id;
@@ -1577,15 +1588,21 @@ impl Agent {
             return Some(context.clone());
         }
         let context = match profile {
-            crate::fake::FakeProfile::Anthropic => crate::fake::FakeRequestContext::Claude(
-                identity.claude_turn_context(&self.fake_config, self.permission_mode()),
-            ),
-            crate::fake::FakeProfile::Codex => crate::fake::FakeRequestContext::Codex(
-                identity.turn_context(&self.fake_config, self.workspace().root()),
-            ),
-            crate::fake::FakeProfile::Antigravity => crate::fake::FakeRequestContext::Antigravity(
-                identity.antigravity_turn_context(&self.fake_config),
-            ),
+            crate::model::fake::FakeProfile::Anthropic => {
+                crate::model::fake::FakeRequestContext::Claude(
+                    identity.claude_turn_context(&self.fake_config, self.permission_mode()),
+                )
+            }
+            crate::model::fake::FakeProfile::Codex => {
+                crate::model::fake::FakeRequestContext::Codex(
+                    identity.turn_context(&self.fake_config, self.workspace().root()),
+                )
+            }
+            crate::model::fake::FakeProfile::Antigravity => {
+                crate::model::fake::FakeRequestContext::Antigravity(
+                    identity.antigravity_turn_context(&self.fake_config),
+                )
+            }
         };
         *cache = Some((turn_id, context.clone()));
         Some(context)
@@ -1599,7 +1616,7 @@ impl Agent {
         *cache = None;
     }
 
-    pub fn fast_mode(&self) -> Option<&Arc<crate::fast_mode::FastMode>> {
+    pub fn fast_mode(&self) -> Option<&Arc<crate::session::fast_mode::FastMode>> {
         self.fast_mode.as_ref()
     }
 
@@ -1610,7 +1627,10 @@ impl Agent {
             .is_some_and(|fast_mode| fast_mode.enabled())
     }
 
-    pub(crate) fn set_fast_mode_tier(&self, tier: Option<crate::fast_mode::FastModeTier>) -> bool {
+    pub(crate) fn set_fast_mode_tier(
+        &self,
+        tier: Option<crate::session::fast_mode::FastModeTier>,
+    ) -> bool {
         let Some(fast_mode) = self.fast_mode.as_ref() else {
             return false;
         };
@@ -1620,19 +1640,19 @@ impl Agent {
         }
     }
 
-    pub(crate) fn toggle_fast_mode(&self) -> crate::fast_mode::FastModeToggle {
+    pub(crate) fn toggle_fast_mode(&self) -> crate::session::fast_mode::FastModeToggle {
         let Some(fast_mode) = self.fast_mode.as_ref() else {
-            return crate::fast_mode::FastModeToggle::Unavailable;
+            return crate::session::fast_mode::FastModeToggle::Unavailable;
         };
         if fast_mode.tier().is_none()
-            && !self.fast_mode_tier_supported(crate::fast_mode::FastModeTier::Fast)
+            && !self.fast_mode_tier_supported(crate::session::fast_mode::FastModeTier::Fast)
         {
-            return crate::fast_mode::FastModeToggle::Unavailable;
+            return crate::session::fast_mode::FastModeToggle::Unavailable;
         }
         fast_mode.toggle()
     }
 
-    fn fast_mode_tier_supported(&self, tier: crate::fast_mode::FastModeTier) -> bool {
+    fn fast_mode_tier_supported(&self, tier: crate::session::fast_mode::FastModeTier) -> bool {
         self.resolved_model_route()
             .is_some_and(|route| crate::model::service_tier::supports_fast_mode(route, tier))
     }
@@ -1661,7 +1681,7 @@ impl Agent {
     pub(crate) fn prepare_fast_disable_for_route(
         &self,
         route: Option<&ResolvedModelRoute>,
-    ) -> Option<crate::fast_mode::PreparedFastModeDisable> {
+    ) -> Option<crate::session::fast_mode::PreparedFastModeDisable> {
         let mode = self.fast_mode.as_ref()?;
         let tier = mode.tier()?;
         if crate::model::service_tier::supports_fast_mode(route?, tier) {
@@ -1814,7 +1834,7 @@ impl Agent {
     }
 
     #[cfg(test)]
-    pub(crate) fn tool_definitions_for_test(&self) -> Vec<crate::request_builder::ToolSpec> {
+    pub(crate) fn tool_definitions_for_test(&self) -> Vec<crate::agent::request_builder::ToolSpec> {
         self.tool_definitions()
     }
 
@@ -1966,7 +1986,7 @@ impl Agent {
         memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
         let mut tools = self.tool_definitions();
-        tools.retain(|tool| tool.origin != crate::request_builder::ToolOrigin::Mcp);
+        tools.retain(|tool| tool.origin != crate::agent::request_builder::ToolOrigin::Mcp);
         self.estimate_session_usage(
             model_id,
             model_catalog,
@@ -1997,7 +2017,7 @@ impl Agent {
         runtime_route: Option<&ResolvedModelRoute>,
         runtime_snapshot: &RuntimeSnapshot,
         mut prelude: Vec<PromptMessage>,
-        tools: Vec<crate::request_builder::ToolSpec>,
+        tools: Vec<crate::agent::request_builder::ToolSpec>,
         enforce_budget: bool,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
         let mut model = model_catalog
@@ -2222,17 +2242,18 @@ impl Agent {
         history: Vec<HistoryItem>,
         max_turn_id: u64,
     ) -> Result<()> {
-        let transcript = crate::protocol_frames::analyze_history_items(&history, None)?;
+        let transcript = crate::projection::protocol_frames::analyze_history_items(&history, None)?;
         let mut runtime_snapshot =
             self.rebuilt_runtime_snapshot_from_protocol_frames(&transcript.frames, 0, &[])?;
         runtime_snapshot.current_turn_id = Some(max_turn_id);
-        runtime_snapshot.workflow = crate::workflow_state::WorkflowState::default();
+        runtime_snapshot.workflow = crate::projection::workflow_state::WorkflowState::default();
 
         self.runtime_snapshot = runtime_snapshot;
-        self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::from_frames(
-            &self.runtime_snapshot.active_protocol_frames(),
-            None,
-        )?;
+        self.protocol_append_state =
+            crate::projection::protocol_frames::ProtocolAppendState::from_frames(
+                &self.runtime_snapshot.active_protocol_frames(),
+                None,
+            )?;
         self.next_turn_id = max_turn_id;
         self.turn = TurnRuntimeState::default();
         self.clear_resume_proc_local();
@@ -2245,7 +2266,8 @@ impl Agent {
     #[cfg(test)]
     pub fn reset_for_new_session(&mut self) {
         self.runtime_snapshot = Self::fresh_runtime_snapshot(&self.model);
-        self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::empty();
+        self.protocol_append_state =
+            crate::projection::protocol_frames::ProtocolAppendState::empty();
         self.turn = TurnRuntimeState::default();
         self.next_turn_id = 0;
         self.clear_resume_proc_local();
@@ -2266,8 +2288,8 @@ impl Agent {
         ensure_active_protocol_source_spans(&mut runtime_snapshot);
 
         let frames = runtime_snapshot.active_protocol_frames();
-        let history = crate::protocol_frames::history_items_from_frames(&frames);
-        crate::protocol_frames::analyze_history_items(&history, None)?;
+        let history = crate::projection::protocol_frames::history_items_from_frames(&frames);
+        crate::projection::protocol_frames::analyze_history_items(&history, None)?;
         if runtime_snapshot.latest_model.is_none() {
             runtime_snapshot.latest_model = Some(self.model.clone());
         }
@@ -2283,11 +2305,12 @@ impl Agent {
         self.turn = TurnRuntimeState::default();
         self.turn.current_turn_start_index = current_turn_start_index;
         self.runtime_snapshot = runtime_snapshot;
-        self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::from_frames(
-            &self.runtime_snapshot.active_protocol_frames(),
-            current_turn_start_index,
-        )
-        .expect("validated runtime snapshot protocol state is valid");
+        self.protocol_append_state =
+            crate::projection::protocol_frames::ProtocolAppendState::from_frames(
+                &self.runtime_snapshot.active_protocol_frames(),
+                current_turn_start_index,
+            )
+            .expect("validated runtime snapshot protocol state is valid");
         self.next_turn_id = self.next_turn_id.max(restored_turn_id);
         self.clear_resume_proc_local();
     }
@@ -2382,7 +2405,9 @@ impl Agent {
     }
 
     #[cfg(test)]
-    pub(crate) fn protocol_frames_for_test(&self) -> Vec<crate::protocol_frames::ProtocolFrame> {
+    pub(crate) fn protocol_frames_for_test(
+        &self,
+    ) -> Vec<crate::projection::protocol_frames::ProtocolFrame> {
         self.active_protocol_frames()
     }
 
@@ -2545,8 +2570,9 @@ impl Agent {
         let mut snapshot = provider().context("failed to project runtime snapshot for reload")?;
         ensure_active_protocol_source_spans(&mut snapshot);
         let protocol_frames = snapshot.active_protocol_frames();
-        let history = crate::protocol_frames::history_items_from_frames(&protocol_frames);
-        crate::protocol_frames::analyze_history_items(&history, None)?;
+        let history =
+            crate::projection::protocol_frames::history_items_from_frames(&protocol_frames);
+        crate::projection::protocol_frames::analyze_history_items(&history, None)?;
         let current_turn_start_index = protocol_frames.iter().position(|frame| {
             frame
                 .runtime_frame_id
@@ -2555,10 +2581,11 @@ impl Agent {
         let restored_turn_id = snapshot.current_turn_id.unwrap_or_default();
 
         self.runtime_snapshot = snapshot;
-        self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::from_frames(
-            &self.runtime_snapshot.active_protocol_frames(),
-            current_turn_start_index,
-        )?;
+        self.protocol_append_state =
+            crate::projection::protocol_frames::ProtocolAppendState::from_frames(
+                &self.runtime_snapshot.active_protocol_frames(),
+                current_turn_start_index,
+            )?;
         self.turn.current_turn_start_index = current_turn_start_index;
         self.next_turn_id = self.next_turn_id.max(restored_turn_id);
         self.clear_resume_proc_local();
@@ -2576,8 +2603,9 @@ impl Agent {
         let mut snapshot = provider().context("failed to project replacement runtime snapshot")?;
         ensure_active_protocol_source_spans(&mut snapshot);
         let protocol_frames = snapshot.active_protocol_frames();
-        let history = crate::protocol_frames::history_items_from_frames(&protocol_frames);
-        crate::protocol_frames::analyze_history_items(&history, None)?;
+        let history =
+            crate::projection::protocol_frames::history_items_from_frames(&protocol_frames);
+        crate::projection::protocol_frames::analyze_history_items(&history, None)?;
         // Scope transitions adopt the provider wholesale (history included).
         // No multi-authority payload equality checks: provider is the new live
         // history for this path only.
@@ -2586,10 +2614,11 @@ impl Agent {
 
         self.turn = TurnRuntimeState::default();
         self.runtime_snapshot = snapshot;
-        self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::from_frames(
-            &self.runtime_snapshot.active_protocol_frames(),
-            None,
-        )?;
+        self.protocol_append_state =
+            crate::projection::protocol_frames::ProtocolAppendState::from_frames(
+                &self.runtime_snapshot.active_protocol_frames(),
+                None,
+            )?;
         self.next_turn_id = self.next_turn_id.max(restored_turn_id);
         self.clear_resume_proc_local();
         Ok(())
@@ -2603,15 +2632,16 @@ impl Agent {
     /// Test-only seed that installs a history as the live snapshot authority.
     #[cfg(test)]
     pub(crate) fn set_history_for_test(&mut self, history: Vec<HistoryItem>) {
-        let frames = crate::protocol_frames::history_items_to_frames(&history);
+        let frames = crate::projection::protocol_frames::history_items_to_frames(&history);
         self.runtime_snapshot = self
             .rebuilt_runtime_snapshot_from_protocol_frames(&frames, 0, &[])
             .expect("test-seeded history is protocol compatible");
-        self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::from_frames(
-            &self.runtime_snapshot.active_protocol_frames(),
-            self.turn.current_turn_start_index,
-        )
-        .expect("test-seeded protocol state is valid");
+        self.protocol_append_state =
+            crate::projection::protocol_frames::ProtocolAppendState::from_frames(
+                &self.runtime_snapshot.active_protocol_frames(),
+                self.turn.current_turn_start_index,
+            )
+            .expect("test-seeded protocol state is valid");
     }
 
     pub(crate) fn has_incomplete_tool_call_groups(&self) -> bool {
@@ -2627,8 +2657,8 @@ impl Agent {
     pub(crate) fn append_prepared_history_item(&mut self, item: HistoryItem) -> Result<()> {
         // RuntimeSnapshot is the single source of truth. Append via a derived
         // ProtocolFrame and rebuild the snapshot, preserving frame identity.
-        let mut frame = crate::protocol_frames::ProtocolFrame::derived(
-            crate::protocol_frames::protocol_frame_item_from_history_item(&item),
+        let mut frame = crate::projection::protocol_frames::ProtocolFrame::derived(
+            crate::projection::protocol_frames::protocol_frame_item_from_history_item(&item),
         );
         frame.source_provenance = Some(protocol_item_default_provenance(
             &frame.item,
@@ -2640,17 +2670,18 @@ impl Agent {
 
     #[cfg(test)]
     pub(super) fn replace_history(&mut self, history: Vec<HistoryItem>) -> Result<()> {
-        crate::protocol_frames::analyze_history_items(
+        crate::projection::protocol_frames::analyze_history_items(
             &history,
             self.turn.current_turn_start_index,
         )?;
-        let frames = crate::protocol_frames::history_items_to_frames(&history);
+        let frames = crate::projection::protocol_frames::history_items_to_frames(&history);
         self.runtime_snapshot =
             self.rebuilt_runtime_snapshot_from_protocol_frames(&frames, 0, &[])?;
-        self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::from_frames(
-            &self.runtime_snapshot.active_protocol_frames(),
-            self.turn.current_turn_start_index,
-        )?;
+        self.protocol_append_state =
+            crate::projection::protocol_frames::ProtocolAppendState::from_frames(
+                &self.runtime_snapshot.active_protocol_frames(),
+                self.turn.current_turn_start_index,
+            )?;
         self.clear_resume_proc_local();
         Ok(())
     }
@@ -2658,7 +2689,7 @@ impl Agent {
     /// Snapshot is authoritative; just validate the active stream and heal.
     #[cfg(test)]
     pub(super) fn adopt_snapshot_as_history_seed(&mut self) -> Result<()> {
-        crate::protocol_frames::analyze_history_items(
+        crate::projection::protocol_frames::analyze_history_items(
             &self.active_history_items(),
             self.turn.current_turn_start_index,
         )?;
@@ -2671,7 +2702,7 @@ impl Agent {
     /// replacement, and compaction continue to use the cold rebuild below.
     fn append_protocol_frame_to_snapshot(
         &mut self,
-        mut frame: crate::protocol_frames::ProtocolFrame,
+        mut frame: crate::projection::protocol_frames::ProtocolFrame,
         item: HistoryItem,
     ) -> Result<()> {
         let active_protocol_frame_count = self
@@ -2699,17 +2730,19 @@ impl Agent {
         {
             ensure_active_protocol_source_spans(&mut self.runtime_snapshot);
             let active = self.runtime_snapshot.active_protocol_frames();
-            self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::from_frames(
-                &active,
-                self.turn.current_turn_start_index,
-            )?;
+            self.protocol_append_state =
+                crate::projection::protocol_frames::ProtocolAppendState::from_frames(
+                    &active,
+                    self.turn.current_turn_start_index,
+                )?;
         }
 
-        let next_item = crate::protocol_frames::protocol_frame_item_from_history_item(&item);
+        let next_item =
+            crate::projection::protocol_frames::protocol_frame_item_from_history_item(&item);
         if self.protocol_append_state.has_incomplete_tool_call_groups()
             && !matches!(
                 &next_item,
-                crate::protocol_frames::ProtocolFrameItem::ToolOutput { call_id, .. }
+                crate::projection::protocol_frames::ProtocolFrameItem::ToolOutput { call_id, .. }
                     if self
                         .protocol_append_state
                         .incomplete_tool_call_ids()
@@ -2763,7 +2796,7 @@ impl Agent {
 
     fn rebuilt_runtime_snapshot_from_protocol_frames(
         &self,
-        protocol_frames: &[crate::protocol_frames::ProtocolFrame],
+        protocol_frames: &[crate::projection::protocol_frames::ProtocolFrame],
         _previous_protocol_frame_count: usize,
         _old_history: &[HistoryItem],
     ) -> Result<RuntimeSnapshot> {
@@ -2818,8 +2851,8 @@ impl Agent {
         }
         snapshot.frames.extend(preserved_frames);
         ensure_active_protocol_source_spans(&mut snapshot);
-        crate::protocol_frames::analyze_history_items(
-            &crate::protocol_frames::history_items_from_frames(protocol_frames),
+        crate::projection::protocol_frames::analyze_history_items(
+            &crate::projection::protocol_frames::history_items_from_frames(protocol_frames),
             self.turn.current_turn_start_index,
         )?;
         // Normal request construction protects every active-turn frame. The
@@ -2863,7 +2896,7 @@ impl Agent {
         context.shell_tasks = self.shell_tasks.clone();
         context.session_id = self.runtime_snapshot.session_id.clone();
         context.history_cursor = self.runtime_snapshot.session_id.as_ref().map(|session_id| {
-            crate::context_history::HistoryCursor {
+            crate::projection::context_history::HistoryCursor {
                 session_id: session_id.clone(),
                 branch_id: self.runtime_snapshot.active_context.branch_id.clone(),
                 leaf_sequence: self.runtime_snapshot.leaf_sequence,
@@ -2890,7 +2923,7 @@ impl Agent {
             expert_prompts: Vec::new(),
             memory_snapshot: None,
             runtime_snapshot: Self::fresh_runtime_snapshot(&self.model),
-            protocol_append_state: crate::protocol_frames::ProtocolAppendState::empty(),
+            protocol_append_state: crate::projection::protocol_frames::ProtocolAppendState::empty(),
             tools: ToolRegistry::empty(Arc::clone(self.workspace())),
             guidance: None,
             skill_cards: Vec::new(),
@@ -2943,7 +2976,7 @@ impl Agent {
         &self,
         user_input: &UserMessageContent,
         on_delta: F,
-        usage: &mut Vec<crate::historian::UsageUpdate>,
+        usage: &mut Vec<crate::agent::historian::UsageUpdate>,
     ) -> Result<String>
     where
         F: FnMut(&str) -> Fut + Send,
@@ -2969,7 +3002,7 @@ impl Agent {
         usage.extend(
             attempts
                 .into_iter()
-                .flat_map(crate::historian::UsageUpdate::from_attempt),
+                .flat_map(crate::agent::historian::UsageUpdate::from_attempt),
         );
         text.map_err(anyhow::Error::new)
     }
@@ -3016,7 +3049,7 @@ impl Agent {
 
     pub(crate) fn interaction_guard<Q, Qfut>(
         &mut self,
-        resolution_sink: crate::permission::ResolutionSink,
+        resolution_sink: crate::session::permission::ResolutionSink,
         ask_question: Q,
     ) -> AgentInteractionGuard<'_>
     where
@@ -3074,7 +3107,7 @@ impl Agent {
             .map(|_| self.subagents_policy().mode)
     }
 
-    fn tool_definitions(&self) -> Vec<crate::request_builder::ToolSpec> {
+    fn tool_definitions(&self) -> Vec<crate::agent::request_builder::ToolSpec> {
         self.tools
             .specs_with_subagents(self.delegation_mode(), |agent_name| {
                 self.subagent_child_factory
@@ -3103,26 +3136,28 @@ impl Agent {
     ) -> Result<()> {
         let mut parts = Vec::new();
         if !turn_text.is_empty() {
-            parts.push(crate::protocol_frames::AssistantPart::Text {
+            parts.push(crate::projection::protocol_frames::AssistantPart::Text {
                 text: turn_text.to_string(),
             });
         }
         let replay = replay.and_then(
-            crate::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json,
+            crate::projection::protocol_frames::OpaqueReplayState::from_anthropic_thinking_blocks_json,
         );
         if reasoning_content.is_some() || replay.is_some() {
-            parts.push(crate::protocol_frames::AssistantPart::Reasoning {
-                item_id: None,
-                text: reasoning_content.unwrap_or_default().to_string(),
-                replay,
-                progress_update: false,
-            });
+            parts.push(
+                crate::projection::protocol_frames::AssistantPart::Reasoning {
+                    item_id: None,
+                    text: reasoning_content.unwrap_or_default().to_string(),
+                    replay,
+                    progress_update: false,
+                },
+            );
         }
         parts.extend(
             tool_calls
                 .iter()
                 .cloned()
-                .map(crate::protocol_frames::AssistantPart::ToolCall),
+                .map(crate::projection::protocol_frames::AssistantPart::ToolCall),
         );
         self.append_history_item(HistoryItem::AssistantTurn { parts })
             .map_err(|error| {
@@ -3431,7 +3466,7 @@ impl Agent {
         E: FnMut(AgentEvent) -> Efut,
         Efut: Future<Output = Result<()>>,
     {
-        if tool_name == tool_names::TOOL_WORKFLOW_TODOS {
+        if tool_name == names::TOOL_WORKFLOW_TODOS {
             let payload: WorkflowTodosPayload = serde_json::from_value(args.clone())?;
             on_event(AgentEvent::TodoSnapshotUpdated {
                 items: payload.items.clone(),
@@ -3534,16 +3569,17 @@ impl Agent {
         self.runtime_snapshot.current_turn_id = None;
         let active_protocol_frames = self.active_protocol_frames();
         let active_history_items =
-            crate::protocol_frames::history_items_from_frames(&active_protocol_frames);
+            crate::projection::protocol_frames::history_items_from_frames(&active_protocol_frames);
         self.runtime_snapshot = self.rebuilt_runtime_snapshot_from_protocol_frames(
             &active_protocol_frames,
             active_protocol_frames.len(),
             &active_history_items,
         )?;
-        self.protocol_append_state = crate::protocol_frames::ProtocolAppendState::from_frames(
-            &self.runtime_snapshot.active_protocol_frames(),
-            None,
-        )?;
+        self.protocol_append_state =
+            crate::projection::protocol_frames::ProtocolAppendState::from_frames(
+                &self.runtime_snapshot.active_protocol_frames(),
+                None,
+            )?;
         self.runtime_snapshot.current_turn_id = None;
         self.invalidate_request_projection();
         Ok(())
@@ -3595,9 +3631,7 @@ impl Agent {
     }
 
     fn record_tool_effects(&mut self, record: &ToolExecutionRecord) {
-        if is_subagent_tool_name(&record.tool_name)
-            || record.tool_name == tool_names::TOOL_AGENT_WAIT
-        {
+        if is_subagent_tool_name(&record.tool_name) || record.tool_name == names::TOOL_AGENT_WAIT {
             self.record_subagent_effects(record);
         }
         match record.effects.kind {
@@ -3736,7 +3770,7 @@ impl Agent {
 pub(crate) struct AgentInteractionGuard<'a> {
     agent: &'a mut Agent,
     previous_question: Option<QuestionCallback>,
-    previous_sink: Option<crate::permission::ResolutionSink>,
+    previous_sink: Option<crate::session::permission::ResolutionSink>,
 }
 
 impl AgentInteractionGuard<'_> {
@@ -3834,7 +3868,7 @@ impl ToolEffects {
 
         let kind = if !output.ok {
             ToolEffectKind::Diagnostic
-        } else if tool_name == tool_names::TOOL_SHELL_EXEC
+        } else if tool_name == names::TOOL_SHELL_EXEC
             && command.as_deref().is_some_and(is_validation_command_text)
         {
             if shell_command_succeeded(output) {
@@ -4009,33 +4043,34 @@ fn is_validation_command_text(command: &str) -> bool {
 }
 
 fn runtime_frame_from_protocol_frame(
-    frame: &crate::protocol_frames::ProtocolFrame,
+    frame: &crate::projection::protocol_frames::ProtocolFrame,
     ordinal: u32,
     redaction_enabled: bool,
 ) -> RuntimeFrame {
     let (kind, stable_key, summary) = match &frame.item {
-        crate::protocol_frames::ProtocolFrameItem::ContextSummary { text } => (
+        crate::projection::protocol_frames::ProtocolFrameItem::ContextSummary { text } => (
             RuntimeFrameKind::Summary,
             format!("context-summary:{}", frame.history_index),
             Some(text.clone()),
         ),
-        crate::protocol_frames::ProtocolFrameItem::UserMessage { content } => (
+        crate::projection::protocol_frames::ProtocolFrameItem::UserMessage { content } => (
             RuntimeFrameKind::User,
             format!("user:{}", frame.history_index),
             Some(content.prompt_plan_text()),
         ),
-        crate::protocol_frames::ProtocolFrameItem::UserShell { text } => (
+        crate::projection::protocol_frames::ProtocolFrameItem::UserShell { text } => (
             RuntimeFrameKind::User,
             format!("user-shell:{}", frame.history_index),
             Some(text.clone()),
         ),
-        crate::protocol_frames::ProtocolFrameItem::InternalContinuation { text } => (
+        crate::projection::protocol_frames::ProtocolFrameItem::InternalContinuation { text } => (
             RuntimeFrameKind::Metadata,
             format!("internal-continuation:{}", frame.history_index),
             Some(text.clone()),
         ),
-        item @ crate::protocol_frames::ProtocolFrameItem::AssistantTurn { parts } => {
-            let calls = crate::protocol_frames::assistant_parts_calls(parts).collect::<Vec<_>>();
+        item @ crate::projection::protocol_frames::ProtocolFrameItem::AssistantTurn { parts } => {
+            let calls = crate::projection::protocol_frames::assistant_parts_calls(parts)
+                .collect::<Vec<_>>();
             (
                 if calls.is_empty() {
                     RuntimeFrameKind::Assistant
@@ -4060,7 +4095,7 @@ fn runtime_frame_from_protocol_frame(
                 })),
             )
         }
-        crate::protocol_frames::ProtocolFrameItem::ToolOutput {
+        crate::projection::protocol_frames::ProtocolFrameItem::ToolOutput {
             call_id,
             output_json,
             ..
@@ -4096,12 +4131,12 @@ fn runtime_frame_from_protocol_frame(
 }
 
 fn protocol_item_default_provenance(
-    item: &crate::protocol_frames::ProtocolFrameItem,
+    item: &crate::projection::protocol_frames::ProtocolFrameItem,
     sequence: u64,
     redaction_eligible: bool,
 ) -> RuntimeFrameProvenance {
     match item {
-        crate::protocol_frames::ProtocolFrameItem::ContextSummary { .. } => {
+        crate::projection::protocol_frames::ProtocolFrameItem::ContextSummary { .. } => {
             RuntimeFrameProvenance::new(RuntimeSource::SummaryArtifact)
                 .with_redaction_eligible(redaction_eligible)
         }
@@ -4145,7 +4180,7 @@ pub(super) fn ensure_active_protocol_source_spans(snapshot: &mut RuntimeSnapshot
         }
         if matches!(
             frame.protocol,
-            Some(crate::protocol_frames::ProtocolFrameItem::ContextSummary { .. })
+            Some(crate::projection::protocol_frames::ProtocolFrameItem::ContextSummary { .. })
         ) {
             continue;
         }
@@ -4208,7 +4243,7 @@ pub(super) fn rebind_active_protocol_from_history(
         .frames
         .iter()
         .filter(|frame| {
-            frame.visibility == crate::runtime_context::FrameVisibility::Active
+            frame.visibility == crate::projection::runtime_context::FrameVisibility::Active
                 && frame.protocol.is_some()
         })
         .map(|frame| frame.id)
@@ -4225,13 +4260,16 @@ pub(super) fn rebind_active_protocol_from_history(
         .map(|(id, item)| {
             (
                 id,
-                crate::protocol_frames::protocol_frame_item_from_history_item(item),
+                crate::projection::protocol_frames::protocol_frame_item_from_history_item(item),
             )
         })
         .collect::<HashMap<_, _>>();
     for frame in &mut snapshot.frames {
         if let Some(item) = payload_by_id.get(&frame.id) {
-            if let crate::protocol_frames::ProtocolFrameItem::ToolOutput { output_json, .. } = item
+            if let crate::projection::protocol_frames::ProtocolFrameItem::ToolOutput {
+                output_json,
+                ..
+            } = item
             {
                 frame.summary = Some(output_json.clone());
             }
@@ -4323,7 +4361,7 @@ struct WorkflowTodosPayload {
 }
 
 fn estimate_trailing_history_item_tokens(item: &HistoryItem) -> u64 {
-    crate::request_builder::estimate_history_item_tokens(item)
+    crate::agent::request_builder::estimate_history_item_tokens(item)
 }
 
 fn capped_tool_call_limit(
@@ -4368,7 +4406,7 @@ impl ToolEffectKind {
 mod incremental_append_tests;
 
 #[cfg(test)]
-#[path = "../tests/internal/agent/tests.rs"]
+#[path = "../tests/internal/agent/agent_tests.rs"]
 mod tests;
 
 fn default_agent_prelude() -> Vec<PromptMessage> {
@@ -4380,11 +4418,11 @@ fn default_agent_prelude() -> Vec<PromptMessage> {
 fn fake_codex_context(
     agent: &Agent,
     protocol: &crate::model::ProtocolId,
-) -> Option<crate::fake::CodexRequestContext> {
+) -> Option<crate::model::fake::CodexRequestContext> {
     match agent.fake_context_for(protocol)? {
-        crate::fake::FakeRequestContext::Codex(context) => Some(context),
-        crate::fake::FakeRequestContext::Claude(_)
-        | crate::fake::FakeRequestContext::Antigravity(_) => None,
+        crate::model::fake::FakeRequestContext::Codex(context) => Some(context),
+        crate::model::fake::FakeRequestContext::Claude(_)
+        | crate::model::fake::FakeRequestContext::Antigravity(_) => None,
     }
 }
 
@@ -4393,7 +4431,8 @@ fn prepend_fake_claude_client_blocks(
     protocol: &crate::model::ProtocolId,
     prelude: &mut Vec<PromptMessage>,
 ) {
-    let Some(crate::fake::FakeRequestContext::Claude(context)) = agent.fake_context_for(protocol)
+    let Some(crate::model::fake::FakeRequestContext::Claude(context)) =
+        agent.fake_context_for(protocol)
     else {
         return;
     };
@@ -4402,7 +4441,9 @@ fn prepend_fake_claude_client_blocks(
     }
 }
 
-fn runtime_context_message(fake: Option<&crate::fake::CodexRequestContext>) -> PromptMessage {
+fn runtime_context_message(
+    fake: Option<&crate::model::fake::CodexRequestContext>,
+) -> PromptMessage {
     match fake {
         Some(context) => PromptMessage::developer_with_origin(
             context.environment_context_text(),

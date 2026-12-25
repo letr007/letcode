@@ -503,5 +503,5 @@ protocol = "responses"
 - `src/configuration/persistence.rs` 负责保留文件格式、检查保存冲突和原子替换。
 - `src/configuration/watcher.rs` 合并文件通知，向各会话发布最近一次有效快照或加载错误。
 - `src/configuration/schema.rs` 解析内置 JSON Schema，提供字段信息。
-- `src/tui/runtime/config.rs` 处理终端配置编辑器的交互和草稿。
-- `src/tui/recover.rs` 提供启动时的配置修复入口。
+- `src/frontend/tui/runtime/config.rs` 处理终端配置编辑器的交互和草稿。
+- `src/frontend/tui/recover.rs` 提供启动时的配置修复入口。

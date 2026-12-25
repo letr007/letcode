@@ -1,7 +1,3 @@
-#[cfg(test)]
-use crate::context_tree::{
-    ContextBlockRef, ContextNodeId, ContextNodeStatus, ContextSourceRef, ContextTreeOp,
-};
 use crate::event_store::{
     BackgroundShellResult, ContextCompactionEvent, EventTransaction, EventWriter,
     HistorianExchangeEvent, InternalContinuationSource, LlmRequestTelemetry,
@@ -12,9 +8,13 @@ use crate::event_store::{
 };
 #[cfg(test)]
 use crate::event_store::{JournalSink, TurnStartedEvent, transcript_records_match};
+#[cfg(test)]
+use crate::projection::context_tree::state::{
+    ContextBlockRef, ContextNodeId, ContextNodeStatus, ContextSourceRef, ContextTreeOp,
+};
+use crate::projection::user_content::UserMessageContent;
+use crate::projection::workflow_state::TodoItem;
 use crate::projection::{BranchTurn, TurnProjection};
-use crate::user_content::UserMessageContent;
-use crate::workflow_state::TodoItem;
 #[cfg(test)]
 use anyhow::anyhow;
 use anyhow::{Result, ensure};
@@ -32,7 +32,7 @@ pub struct ActiveContextExperiment {
 
 pub struct TranscriptRecorder {
     writer: EventWriter,
-    _redaction_map: Option<crate::redact::SessionMap>,
+    _redaction_map: Option<crate::session::redact::SessionMap>,
     current_context_branch_id: Option<String>,
     active_experiment: Option<ActiveContextExperiment>,
     reasoning_started_at: std::collections::HashMap<String, std::time::Instant>,
@@ -46,7 +46,7 @@ impl TranscriptRecorder {
 
     fn new(writer: EventWriter) -> Self {
         Self {
-            _redaction_map: crate::redact::installed()
+            _redaction_map: crate::session::redact::installed()
                 .map(|redactor| redactor.bind_writer(&writer)),
             writer,
             current_context_branch_id: None,
@@ -106,7 +106,7 @@ impl TranscriptRecorder {
                 Ok((active_experiment, branch, turns))
             })?;
         Ok(Self {
-            _redaction_map: crate::redact::installed()
+            _redaction_map: crate::session::redact::installed()
                 .map(|redactor| redactor.bind_writer(&writer)),
             writer,
             current_context_branch_id,
@@ -174,7 +174,7 @@ impl TranscriptRecorder {
     pub fn record_reasoning_effort_changed(
         &mut self,
         model_id: impl Into<String>,
-        effort: crate::request_builder::ModelReasoningEffort,
+        effort: crate::agent::request_builder::ModelReasoningEffort,
     ) -> Result<()> {
         self.append(TranscriptEvent::ReasoningEffortChanged {
             model_id: model_id.into(),
@@ -404,14 +404,16 @@ impl TranscriptRecorder {
     }
 
     pub fn record_assistant_message(&mut self, content: impl Into<String>) -> Result<()> {
-        self.record_assistant_parts(vec![crate::protocol_frames::AssistantPart::Text {
-            text: content.into(),
-        }])
+        self.record_assistant_parts(vec![
+            crate::projection::protocol_frames::AssistantPart::Text {
+                text: content.into(),
+            },
+        ])
     }
 
     pub fn record_assistant_parts(
         &mut self,
-        parts: Vec<crate::protocol_frames::AssistantPart>,
+        parts: Vec<crate::projection::protocol_frames::AssistantPart>,
     ) -> Result<()> {
         self.append(TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
             parts,
@@ -694,8 +696,8 @@ impl TranscriptRecorder {
 
     pub fn record_fake_client_changed(
         &mut self,
-        previous_client: Option<crate::fake::FakeClient>,
-        new_client: Option<crate::fake::FakeClient>,
+        previous_client: Option<crate::model::fake::FakeClient>,
+        new_client: Option<crate::model::fake::FakeClient>,
     ) -> Result<()> {
         self.append(TranscriptEvent::FakeClientChanged {
             previous_client,
@@ -821,7 +823,9 @@ impl TranscriptRecorder {
     }
 
     #[cfg(test)]
-    fn current_context_tree_state(&self) -> Result<crate::context_tree::ContextTreeState> {
+    fn current_context_tree_state(
+        &self,
+    ) -> Result<crate::projection::context_tree::state::ContextTreeState> {
         let records = read_records(self.path())?;
         crate::projection::project_context_tree_for_active_branch(
             &records,

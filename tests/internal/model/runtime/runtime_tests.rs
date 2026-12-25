@@ -1756,15 +1756,15 @@ async fn streamed_links_and_literal_text_are_independent_of_chunk_boundaries() {
             assert!(
                 matches!(result.snapshot.assistant.content.as_slice(), [ContentPart::Text(text)] if *text == expected)
             );
-            let document = crate::tui::markdown::render_markdown_document(
+            let document = crate::frontend::tui::markdown::render_markdown_document(
                 &displayed,
-                crate::tui::theme::Theme::dark(),
-                crate::tui::markdown::MarkdownRenderOptions::new(40),
+                crate::frontend::tui::theme::Theme::dark(),
+                crate::frontend::tui::markdown::MarkdownRenderOptions::new(40),
             );
             assert!(document.lines.iter().flat_map(|line| &line.spans).any(|span| matches!(
                 &span.interaction,
-                Some(crate::tui::transcript_render::Interaction::OpenUrl(target))
-                    if target == url && crate::tui::transcript_ratatui::safe_hyperlink_url(target)
+                Some(crate::frontend::tui::transcript_render::Interaction::OpenUrl(target))
+                    if target == url && crate::frontend::tui::transcript_ratatui::safe_hyperlink_url(target)
             )));
         }
     }

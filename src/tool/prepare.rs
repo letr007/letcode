@@ -8,7 +8,7 @@ use super::{
 };
 use super::{ToolHandler, ToolSubagentCall, classify_tool};
 use crate::configuration::SubagentMode;
-use crate::tool_names;
+use crate::tool::names;
 use anyhow::Result;
 use serde_json::Value;
 use std::path::Path;
@@ -104,7 +104,7 @@ impl ToolRegistry {
                 return Ok(reject(args, ToolPreparationError::Unavailable));
             };
             if (delegation && !self.allows_delegation(name, mode))
-                || (name == tool_names::TOOL_AGENT_SEND && mode != SubagentMode::Swarm)
+                || (name == names::TOOL_AGENT_SEND && mode != SubagentMode::Swarm)
             {
                 return Ok(reject(args, ToolPreparationError::Unavailable));
             }
@@ -126,7 +126,7 @@ impl ToolRegistry {
         };
 
         let root = self.workspace().root();
-        let writable = if matches!(name, tool_names::TOOL_FS_WRITE | tool_names::TOOL_FS_APPEND)
+        let writable = if matches!(name, names::TOOL_FS_WRITE | names::TOOL_FS_APPEND)
             && let Some(path) = args.get("path").and_then(Value::as_str)
             && args.get("content").and_then(Value::as_str).is_some()
         {
@@ -137,7 +137,7 @@ impl ToolRegistry {
         } else {
             None
         };
-        let (patch, args) = if name == tool_names::TOOL_EDIT_APPLY_PATCH {
+        let (patch, args) = if name == names::TOOL_EDIT_APPLY_PATCH {
             let workspace = Arc::clone(self.workspace());
             let (args_back, prepared) = tokio::task::spawn_blocking(move || {
                 let prepared = prepare_apply_patch_targets(workspace.root(), &args);
@@ -153,7 +153,7 @@ impl ToolRegistry {
         };
         let path = match BoundPath::prepare(root, name, &args) {
             Ok(path) => path,
-            Err(error) if path_scope.is_some() && name == tool_names::TOOL_FS_MKDIR => {
+            Err(error) if path_scope.is_some() && name == names::TOOL_FS_MKDIR => {
                 let reason =
                     format!("delegated path scope denied: cannot resolve mkdir path: {error}");
                 return Ok(reject(args, ToolPreparationError::Delegation(reason)));

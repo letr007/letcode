@@ -3,8 +3,8 @@ use crate::agent::Agent;
 use crate::event_store::TranscriptEvent;
 use crate::session::runner::SessionTransportEventSender;
 use crate::session::scheduler::TurnUpdates;
+use crate::session::subagent::{SubagentJob, SubagentPool, SubagentStatus};
 use crate::session::{AgentRunner, SessionEvent, SessionTransportEvent, TranscriptRecorder};
-use crate::subagent::{SubagentJob, SubagentPool, SubagentStatus};
 use anyhow::{Result, anyhow};
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -55,7 +55,7 @@ impl Deliveries {
         parent: &str,
         generation: Option<u64>,
         launch_revision: u64,
-        result: Result<crate::subagent::SubagentRunSummary, String>,
+        result: Result<crate::session::subagent::SubagentRunSummary, String>,
     ) -> Option<BackgroundCompletion> {
         if generation != pool.swarm_generation(parent)
             || !should_deliver_subagent_completion(transcript, pool, parent, &result)
@@ -96,7 +96,7 @@ impl Deliveries {
         model_shells: &SessionShellTasks,
         transcript: &Arc<Mutex<TranscriptRecorder>>,
         subagents: &SubagentPool,
-        redactor: Option<&crate::redact::Redactor>,
+        redactor: Option<&crate::session::redact::Redactor>,
         updates: &Mutex<TurnUpdates>,
     ) -> Result<()> {
         while let Some(completion) = self.next(model_shells, subagents) {
@@ -107,7 +107,7 @@ impl Deliveries {
                     .map_err(|_| anyhow!("transcript recorder poisoned"))?
                     .session_id()
                     .to_owned();
-                text = crate::redact::mask_text(redactor, Some(&session_id), &text)?;
+                text = crate::session::redact::mask_text(redactor, Some(&session_id), &text)?;
             }
             transcript
                 .lock()
@@ -133,7 +133,7 @@ impl Deliveries {
 #[derive(Debug)]
 pub(crate) enum BackgroundCompletion {
     Shell(SessionShellOutcome),
-    Subagent(Result<crate::subagent::SubagentRunSummary, String>),
+    Subagent(Result<crate::session::subagent::SubagentRunSummary, String>),
 }
 
 impl BackgroundCompletion {
@@ -190,7 +190,7 @@ fn emit_child_terminal(session_transport_tx: &SessionTransportEventSender, child
 /// Emits the child-scope terminal for a run whose executor was dropped by cancellation or timeout.
 pub(crate) fn emit_dropped_child_terminal(
     session_transport_tx: &SessionTransportEventSender,
-    summary: &crate::subagent::SubagentRunSummary,
+    summary: &crate::session::subagent::SubagentRunSummary,
 ) {
     if matches!(
         summary.status,
@@ -250,7 +250,7 @@ pub(crate) fn publish_background_completion(
     events: &SessionTransportEventSender,
     parent_session_id: &str,
     parent_tool_call_id: Option<String>,
-    summary: &crate::subagent::SubagentRunSummary,
+    summary: &crate::session::subagent::SubagentRunSummary,
     managed: bool,
 ) {
     let _ = events.send(SessionTransportEvent::BackgroundSubagentCompleted {
@@ -267,7 +267,7 @@ pub(crate) fn should_deliver_subagent_completion(
     transcript: &Arc<Mutex<TranscriptRecorder>>,
     subagent_runtime: &SubagentPool,
     parent_session_id: &str,
-    result: &Result<crate::subagent::SubagentRunSummary, String>,
+    result: &Result<crate::session::subagent::SubagentRunSummary, String>,
 ) -> bool {
     let Ok(summary) = result else {
         return !subagent_runtime.member_scope_stopped(parent_session_id);
@@ -305,7 +305,7 @@ fn format_background_shell_completion(outcome: &SessionShellOutcome) -> String {
 }
 
 pub(crate) fn format_background_subagent_completion(
-    result: &crate::subagent::SubagentRunSummary,
+    result: &crate::session::subagent::SubagentRunSummary,
 ) -> String {
     if let Some(text) = result.model_text() {
         return format!(

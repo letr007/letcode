@@ -510,7 +510,7 @@ async fn read_image_file(
         .and_then(|name| name.to_str())
         .unwrap_or("image")
         .to_string();
-    let image = crate::user_content::UserAttachment::from_bytes(label, mime, &bytes);
+    let image = crate::projection::user_content::UserAttachment::from_bytes(label, mime, &bytes);
     Ok(ToolResult::ok(
         "fs__read",
         json!({
@@ -555,8 +555,11 @@ async fn read_pdf_file(
         .and_then(|name| name.to_str())
         .unwrap_or("document.pdf")
         .to_string();
-    let attachment =
-        crate::user_content::UserAttachment::from_bytes(label, "application/pdf", &bytes);
+    let attachment = crate::projection::user_content::UserAttachment::from_bytes(
+        label,
+        "application/pdf",
+        &bytes,
+    );
     Ok(ToolResult::ok(
         "fs__read",
         json!({

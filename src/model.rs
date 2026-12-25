@@ -13,6 +13,7 @@ pub(crate) mod decorator;
 mod endpoint;
 mod event;
 mod failure;
+pub(crate) mod fake;
 mod fingerprint;
 pub(crate) mod fixture;
 mod metadata;
@@ -30,7 +31,7 @@ pub(crate) mod tool_schema;
 mod transport;
 pub(crate) mod websocket;
 
-pub use crate::protocol_frames::{
+pub use crate::projection::protocol_frames::{
     BindingFlavor, BindingIdentity, OpaqueReplayState, ProfileIdentity, ProtocolId,
     ProtocolIdError, ReplayProducer, ReplayScope, RouteIdentity,
 };
