@@ -210,7 +210,13 @@ export interface PendingQuestionView {
   child_session_id?: string | null;
 }
 
+export interface SessionTarget {
+  session_id: string;
+  instance_id: string;
+}
+
 export interface ServerSnapshot {
+  instance_id: string;
   protocol_version: number;
   latest_seq: number;
   oldest_seq: number;
@@ -230,10 +236,9 @@ export interface ServerSnapshot {
   pending_questions: PendingQuestionView[];
 }
 
-export interface ServerEventEnvelope<T = unknown> {
+export interface ServerEventEnvelope<T = unknown> extends SessionTarget {
   seq: number;
   ts_ms: number;
-  session_id: string;
   type: string;
   payload: T;
 }
@@ -252,8 +257,7 @@ export interface SessionSummaryView {
   active?: boolean;
 }
 
-export interface SessionActivatedResponse {
-  session_id: string;
+export interface SessionActivatedResponse extends SessionTarget {
   snapshot: ServerSnapshot;
 }
 

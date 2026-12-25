@@ -17,25 +17,26 @@ export function TaskTray(props: TaskTrayProps) {
   const taskKey = (task: RunningTaskView) => `${task.kind}:${task.id}`;
   const rendered = useLeavingList(tasks, taskKey);
   const [requests, setRequests] = createSignal<Record<string, "pending" | "failed">>({});
-  const sessionId = () => store.snapshot?.session.id;
+  const instanceId = () => store.snapshot?.instance_id;
   const requestKey = (id: string | undefined, task: RunningTaskView) => JSON.stringify([id, task.kind, task.stop_id]);
 
   createEffect(() => {
-    const id = sessionId();
+    const id = instanceId();
     const active = new Set(tasks().filter((task) => task.status === "running").map((task) => requestKey(id, task)));
     setRequests((current) => Object.fromEntries(Object.entries(current).filter(([key]) => active.has(key))));
   });
 
   async function stopTask(task: RunningTaskView) {
-    const id = sessionId();
+    const id = instanceId();
+    const sessionId = store.snapshot?.session.id;
     const target = task.stop_id;
     const key = requestKey(id, task);
-    if (!id || !target || task.status !== "running" || rendered.isLeaving(task) || requests()[key] === "pending") return;
+    if (!id || !sessionId || !target || task.status !== "running" || rendered.isLeaving(task) || requests()[key] === "pending") return;
     setRequests((current) => ({ ...current, [key]: "pending" }));
     try {
-      await cancelTask(task.kind, target, id);
+      await cancelTask(task.kind, target, { session_id: sessionId, instance_id: id });
     } catch {
-      if (sessionId() === id && tasks().some((item) => requestKey(id, item) === key && item.status === "running")) {
+      if (instanceId() === id && tasks().some((item) => requestKey(id, item) === key && item.status === "running")) {
         setRequests((current) => ({ ...current, [key]: "failed" }));
       }
     }
@@ -90,7 +91,7 @@ export function TaskTray(props: TaskTrayProps) {
               <For each={rendered()}>
                 {(task) => {
                   const isExpanded = () => Boolean(expandedIds()[taskKey(task)]);
-                  const request = () => requests()[requestKey(sessionId(), task)];
+                  const request = () => requests()[requestKey(instanceId(), task)];
                   const status = () => request() === "pending" && task.status === "running" ? "stopping" : task.status;
                   const toggle = () => toggleTask(taskKey(task));
                   return (

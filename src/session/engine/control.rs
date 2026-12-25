@@ -13,6 +13,7 @@ pub(crate) enum SessionEngineCommand {
     RunShell {
         id: String,
         command: String,
+        reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
     },
     CancelShell {
         id: String,
@@ -24,6 +25,7 @@ pub(crate) enum SessionEngineCommand {
     SubmitPromptFromHistory {
         target_entry_id: String,
         prompt: crate::user_content::UserMessageSubmission,
+        reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
     },
     CancelQueuedPrompt(String),
     CancelPrompt(String),
@@ -83,9 +85,16 @@ pub(crate) enum SessionEngineCommand {
 
 impl SessionEngineCommand {
     pub(crate) fn from_session_command(command: SessionCommand) -> Self {
+        Self::with_receipt(command, None)
+    }
+
+    pub(crate) fn with_receipt(
+        command: SessionCommand,
+        reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
+    ) -> Self {
         match command {
             SessionCommand::SubmitPrompt(prompt) => Self::Prompt(prompt),
-            SessionCommand::RunShell { id, command } => Self::RunShell { id, command },
+            SessionCommand::RunShell { id, command } => Self::RunShell { id, command, reply },
             SessionCommand::CancelShell { id } => Self::CancelShell { id },
             SessionCommand::SubmitPromptFromHistory {
                 target_entry_id,
@@ -93,6 +102,7 @@ impl SessionEngineCommand {
             } => Self::SubmitPromptFromHistory {
                 target_entry_id,
                 prompt,
+                reply,
             },
             SessionCommand::CancelQueuedPrompt(id) => Self::CancelQueuedPrompt(id),
             SessionCommand::Compact => Self::Compact,
@@ -189,7 +199,7 @@ pub(crate) fn session_engine_command_as_session_command(
             navigation: navigation.clone(),
             anchor_child_session_id: anchor_child_session_id.clone(),
         }),
-        SessionEngineCommand::RunShell { id, command } => Some(SessionCommand::RunShell {
+        SessionEngineCommand::RunShell { id, command, .. } => Some(SessionCommand::RunShell {
             id: id.clone(),
             command: command.clone(),
         }),
@@ -321,8 +331,15 @@ pub(crate) fn handle_active_turn_command(
         return;
     }
 
-    // Reading a transcript does not touch the agent, but history navigation
-    // rewrites it, so it waits for the turn in every phase that parks commands.
+    if let SessionEngineCommand::SubmitPromptFromHistory {
+        reply: Some(reply), ..
+    } = command
+    {
+        let _ = reply.send(Err(anyhow!(
+            "history navigation is unavailable while a turn is active"
+        )));
+        return;
+    }
     if let SessionEngineCommand::SelectHistoryEntry {
         reply: Some((_, reply)),
         ..
@@ -494,6 +511,20 @@ pub(crate) fn flush_parked_commands(
     std::mem::swap(deferred_commands, parked_commands);
     while let Some(command) = parked_commands.pop_front() {
         enqueue_deferred_command(deferred_commands, command);
+    }
+}
+
+pub(super) fn retire_queued_commands(
+    pending: &mut VecDeque<SessionEngineCommand>,
+    incoming: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
+) {
+    pending.retain(|command| matches!(command, SessionEngineCommand::ConfigUpdate(_)));
+    for _ in 0..incoming.len() {
+        if let Ok(SessionEngineControl::Command(command @ SessionEngineCommand::ConfigUpdate(_))) =
+            incoming.try_recv()
+        {
+            pending.push_back(command);
+        }
     }
 }
 

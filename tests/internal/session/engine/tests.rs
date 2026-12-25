@@ -1419,6 +1419,8 @@ base_url = "http://127.0.0.1:1"
 
             let mut recorder = TranscriptRecorder::create(&sessions_dir).unwrap();
             recorder.record_session_started("test/model").unwrap();
+            recorder.record_user_message("original session").unwrap();
+            recorder.record_assistant_message("completed").unwrap();
             let transcript = Arc::new(StdMutex::new(recorder));
             let route = ModelRoute::new("test", "model");
             let primary_factory =
@@ -1437,6 +1439,8 @@ base_url = "http://127.0.0.1:1"
             let (mut engine, projection) =
                 SessionEngine::start(agent, transcript, "model".into(), settings, &watched(&config)).unwrap();
             let ingress = engine.take_ingress();
+            let original = ingress.handle();
+            let manager = ingress.manager().clone();
             let mut events = engine.take_event_egress().into_receiver();
 
             ingress
@@ -1467,6 +1471,7 @@ base_url = "http://127.0.0.1:1"
                 }
             }
 
+            assert_eq!(ingress.instance_id(), original.instance_id());
             ingress
                 .submit_transitional(SessionEngineCommand::ResumeSession(
                     resumed_session_id.clone(),
@@ -1504,7 +1509,32 @@ base_url = "http://127.0.0.1:1"
 
             #[cfg(unix)]
             assert_background_shell_notifications(&resumed_session_id, &mut events).await;
-            ingress.shutdown().unwrap();
+            assert!(manager.get(&projection.session_id).is_none());
+            let current = manager.get(&resumed_session_id).unwrap();
+            assert_ne!(original.instance_id(), current.instance_id());
+            assert!(original.submit(SessionCommand::Interrupt).is_err());
+            assert!(manager.close(&original).is_err());
+            assert_eq!(current.instance_id(), ingress.instance_id());
+            current.submit(SessionCommand::ResumeSession(original.id().into())).unwrap();
+            loop {
+                match events.recv().await.expect("engine event stream") {
+                    SessionTransportEvent::SessionResumed { session_id, .. } => {
+                        assert_eq!(session_id, original.id());
+                        break;
+                    }
+                    SessionTransportEvent::Error(error) => panic!("reopen failed: {error:?}"),
+                    _ => {}
+                }
+            }
+            let reopened = manager.get(original.id()).unwrap();
+            assert_ne!(reopened.instance_id(), original.instance_id());
+            assert!(original.submit(SessionCommand::Interrupt).is_err());
+            assert!(manager.close(&original).is_err());
+            assert!(manager.get(&resumed_session_id).is_none());
+            assert!(current.submit(SessionCommand::Interrupt).is_err());
+            manager.close(&reopened).unwrap();
+            assert!(manager.get(original.id()).is_none());
+            assert!(reopened.submit(SessionCommand::Interrupt).is_err());
             engine.join().await.unwrap();
         })
         .await

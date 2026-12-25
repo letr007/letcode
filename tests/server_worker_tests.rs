@@ -376,10 +376,11 @@ async fn submit_prompt(
     supervisor: &Supervisor,
     workspace: &str,
     session: &str,
+    instance_id: &str,
     submission: &str,
     text: &str,
 ) {
-    let path = format!("/w/{workspace}/v1/prompts");
+    let path = format!("/w/{workspace}/v1/prompts?instance_id={instance_id}");
     let body = json!({
         "submission_id": submission,
         "session_id": session,
@@ -417,8 +418,13 @@ async fn wait_for_message(
     .unwrap_or_else(|_| panic!("timed out waiting for {marker:?}"))
 }
 
-async fn assert_sse_connected(supervisor: &Supervisor, workspace: &str) {
-    let path = format!("/w/{workspace}/v1/events");
+async fn assert_sse_connected(
+    supervisor: &Supervisor,
+    workspace: &str,
+    session: &str,
+    instance_id: &str,
+) {
+    let path = format!("/w/{workspace}/v1/events?session_id={session}&instance_id={instance_id}");
     let request = format!(
         "GET {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
         supervisor.address
@@ -822,10 +828,13 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         json_body(&body, "default state")["workspace_dir"],
         json!(dunce::canonicalize(&sandbox.cwd).unwrap())
     );
+    let default = json_body(&body, "default state");
+    let session = default["session"]["id"].as_str().unwrap();
+    let instance = default["instance_id"].as_str().unwrap();
     let (status, body) = http(
         supervisor.address,
         "PATCH",
-        "/v1/settings",
+        &format!("/v1/settings?session_id={session}&instance_id={instance}"),
         Some(&json!({"permission_mode": "yolo", "redact_enabled": false})),
     )
     .await;
@@ -847,11 +856,13 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     let alpha_session = alpha_state["session"]["id"].as_str().unwrap().to_string();
     let beta_session = beta_state["session"]["id"].as_str().unwrap().to_string();
 
-    assert_sse_connected(&supervisor, &alpha).await;
+    let alpha_instance = alpha_state["instance_id"].as_str().unwrap();
+    let beta_instance = beta_state["instance_id"].as_str().unwrap();
+    assert_sse_connected(&supervisor, &alpha, &alpha_session, alpha_instance).await;
     let (status, body) = http(
         supervisor.address,
         "PATCH",
-        &format!("/w/{alpha}/v1/settings?session_id={alpha_session}"),
+        &format!("/w/{alpha}/v1/settings?session_id={alpha_session}&instance_id={alpha_instance}"),
         Some(&json!({"permission_mode": "yolo"})),
     )
     .await;
@@ -861,6 +872,7 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         &supervisor,
         &alpha,
         &alpha_session,
+        alpha_instance,
         "alpha-turn-1",
         ALPHA_PROMPT,
     )
@@ -869,6 +881,7 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         &supervisor,
         &beta,
         &beta_session,
+        beta_instance,
         "beta-turn-1",
         BETA_PROMPT,
     )
@@ -918,6 +931,7 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         &supervisor,
         &beta,
         &beta_session,
+        beta_instance,
         "beta-turn-2",
         BETA_SECOND_PROMPT,
     )
@@ -933,6 +947,16 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     expect_status(status, 200, "resume alpha session after restart", &body);
     let resumed = json_body(&body, "resume alpha session");
     assert_eq!(resumed["session_id"].as_str().unwrap(), alpha_session);
+    assert_ne!(resumed["instance_id"].as_str().unwrap(), alpha_instance);
+    assert_eq!(resumed["instance_id"], resumed["snapshot"]["instance_id"]);
+    let stale =
+        format!("/w/{alpha}/v1/interrupt?session_id={alpha_session}&instance_id={alpha_instance}");
+    let (status, body) = http(supervisor.address, "POST", &stale, None).await;
+    expect_status(status, 409, "interrupt for the old instance", &body);
+    assert_eq!(
+        json_body(&body, "stale interrupt")["error"]["code"],
+        "instance_changed"
+    );
 
     let alpha_state = workspace_state(&supervisor, &alpha).await;
     assert_eq!(
@@ -957,6 +981,16 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     )
     .await;
     expect_status(status, 204, "remove stopped workspace", &body);
+    let config = std::fs::read(&sandbox.config).unwrap();
+    let (status, body) = http(
+        supervisor.address,
+        "PATCH",
+        &format!("/w/{alpha}/v1/settings"),
+        Some(&json!({"redact_enabled": true})),
+    )
+    .await;
+    expect_status(status, 409, "settings for removed workspace", &body);
+    assert_eq!(std::fs::read(&sandbox.config).unwrap(), config);
     assert_eq!(
         std::fs::read_to_string(sandbox.alpha.join(READ_PATH)).unwrap(),
         ALPHA_CONTENT

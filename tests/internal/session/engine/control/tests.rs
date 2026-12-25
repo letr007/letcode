@@ -249,6 +249,7 @@ fn active_turn_rejects_retry_from_history_without_parking() {
     handle_active_turn_command(
         SessionEngineCommand::SubmitPromptFromHistory {
             target_entry_id: "entry-1".into(),
+            reply: None,
             prompt: crate::user_content::UserMessageSubmission::new(
                 "retry-mid-turn",
                 crate::user_content::UserMessageContent::from("retry"),

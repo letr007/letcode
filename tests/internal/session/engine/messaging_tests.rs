@@ -79,7 +79,8 @@ tools = true
         let (control, control_rx) = mpsc::unbounded_channel();
         let (events, mut event_rx) = mpsc::unbounded_channel();
         let (title, _titles) = mpsc::unbounded_channel();
-        let task = tokio::spawn(run_engine_loop(agent, transcript.clone(), settings, Default::default(), None, mcp_rx, control_rx, control.clone(), events.clone(), title, runtime.clone(), Default::default(), events));
+        let lease = Lease(SessionEngineIngress::new(root.clone(), Interactions::new(settings.manager.clone(), events.clone()), control.clone(), runtime.clone()));
+        let task = tokio::spawn(run_engine_loop(agent, transcript.clone(), settings, lease, None, mcp_rx, control_rx, control.clone(), events.clone(), title, runtime.clone(), Default::default(), events));
         control.send(SessionEngineControl::Command(SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new("initial", crate::user_content::UserMessageContent::from("initial"))))).unwrap();
         loop {
             match event_rx.recv().await.unwrap() {

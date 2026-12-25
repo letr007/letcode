@@ -4,8 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
-use tokio::sync::{Notify, broadcast, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, Sleep};
 
@@ -40,13 +41,9 @@ const MAX_BUFFER_BYTES: usize = 8 * 1024 * 1024;
 const COALESCE_WINDOW: Duration = Duration::from_millis(40);
 const BROADCAST_CAPACITY: usize = 512;
 
-fn duplicate_shell_result(
-    id: &str,
-    existing_command: &str,
-    command: &str,
-) -> Result<bool, ApiError> {
+fn check_shell_command(id: &str, existing_command: &str, command: &str) -> Result<(), ApiError> {
     if existing_command == command {
-        Ok(false)
+        Ok(())
     } else {
         Err(ApiError::conflict(format!(
             "shell request {id} was already submitted with a different command"
@@ -119,7 +116,13 @@ struct ChildLiveState {
     updated_at_ms: u64,
 }
 
+struct ShellSubmission {
+    command: String,
+    result: broadcast::Sender<Result<(), ApiError>>,
+}
+
 struct BridgeState {
+    instance_id: String,
     latest_seq: u64,
     oldest_seq: u64,
     workspace_dir: String,
@@ -133,6 +136,10 @@ struct BridgeState {
     queued_prompts: Vec<QueuedPromptView>,
     shells: Vec<ShellView>,
     pending_shells: HashSet<String>,
+    shell_submissions: HashMap<String, ShellSubmission>,
+    seen_shells: IndexMap<String, String>,
+    seen_submissions: IndexSet<String>,
+    pending_submissions: HashMap<String, Vec<oneshot::Sender<Result<(), ApiError>>>>,
     projected_user_submissions: HashSet<String>,
     todos: Vec<TodoItemView>,
     tasks: RunningTasks,
@@ -144,7 +151,7 @@ struct BridgeState {
 }
 
 impl BridgeState {
-    fn new(initial: ServerInitialState) -> Self {
+    fn new(initial: ServerInitialState, instance_id: String) -> Self {
         let workspace_name = initial
             .workspace_dir
             .file_name()
@@ -154,6 +161,7 @@ impl BridgeState {
             .to_string();
         let git_branch = read_workspace_git_branch(&initial.workspace_dir);
         Self {
+            instance_id,
             latest_seq: 0,
             oldest_seq: 1,
             workspace_dir: dunce::simplified(&initial.workspace_dir)
@@ -189,6 +197,10 @@ impl BridgeState {
             queued_prompts: Vec::new(),
             shells: Vec::new(),
             pending_shells: HashSet::new(),
+            shell_submissions: HashMap::new(),
+            seen_shells: IndexMap::new(),
+            seen_submissions: IndexSet::new(),
+            pending_submissions: HashMap::new(),
             projected_user_submissions: HashSet::new(),
             todos: Vec::new(),
             tasks: RunningTasks::default(),
@@ -200,8 +212,40 @@ impl BridgeState {
         }
     }
 
+    fn bind_instance(&mut self, instance_id: String) {
+        if self.instance_id != instance_id {
+            self.instance_id = instance_id;
+            self.ring.clear();
+            self.ring_bytes = 0;
+            self.latest_seq = 0;
+            self.oldest_seq = 1;
+            self.shell_submissions.clear();
+            self.seen_shells.clear();
+            self.seen_submissions.clear();
+            self.pending_submissions.clear();
+            self.pending_permissions.clear();
+            self.pending_questions.clear();
+        }
+    }
+
+    fn resolve_shell_submission(&mut self, id: &str, result: Result<(), ApiError>) {
+        let Some(submission) = self.shell_submissions.remove(id) else {
+            return;
+        };
+        if result.is_ok() {
+            self.seen_shells.insert(id.to_owned(), submission.command);
+            if self.seen_shells.len() > MAX_SEEN_SUBMISSIONS {
+                self.seen_shells.shift_remove_index(0);
+            }
+        } else {
+            self.pending_shells.remove(id);
+        }
+        let _ = submission.result.send(result);
+    }
+
     fn snapshot(&self) -> ServerSnapshot {
         ServerSnapshot {
+            instance_id: self.instance_id.clone(),
             protocol_version: PROTOCOL_VERSION,
             latest_seq: self.latest_seq,
             oldest_seq: self.oldest_seq,
@@ -268,6 +312,7 @@ impl BridgeState {
         self.latest_seq += 1;
         let seq = self.latest_seq;
         let envelope = Arc::new(ServerEventEnvelope {
+            instance_id: self.instance_id.clone(),
             seq,
             ts_ms: now_unix_ms(),
             session_id: self.session.id.clone(),
@@ -324,6 +369,39 @@ impl BridgeState {
     }
 }
 
+struct PendingSubmission {
+    state: Arc<RwLock<BridgeState>>,
+    instance_id: String,
+    id: String,
+    result: Option<Result<(), ApiError>>,
+}
+
+impl Drop for PendingSubmission {
+    fn drop(&mut self) {
+        let mut state = self.state.write().expect("bridge state lock poisoned");
+        if self.instance_id != state.instance_id {
+            return;
+        }
+        let waiters = state
+            .pending_submissions
+            .remove(&self.id)
+            .unwrap_or_default();
+        let Some(result) = self.result.take() else {
+            return;
+        };
+        if result.is_ok() {
+            state.seen_submissions.insert(self.id.to_owned());
+            if state.seen_submissions.len() > MAX_SEEN_SUBMISSIONS {
+                state.seen_submissions.shift_remove_index(0);
+            }
+        }
+        drop(state);
+        for waiter in waiters {
+            let _ = waiter.send(result.clone());
+        }
+    }
+}
+
 pub(crate) struct ServerBridge {
     ingress: SessionEngineIngress,
     state: Arc<RwLock<BridgeState>>,
@@ -332,8 +410,6 @@ pub(crate) struct ServerBridge {
     global_tx: Option<broadcast::Sender<SessionStatusChange>>,
     shutdown_tx: watch::Sender<bool>,
     active_sse_clients: Arc<AtomicUsize>,
-    seen_submissions: Mutex<(VecDeque<String>, HashSet<String>)>,
-    seen_shells: Mutex<(VecDeque<String>, HashMap<String, String>)>,
     push: Arc<PushManager>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
@@ -358,16 +434,15 @@ impl ServerBridge {
     ) -> Arc<Self> {
         let (broadcast_tx, _) = broadcast::channel(BROADCAST_CAPACITY);
         let (shutdown_tx, _) = watch::channel(false);
+        let instance_id = ingress.instance_id().to_string();
         let bridge = Arc::new(Self {
             ingress,
-            state: Arc::new(RwLock::new(BridgeState::new(initial))),
+            state: Arc::new(RwLock::new(BridgeState::new(initial, instance_id))),
             broadcast_tx,
             tasks_changed: Notify::new(),
             global_tx,
             shutdown_tx,
             active_sse_clients: Arc::new(AtomicUsize::new(0)),
-            seen_submissions: Mutex::new((VecDeque::new(), HashSet::new())),
-            seen_shells: Mutex::new((VecDeque::new(), HashMap::new())),
             push,
             task: Mutex::new(None),
         });
@@ -466,6 +541,27 @@ impl ServerBridge {
             .clone()
     }
 
+    pub(crate) fn ensure_instance(&self, requested: Option<&str>) -> Result<(), ApiError> {
+        let expected = requested
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| ApiError::bad_request("instance_id is required"))?;
+        let state = self.state.read().expect("bridge state lock poisoned");
+        let bound = self.ingress.handle();
+        let current = self
+            .ingress
+            .manager()
+            .get(bound.id())
+            .ok_or_else(|| ApiError::not_found("session is no longer active"))?;
+        if state.instance_id != expected || current.instance_id().to_string() != expected {
+            return Err(ApiError::new(
+                axum::http::StatusCode::CONFLICT,
+                "instance_changed",
+                "the session instance has changed",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn has_unconfirmed_submission(&self) -> bool {
         let state = self.state.read().expect("bridge state lock poisoned");
         !state.projected_user_submissions.is_empty() || !state.pending_shells.is_empty()
@@ -499,17 +595,29 @@ impl ServerBridge {
 
     pub(crate) fn replay_and_subscribe(
         &self,
+        instance_id: Option<&str>,
         after_seq: Option<u64>,
     ) -> (
+        String,
         u64,
         Option<ReplayResult>,
         broadcast::Receiver<Arc<ServerEventEnvelope>>,
     ) {
-        let rx = self.broadcast_tx.subscribe();
         let state = self.state.read().expect("bridge state lock poisoned");
+        let rx = self.broadcast_tx.subscribe();
         let latest_seq = state.latest_seq;
-        let replay = after_seq.map(|cursor| state.replay_since(cursor));
-        (latest_seq, replay, rx)
+        let replay = match instance_id {
+            Some(id) if state.instance_id != id => Some(ReplayResult::ResyncRequired {
+                latest_seq,
+                reason: "instance_changed",
+            }),
+            None if after_seq.is_some() => Some(ReplayResult::ResyncRequired {
+                latest_seq,
+                reason: "instance_required",
+            }),
+            _ => after_seq.map(|cursor| state.replay_since(cursor)),
+        };
+        (state.instance_id.clone(), latest_seq, replay, rx)
     }
 
     pub(crate) fn register_sse_client(self: &Arc<Self>) -> SseClientGuard {
@@ -519,23 +627,60 @@ impl ServerBridge {
         }
     }
 
+    pub(crate) async fn submit_once(
+        &self,
+        submission_id: &str,
+        submit: impl std::future::Future<Output = Result<(), ApiError>> + Send + 'static,
+    ) -> Result<(), ApiError> {
+        let id = submission_id.trim();
+        if id.is_empty() {
+            return Err(ApiError::bad_request("submission_id must not be empty"));
+        }
+        let pending = {
+            let mut state = self.state.write().expect("bridge state lock poisoned");
+            if state.seen_submissions.contains(id) {
+                return Ok(());
+            }
+            if let Some(waiters) = state.pending_submissions.get_mut(id) {
+                let (tx, rx) = oneshot::channel();
+                waiters.push(tx);
+                Err(rx)
+            } else {
+                state.pending_submissions.insert(id.to_owned(), Vec::new());
+                Ok(PendingSubmission {
+                    state: Arc::clone(&self.state),
+                    instance_id: state.instance_id.clone(),
+                    id: id.to_owned(),
+                    result: None,
+                })
+            }
+        };
+        match pending {
+            Ok(mut request) => tokio::spawn(async move {
+                let result = submit.await;
+                request.result = Some(result.clone());
+                drop(request);
+                result
+            })
+            .await
+            .map_err(|error| ApiError::internal(format!("submission task failed: {error}")))?,
+
+            Err(waiter) => waiter
+                .await
+                .map_err(|_| ApiError::conflict("submission interrupted"))?,
+        }
+    }
+
     pub(crate) fn submit_prompt(
         &self,
         submission_id: String,
         content: UserMessageContent,
         history_skills: Option<HistorySkills>,
-    ) -> Result<bool, ApiError> {
-        let submission_id = submission_id.trim().to_string();
-        if submission_id.is_empty() {
-            return Err(ApiError::bad_request("submission_id must not be empty"));
-        }
+    ) -> Result<(), ApiError> {
         if content.is_empty() {
             return Err(ApiError::bad_request(
                 "prompt must include text, attachments or skills",
             ));
-        }
-        if !self.mark_submission_seen(&submission_id) {
-            return Ok(false);
         }
         let text = content.text.clone();
         let selected_skills = content.selected_skills.clone();
@@ -584,21 +729,17 @@ impl ServerBridge {
             };
             let _ = self.broadcast_tx.send(envelope);
         }
-        Ok(true)
+        Ok(())
     }
 
-    pub(crate) fn retry_message(
+    pub(crate) async fn retry_message(
         &self,
         session_id: &str,
         target_entry_id: String,
         submission_id: String,
         content: UserMessageContent,
-    ) -> Result<bool, ApiError> {
+    ) -> Result<(), ApiError> {
         self.ensure_idle()?;
-        let submission_id = submission_id.trim().to_string();
-        if submission_id.is_empty() {
-            return Err(ApiError::bad_request("submission_id must not be empty"));
-        }
         let target_entry_id = target_entry_id.trim().to_string();
         if target_entry_id.is_empty() {
             return Err(ApiError::bad_request("target_entry_id must not be empty"));
@@ -607,31 +748,14 @@ impl ServerBridge {
         if session_id != "current" && session_id != current {
             return Err(ApiError::conflict("the active session has changed"));
         }
-        if !self.mark_submission_seen(&submission_id) {
-            return Ok(false);
-        }
-        self.submit_command(SessionCommand::SubmitPromptFromHistory {
-            target_entry_id,
-            prompt: UserMessageSubmission::new(submission_id, content),
-        })?;
-        Ok(true)
-    }
-
-    fn mark_submission_seen(&self, submission_id: &str) -> bool {
-        let mut seen = self
-            .seen_submissions
-            .lock()
-            .expect("seen_submissions lock poisoned");
-        if !seen.1.insert(submission_id.to_string()) {
-            return false;
-        }
-        seen.0.push_back(submission_id.to_string());
-        while seen.0.len() > MAX_SEEN_SUBMISSIONS {
-            if let Some(evicted) = seen.0.pop_front() {
-                seen.1.remove(&evicted);
-            }
-        }
-        true
+        self.ingress
+            .handle()
+            .retry_message(
+                target_entry_id,
+                UserMessageSubmission::new(submission_id, content),
+            )
+            .await
+            .map_err(|error| ApiError::conflict(error.to_string()))
     }
 
     pub(crate) fn cancel_queued_prompt(&self, submission_id: String) -> Result<(), ApiError> {
@@ -649,7 +773,7 @@ impl ServerBridge {
             .clone()
     }
 
-    pub(crate) fn submit_shell(&self, id: String, command: String) -> Result<bool, ApiError> {
+    pub(crate) async fn submit_shell(&self, id: String, command: String) -> Result<(), ApiError> {
         let id = id.trim().to_string();
         if id.is_empty() {
             return Err(ApiError::bad_request("shell id must not be empty"));
@@ -657,43 +781,47 @@ impl ServerBridge {
         if command.trim().is_empty() {
             return Err(ApiError::bad_request("shell command must not be empty"));
         }
-        let mut seen = self.seen_shells.lock().expect("seen_shells lock poisoned");
-        if let Some(existing) = self.shell_command(&id) {
-            return duplicate_shell_result(&id, &existing, &command);
-        }
-        if let Some(existing) = seen.1.get(&id) {
-            return duplicate_shell_result(&id, existing, &command);
-        }
-        seen.1.insert(id.clone(), command.clone());
-        seen.0.push_back(id.clone());
-        while seen.0.len() > MAX_SEEN_SUBMISSIONS {
-            if let Some(evicted) = seen.0.pop_front() {
-                seen.1.remove(&evicted);
-            }
-        }
-        {
+        let mut receiver = {
             let mut state = self.state.write().expect("bridge state lock poisoned");
-            if let Some(existing) = state.shells.iter().find(|shell| shell.id == id) {
-                let existing = existing.command.clone();
-                drop(state);
-                return duplicate_shell_result(&id, &existing, &command);
+            if let Some(existing) = state.seen_shells.get(&id) {
+                return check_shell_command(&id, existing, &command);
             }
-            state.pending_shells.insert(id.clone());
-        }
-        if let Err(error) = self.submit_command(SessionCommand::RunShell {
-            id: id.clone(),
-            command,
-        }) {
-            seen.1.remove(&id);
-            seen.0.retain(|entry| entry != &id);
-            self.state
-                .write()
-                .expect("bridge state lock poisoned")
-                .pending_shells
-                .remove(&id);
-            return Err(error);
-        }
-        Ok(true)
+            if let Some(pending) = state.shell_submissions.get(&id) {
+                check_shell_command(&id, &pending.command, &command)?;
+                pending.result.subscribe()
+            } else {
+                let handle = self.ingress.handle();
+                let (tx, rx) = broadcast::channel(1);
+                state.pending_shells.insert(id.clone());
+                state.shell_submissions.insert(
+                    id.clone(),
+                    ShellSubmission {
+                        command: command.clone(),
+                        result: tx.clone(),
+                    },
+                );
+                let shared = Arc::clone(&self.state);
+                tokio::spawn(async move {
+                    let result = handle
+                        .start_shell(id.clone(), command)
+                        .await
+                        .map_err(|error| ApiError::conflict(error.to_string()));
+                    let mut state = shared.write().expect("bridge state lock poisoned");
+                    if state
+                        .shell_submissions
+                        .get(&id)
+                        .is_some_and(|pending| pending.result.same_channel(&tx))
+                    {
+                        state.resolve_shell_submission(&id, result);
+                    }
+                });
+                rx
+            }
+        };
+        receiver
+            .recv()
+            .await
+            .map_err(|_| ApiError::conflict("shell submission interrupted"))?
     }
 
     pub(crate) fn cancel_shell(&self, id: String) -> Result<(), ApiError> {
@@ -716,25 +844,6 @@ impl ServerBridge {
         }
         self.submit_command(SessionCommand::CancelShell { id })?;
         Ok(())
-    }
-
-    fn seen_shell_command(&self, id: &str) -> Option<String> {
-        self.seen_shells
-            .lock()
-            .expect("seen_shells lock poisoned")
-            .1
-            .get(id)
-            .cloned()
-    }
-
-    fn shell_command(&self, id: &str) -> Option<String> {
-        self.state
-            .read()
-            .expect("bridge state lock poisoned")
-            .shells
-            .iter()
-            .find(|shell| shell.id == id)
-            .map(|shell| shell.command.clone())
     }
 
     pub(crate) fn cancel_task(
@@ -1019,7 +1128,7 @@ impl ServerBridge {
     fn submit_command(&self, command: SessionCommand) -> Result<(), ApiError> {
         self.ingress
             .submit(command)
-            .map_err(|error| ApiError::internal(error.to_string()))
+            .map_err(|error| ApiError::not_found(error.to_string()))
     }
 
     async fn run_event_loop(
@@ -1226,29 +1335,18 @@ impl ServerBridge {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.pending_shells.remove(&id);
-                    let event_seq = Some(state.latest_seq + 1);
+                    state.resolve_shell_submission(&id, Ok(()));
+                    let view = super::routes::started_shell_view(
+                        &id,
+                        &command,
+                        &session_id,
+                        sequence,
+                        Some(state.latest_seq + 1),
+                    );
                     if let Some(shell) = state.shells.iter_mut().find(|shell| shell.id == id) {
-                        shell.command = command.clone();
-                        shell.sequence.get_or_insert(sequence);
-                        shell.event_seq = shell.event_seq.or(event_seq);
-                        shell.status = ShellStatus::Running;
-                        shell.error = None;
+                        *shell = view;
                     } else {
-                        state.shells.push(ShellView {
-                            id: id.clone(),
-                            session_id: session_id.clone(),
-                            command: command.clone(),
-                            sequence: Some(sequence),
-                            event_seq,
-                            status: ShellStatus::Running,
-                            stdout: String::new(),
-                            stderr: String::new(),
-                            stdout_truncated: false,
-                            stderr_truncated: false,
-                            exit_code: None,
-                            cancelled: false,
-                            error: None,
-                        });
+                        state.shells.push(view);
                     }
                     state.push_event(
                         "user_shell_started",
@@ -2004,6 +2102,7 @@ impl ServerBridge {
             SessionTransportEvent::SessionStarted { session_id, .. } => {
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    state.bind_instance(self.ingress.instance_id().to_string());
                     state.session = SessionMetaView {
                         id: session_id.clone(),
                         title: None,
@@ -2063,6 +2162,9 @@ impl ServerBridge {
                 let next_before = (start > 0).then_some(start);
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    if loaded {
+                        state.bind_instance(self.ingress.instance_id().to_string());
+                    }
                     state.context_branch = (!branch_id.trim().is_empty()).then_some(branch_id);
                     state.todos = restored_todos;
                     state.session = SessionMetaView {
@@ -2422,9 +2524,9 @@ impl ServerBridge {
                 session_id,
                 error,
             } => {
-                let command = self.seen_shell_command(&id).unwrap_or_default();
                 let envelope = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
+                    let command = state.seen_shells.get(&id).cloned().unwrap_or_default();
                     state.pending_shells.remove(&id);
                     let event_seq = Some(state.latest_seq + 1);
                     if !state.shells.iter().any(|shell| shell.id == id) {

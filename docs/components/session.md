@@ -421,7 +421,9 @@ SessionManager 从 EventStore 的[会话索引](storage.md#会话发现索引)�
 
 ## 当前源码入口
 
-- `src/session/engine.rs` 实现会话引擎生命周期、命令处理循环与事件分发。
+- `src/session/manager.rs` 管理活动实例的登记、查找、替换和关闭。
+- `src/session/handle.rs` 将命令绑定到指定的会话实例。
+- `src/session/engine.rs` 处理会话命令和执行事件。
 - `src/session/interaction.rs` 管理审批和问答，校验并交付答复，通知各端结束等待。
 - `src/session/engine/config_reload.rs` 处理配置热重载、指纹比对与路由重装逻辑。
 - `src/session/runner.rs` 调度回合执行，转换内部事件并接收子代理事件。

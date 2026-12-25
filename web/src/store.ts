@@ -3,10 +3,11 @@ import { createStore, produce, reconcile, unwrap } from "solid-js/store";
 import * as api from "./api";
 import { ApiClientError } from "./api";
 import { SessionSelection } from "./session/selection";
+import { createSubmissions, type HistoryRetry, type UnsentMessage } from "./session/submissions";
 import { SessionStream, type SessionStreamEvent } from "./session/stream";
 import { WorkspaceSelection } from "./workspace/selection";
 import { setWorkspaceScope } from "./workspace/scope";
-import { composerDraftKey, composerDrafts } from "./composerDrafts";
+import { composerDraftKey, composerDrafts, type ComposerAttachment } from "./composerDrafts";
 import { t } from "./i18n";
 import { ingestStreamText, resetStreamText } from "./components/streamText";
 import { recordedReplies } from "./components/timelineRows";
@@ -29,6 +30,7 @@ import type {
   ServerSnapshot,
   SessionStatusChange,
   SessionSummaryView,
+  SessionTarget,
   SessionTransition,
   RetryState,
   SettingsSnapshotView,
@@ -113,6 +115,17 @@ export { store };
 const selection = new SessionSelection();
 const workspaceSelection = new WorkspaceSelection();
 const stream = new SessionStream();
+const submissions = createSubmissions({
+  selected: ({ target, workspace }) => store.activeWorkspaceId === workspace && isCurrentTarget(target),
+  disconnected: () => stream.reconnect(),
+  rejected: ({ target }, error) => {
+    if (error.code === "attachment_expired") {
+      setError(t("composer.attachmentExpired"), error.code);
+    } else {
+      handleInstanceError(target, error);
+    }
+  },
+});
 let workspaceRevision = 0;
 const inFlightWorkspaceIds = new Set<string>();
 let pendingDeepLink: WorkspaceLoadOptions | null = null;
@@ -132,6 +145,19 @@ function currentDraftId(): string | undefined {
 
 function currentSessionId(): string | undefined {
   return selection.id;
+}
+
+function snapshotTarget(snapshot: ServerSnapshot): SessionTarget {
+  return { session_id: snapshot.session.id, instance_id: snapshot.instance_id };
+}
+
+function currentTarget(): SessionTarget | undefined {
+  const snapshot = store.snapshot;
+  if (snapshot && snapshot.session.id === currentSessionId()) return snapshotTarget(snapshot);
+}
+
+function isCurrentTarget(target: SessionTarget): boolean {
+  return currentSessionId() === target.session_id && store.snapshot?.instance_id === target.instance_id;
 }
 
 type SessionSettingsToInherit = {
@@ -180,7 +206,10 @@ function cacheCurrentSession(): void {
   const snapshot = store.snapshot;
   if (!snapshot) return;
   cacheSession({
-    snapshot,
+    snapshot: {
+      ...snapshot,
+      latest_seq: stream.cursorFor(snapshotTarget(snapshot)) ?? snapshot.latest_seq,
+    },
     messages: [...store.messages],
     nextBefore: store.nextBefore,
     childSessions: [...store.childSessions],
@@ -203,8 +232,9 @@ function restoreCachedSession(sessionId: string): boolean {
   const entry = sessionCache.get(sessionId);
   if (!entry) return false;
   resetStreamText();
+  clearPendingSessionRequests();
   selection.commit(sessionId, selection.generation);
-  stream.reset(sessionId, entry.snapshot.latest_seq);
+  stream.reset(snapshotTarget(entry.snapshot), entry.snapshot.latest_seq);
   setStore(
     produce((s) => {
       s.snapshot = entry.snapshot;
@@ -228,9 +258,8 @@ const OPTIMISTIC_SETTING_KEYS = [
 
 interface PendingSettingsRequest {
   token: number;
-  sessionId?: string;
+  target: SessionTarget;
   patch: UpdateSettingsRequest;
-  previous?: SettingsSnapshotView;
 }
 
 let settingsQueue: Promise<unknown> = Promise.resolve();
@@ -268,8 +297,10 @@ function syncSettingsPending(): void {
 function clearPendingSessionRequests(): void {
   pendingQueueEdits.clear();
   pendingSettingsRequests.length = 0;
+  settingsQueue = Promise.resolve();
   latestSettingTokens.clear();
   setStore("settingsPending", []);
+  setStore("loadingEarlier", false);
 }
 
 function setError(message: string, code?: string): void {
@@ -477,6 +508,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         selected_skills?: string[];
         attachments?: HistoryAttachmentView[];
       };
+      submissions.confirm(envelope, p.submission_id);
       pendingQueueEdits.delete(p.submission_id);
       const id = p.message_id || p.submission_id || `seq-${envelope.seq}`;
       setStore(
@@ -526,16 +558,8 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         produce((s) => {
           if (!s.snapshot) return;
           const shells = (s.snapshot.shells ??= []);
-          const existing = shells.find((shell) => shell.id === p.id);
-          if (existing) {
-            existing.command = p.command;
-            existing.sequence ??= p.sequence;
-            existing.event_seq ??= envelope.seq;
-            existing.status = "running";
-            existing.error = null;
-            return;
-          }
-          shells.push({
+          const index = shells.findIndex((shell) => shell.id === p.id);
+          shells[index < 0 ? shells.length : index] = {
             id: p.id,
             session_id: p.session_id,
             command: p.command,
@@ -549,7 +573,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             exit_code: null,
             cancelled: false,
             error: null,
-          });
+          };
         }),
       );
       break;
@@ -884,6 +908,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
     case "queued_prompt_accepted": {
       const p = envelope.payload as QueuedPromptView;
+      submissions.confirm(envelope, p.submission_id);
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
@@ -901,6 +926,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
     case "prompt_cancelled": {
       const p = envelope.payload as { submission_id: string };
+      submissions.confirm(envelope, p.submission_id);
       const edit = pendingQueueEdits.get(p.submission_id);
       pendingQueueEdits.delete(p.submission_id);
       const prompt = store.snapshot?.queued_prompts.find((item) => item.submission_id === p.submission_id);
@@ -1090,7 +1116,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           if (!s.snapshot) return;
           s.snapshot.settings = p;
           for (const request of pendingSettingsRequests) {
-            if (request.sessionId === s.snapshot.session.id) {
+            if (request.target.instance_id === s.snapshot.instance_id) {
               applySettingsPatch(s.snapshot.settings, request.patch);
             }
           }
@@ -1245,7 +1271,7 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
     (transition?.kind === "switch" && transition.sessionId === payload.session_id);
   if (localSwitch) return;
   const { snapshot, messages } = payload;
-  if (payload.session_id === currentSessionId() && snapshot && messages) {
+  if (payload.session_id === currentSessionId() && snapshot && messages && isCurrentTarget(snapshotTarget(snapshot))) {
     selection.begin();
     deferredRecoveryGeneration = null;
     clearPendingSessionRequests();
@@ -1274,18 +1300,9 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
   clearPendingSessionRequests();
   setStore(
     produce((s) => {
-      if (s.snapshot) {
-        s.snapshot.session = { id: payload.session_id, title: null, status: "idle" };
-        s.snapshot.active_turn = null;
-        s.snapshot.queued_prompts = [];
-        s.snapshot.shells = [];
-        s.snapshot.tasks = [];
-        s.snapshot.pending_permissions = [];
-        s.snapshot.pending_questions = [];
-        if (payload.kind === "new") {
-          s.snapshot.todos = [];
-          s.snapshot.token_usage = null;
-        }
+      if (s.snapshot?.session.id !== payload.session_id) {
+        s.snapshot = null;
+        s.childSessions = [];
       }
       s.messages = [];
       s.nextBefore = null;
@@ -1298,6 +1315,7 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
 
 function applySessionStatusChange(change: SessionStatusChange): void {
   if (change.deleted) {
+    if (store.activeWorkspaceId) submissions.clear(store.activeWorkspaceId, change.session_id);
     sessionCache.delete(change.session_id);
     if (lastDraftSessionId === change.session_id) {
       lastDraftSessionId = undefined;
@@ -1332,16 +1350,20 @@ function applySessionStatusChange(change: SessionStatusChange): void {
       if (change.title && change.title.trim().length > 0) {
         target.title = change.title;
       }
-      if (s.snapshot && s.snapshot.session.id === change.session_id && change.title) {
-        s.snapshot.session.title = change.title;
-      }
     }),
   );
 }
 
-function openEventStream(sessionId: string, afterSeq: number, resuming = false): void {
+function openEventStream(
+  target: SessionTarget,
+  afterSeq: number,
+  resuming = false,
+  view: ServerSnapshot | null = store.snapshot,
+): void {
   if (store.authStatus !== "authenticated") return;
-  stream.connect(sessionId, afterSeq, (event: SessionStreamEvent) => {
+  const synced = !!view;
+  if (store.activeWorkspaceId && view) submissions.sync(store.activeWorkspaceId, view);
+  stream.connect(target, afterSeq, (event: SessionStreamEvent) => {
     switch (event.type) {
       case "connection":
         if (event.status !== "connecting" || store.connectionStatus !== "connected") {
@@ -1352,6 +1374,7 @@ function openEventStream(sessionId: string, afterSeq: number, resuming = false):
         applySessionStatusChange(event.change);
         break;
       case "envelope":
+        if (!isCurrentTarget(target)) return;
         setStore("connectionStatus", "connected");
         if (event.envelope.type === "session_switched") {
           handleSessionSwitched(event.envelope.payload as SessionSwitchedPayload);
@@ -1360,6 +1383,8 @@ function openEventStream(sessionId: string, afterSeq: number, resuming = false):
         }
         break;
       case "caught_up":
+        if (synced) void submissions.retryUnknown(target);
+        else if (submissions.unknown(target).length) stream.reconnect();
         if (resuming) {
           void refreshSessions();
           void refreshChildSessions();
@@ -1389,40 +1414,41 @@ async function reconnectSelectedStream(): Promise<void> {
   if (!canReconnect() || stream.hasConnection() || recovery?.generation === generation
     || reconnectingGeneration === generation || store.sessionTransition) return;
 
-  const sid = currentSessionId();
-  const cursor = sid ? stream.cursorFor(sid) : undefined;
-  if (!sid || cursor === undefined || store.snapshot?.session.id !== sid) {
+  const target = currentTarget();
+  const cursor = target && stream.cursorFor(target);
+  if (!target || cursor === undefined) {
     await verifyAuthAndReconnect();
     return;
   }
 
   reconnectingGeneration = generation;
-  const isCurrent = () => selection.isCurrent(generation) && currentSessionId() === sid
+  const isCurrent = () => selection.isCurrent(generation) && isCurrentTarget(target)
     && canReconnect() && !stream.hasConnection() && recovery?.generation !== generation;
   try {
     // The state request exposes HTTP errors that EventSource does not report.
-    const snapshot = await api.fetchState(sid);
+    const snapshot = await api.fetchState(target.session_id);
     if (!isCurrent()) return;
-    if (snapshot.session.id !== sid || snapshot.latest_seq < cursor) {
-      await verifyAuthAndReconnect();
+    if (!isCurrentTarget(snapshotTarget(snapshot)) || snapshot.latest_seq < cursor) {
+      await verifyAuthAndReconnect(snapshot);
       return;
     }
-    openEventStream(sid, cursor, true);
+    openEventStream(target, cursor, true, snapshot);
   } catch (err) {
     if (!isCurrent()) return;
     if (err instanceof ApiClientError && err.status === 401) {
       handleUnauthorized();
     } else if (err instanceof ApiClientError && err.status === 404) {
+      if (store.activeWorkspaceId) submissions.close(store.activeWorkspaceId, target.session_id);
       await verifyAuthAndReconnect();
     } else {
-      openEventStream(sid, cursor, true);
+      openEventStream(target, cursor, true, null);
     }
   } finally {
     if (reconnectingGeneration === generation) reconnectingGeneration = null;
   }
 }
 
-async function verifyAuthAndReconnect(): Promise<void> {
+async function verifyAuthAndReconnect(snapshot?: ServerSnapshot): Promise<void> {
   if (!canReconnect()) return;
   const generation = selection.generation;
   if (store.sessionTransition) {
@@ -1430,16 +1456,11 @@ async function verifyAuthAndReconnect(): Promise<void> {
     return;
   }
   try {
-    await recoverSelectedSession();
+    await recoverSelectedSession(snapshot);
   } catch (err) {
     if (!selection.isCurrent(generation)) return;
-    if (err instanceof ApiClientError && err.status === 401) {
-      handleUnauthorized();
-    } else {
-      const sid = selection.id;
-      if (sid) openEventStream(sid, stream.cursorFor(sid) ?? 0);
-      else handleActionError(err);
-    }
+    setStore("connectionStatus", "disconnected");
+    handleActionError(err);
   }
 }
 
@@ -1466,12 +1487,18 @@ async function activateSessionSnapshot(
   prefetch?: SessionPrefetch,
 ): Promise<void> {
   const sid = snapshot.session.id;
+  const replaced = store.snapshot?.session.id === sid && store.snapshot.instance_id !== snapshot.instance_id;
   if (!selection.commit(sid, generation)) return;
   resetStreamText();
   stream.stop();
   clearPendingSessionRequests();
   setStore(
     produce((s) => {
+      if (replaced) {
+        s.messages = [];
+        s.nextBefore = null;
+        s.childSessions = [];
+      }
       s.snapshot = snapshot;
       s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
       s.messageActionPending = null;
@@ -1479,13 +1506,13 @@ async function activateSessionSnapshot(
       s.compactionPreview = null;
     }),
   );
-  openEventStream(sid, snapshot.latest_seq);
+  openEventStream(snapshotTarget(snapshot), snapshot.latest_seq);
 
   try {
     const [history, sessionsResp, childrenResp] = await Promise.all([
-      prefetch?.history ?? api.fetchSessionMessages(sid),
+      (!replaced && prefetch?.history) || api.fetchSessionMessages(sid),
       prefetch?.sessions ?? api.fetchSessions(sid),
-      prefetch?.children ??
+      (!replaced && prefetch?.children) ||
         api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
     if (generation !== selection.generation) {
@@ -1507,29 +1534,40 @@ async function activateSessionSnapshot(
   }
 }
 
-function recoverSelectedSession(): Promise<void> {
+function recoverSelectedSession(view?: ServerSnapshot): Promise<void> {
   const generation = selection.generation;
   if (recovery?.generation === generation) return recovery.promise;
-  stream.stop();
+  stream.reset(null, 0);
   const promise = (async () => {
-    const snapshot = await selection.resolve(generation);
+    const snapshot = view ?? await selection.resolve(generation);
     if (!snapshot) return;
     const sid = snapshot.session.id;
+    const previous = currentSessionId();
+    if (store.activeWorkspaceId && previous && previous !== sid) {
+      submissions.close(store.activeWorkspaceId, previous);
+    }
     const [history, sessionsResp, childrenResp] = await Promise.all([
       api.fetchSessionMessages(sid),
       api.fetchSessions(sid),
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
     if (!selection.isCurrent(generation)) return;
-    const changedSession = selection.id !== sid;
-    selection.commit(sid, generation);
+    const changedInstance = !isCurrentTarget(snapshotTarget(snapshot));
+    selection.commit(sid, changedInstance ? selection.begin() : generation);
     if (sessionsResp.sessions.some((item) => item.id === sid && item.is_empty_draft)) {
       lastDraftSessionId = sid;
     }
     resetStreamText();
-    if (changedSession) clearPendingSessionRequests();
+    if (changedInstance) {
+      clearPendingSessionRequests();
+      resetOutputRate();
+    }
     setStore(
       produce((s) => {
+        if (changedInstance) {
+          s.retryBanner = null;
+          s.compactionPreview = null;
+        }
         s.snapshot = snapshot;
         s.attachedSkills = draftSkillsFor(s.activeWorkspaceId, snapshot);
         s.messageActionPending = null;
@@ -1540,7 +1578,7 @@ function recoverSelectedSession(): Promise<void> {
       }),
     );
     cacheCurrentSession();
-    openEventStream(sid, snapshot.latest_seq);
+    openEventStream(snapshotTarget(snapshot), snapshot.latest_seq);
   })();
   const pending = { generation, promise };
   recovery = pending;
@@ -1551,20 +1589,25 @@ function recoverSelectedSession(): Promise<void> {
 
 async function reloadCurrentSessionData(): Promise<void> {
   const generation = selection.generation;
-  const sessionId = currentSessionId();
+  const target = currentTarget();
   try {
-    if (!sessionId) return;
-    const snapshot = await api.fetchState(sessionId);
+    if (!target) return;
+    const snapshot = await api.fetchState(target.session_id);
+    if (!selection.isCurrent(generation) || !isCurrentTarget(target)) return;
+    if (!isCurrentTarget(snapshotTarget(snapshot))) {
+      await verifyAuthAndReconnect(snapshot);
+      return;
+    }
     const sid = snapshot.session.id;
     const [history, sessionsResp, childrenResp] = await Promise.all([
       api.fetchSessionMessages(sid),
       api.fetchSessions(sid),
       api.fetchSessionChildren(sid).catch(() => ({ session_id: sid, children: [] })),
     ]);
-    if (generation !== selection.generation || sessionId !== currentSessionId()) {
+    if (!selection.isCurrent(generation) || !isCurrentTarget(target)) {
       return;
     }
-    const cursor = stream.cursorFor(sid);
+    const cursor = stream.cursorFor(target);
     if (cursor !== undefined && cursor > snapshot.latest_seq) return;
     resetStreamText();
     stream.advance(snapshot.latest_seq);
@@ -1593,12 +1636,12 @@ async function reloadCurrentSessionData(): Promise<void> {
 
 export async function refreshChildSessions(): Promise<void> {
   if (store.authStatus !== "authenticated") return;
-  const revision = workspaceRevision;
-  const sid = currentSessionId() ?? "current";
+  const generation = selection.generation;
+  const target = currentTarget();
+  if (!target) return;
   try {
-    const resp = await api.fetchSessionChildren(sid);
-    if (revision !== workspaceRevision) return;
-    if (currentSessionId() === sid || sid === "current") {
+    const resp = await api.fetchSessionChildren(target.session_id);
+    if (selection.isCurrent(generation) && isCurrentTarget(target)) {
       setStore("childSessions", resp.children ?? []);
     }
   } catch {
@@ -1639,6 +1682,15 @@ function handleUnauthorized(): void {
       s.workspaceError = null;
     }),
   );
+}
+
+function handleInstanceError(target: SessionTarget, err: unknown): void {
+  if (!isCurrentTarget(target)) return;
+  if (err instanceof ApiClientError && err.code === "instance_changed") {
+    void verifyAuthAndReconnect();
+    return;
+  }
+  handleActionError(err);
 }
 
 function handleActionError(err: unknown): void {
@@ -1829,7 +1881,7 @@ async function activateWorkspace(
     }),
   );
   cacheCurrentSession();
-  openEventStream(sid, snapshot.latest_seq);
+  openEventStream(snapshotTarget(snapshot), snapshot.latest_seq);
   return true;
 }
 
@@ -2070,6 +2122,7 @@ export async function logout(): Promise<void> {
   } catch {
     // Proceed with local cleanup even if request fails
   }
+  submissions.clear();
   composerDrafts.clearAll();
   handleUnauthorized();
 }
@@ -2172,6 +2225,7 @@ export async function stopWorkspace(workspaceId: string): Promise<boolean> {
   }
   inFlightWorkspaceIds.delete(workspaceId);
 
+  submissions.stop(workspaceId);
   composerDrafts.clearWorkspaceAttachments(workspaceId);
   updateWorkspace({ ...view, status: "stopped", error: null });
   if (store.activeWorkspaceId === workspaceId) {
@@ -2251,6 +2305,7 @@ async function replaceWorkspaces(remaining: WorkspaceView[]): Promise<boolean> {
   for (const item of store.workspaces) {
     if (!ids.has(item.id)) {
       clearWorkspaceSessionSelection(item.id);
+      submissions.clear(item.id);
       composerDrafts.clearWorkspace(item.id);
     }
   }
@@ -2349,7 +2404,7 @@ export async function refreshSessions(): Promise<void> {
     if (generation !== selection.generation || sid !== currentSessionId()) return;
     setStore("sessions", resp.sessions);
   } catch (err) {
-    handleActionError(err);
+    if (selection.isCurrent(generation)) handleActionError(err);
   }
 }
 
@@ -2358,15 +2413,13 @@ export async function loadEarlierMessages(): Promise<void> {
   if (before === null || store.loadingEarlier) {
     return;
   }
-  const revision = workspaceRevision;
-  const sid = currentSessionId() ?? "current";
+  const generation = selection.generation;
+  const target = currentTarget();
+  if (!target) return;
   setStore("loadingEarlier", true);
   try {
-    const resp = await api.fetchSessionMessages(sid, before);
-    if (revision !== workspaceRevision) return;
-    if (currentSessionId() !== sid && sid !== "current") {
-      return;
-    }
+    const resp = await api.fetchSessionMessages(target.session_id, before);
+    if (!selection.isCurrent(generation) || !isCurrentTarget(target)) return;
     setStore(
       produce((s) => {
         const existingIds = new Set(s.messages.map((m) => m.id));
@@ -2379,9 +2432,9 @@ export async function loadEarlierMessages(): Promise<void> {
     );
     cacheCurrentSession();
   } catch (err) {
-    handleActionError(err);
+    if (isCurrentTarget(target)) handleActionError(err);
   } finally {
-    if (revision === workspaceRevision) setStore("loadingEarlier", false);
+    if (isCurrentTarget(target)) setStore("loadingEarlier", false);
   }
 }
 
@@ -2427,46 +2480,73 @@ export function clearAttachedSkills(): void {
   setAttachedSkills([]);
 }
 
-export async function sendPrompt(
+export function unsentMessages(): UnsentMessage[] {
+  return submissions.unsent().filter(({ target, workspace }) =>
+    workspace === store.activeWorkspaceId && target.session_id === store.snapshot?.session.id);
+}
+
+export const discardUnsent = submissions.discard;
+
+export function takeUnsent(item: UnsentMessage) {
+  if (item.message.kind !== "prompt" || !unsentMessages().includes(item)) return;
+  if (submissions.take(item)) return item.message;
+}
+
+export function sendPrompt(
   text: string,
-  attachmentIds: string[],
+  attachments: ComposerAttachment[],
   selectedSkills: string[] = [],
   historySkills?: HistorySkills,
+  restore?: () => boolean,
 ): Promise<boolean> {
-  const submissionId = generateSubmissionId();
-  try {
-    await api.submitPrompt(
-      submissionId,
+  const target = currentTarget();
+  const workspace = store.activeWorkspaceId;
+  if (!target || !workspace) return Promise.resolve(false);
+  const generation = selection.generation;
+  return submissions.submit({
+    id: generateSubmissionId(),
+    target,
+    workspace,
+    message: {
+      kind: "prompt",
       text,
-      attachmentIds,
-      selectedSkills,
-      currentSessionId(),
-      historySkills,
-    );
-    return true;
-  } catch (err) {
-    handleActionError(err);
-    return false;
-  }
+      attachments: attachments.map((item) => ({ ...item })),
+      skills: [...selectedSkills],
+      historySkills: historySkills && { entry_id: historySkills.entry_id, names: [...historySkills.names] },
+    },
+  }, () => {
+    if (!selection.isCurrent(generation) || store.sessionTransition || !restore) return false;
+    const key = currentDraftKey();
+    const draft = composerDrafts.get(key);
+    if (draft.text || draft.skills.length || draft.shellMode || composerDrafts.getAttachments(key).length) return false;
+    return restore();
+  });
 }
 
 export async function runShell(command: string): Promise<boolean> {
-  const id = `shell-${generateSubmissionId()}`;
+  const target = currentTarget();
+  if (!target) return false;
   try {
-    await api.runShell(id, command, currentSessionId());
-    return true;
+    await api.runShell(`shell-${generateSubmissionId()}`, command, target);
+    return isCurrentTarget(target);
   } catch (err) {
-    handleActionError(err);
+    handleInstanceError(target, err);
     return false;
   }
 }
 
-export async function cancelShell(id: string): Promise<void> {
+async function sendControl(action: (target: SessionTarget) => Promise<void>): Promise<void> {
+  const target = currentTarget();
+  if (!target) return;
   try {
-    await api.cancelShell(id, currentSessionId());
+    await action(target);
   } catch (err) {
-    handleActionError(err);
+    handleInstanceError(target, err);
   }
+}
+
+export function cancelShell(id: string): Promise<void> {
+  return sendControl((target) => api.cancelShell(id, target));
 }
 
 export function canActOnMessage(messageId: string): boolean {
@@ -2478,106 +2558,100 @@ export function canActOnMessage(messageId: string): boolean {
     && store.messages.some((message) => message.id === messageId && message.role === "user");
 }
 
-async function actOnMessage(
-  messageId: string,
-  action: (sessionId: string, requestId: string) => Promise<void>,
-): Promise<boolean> {
-  const sessionId = currentSessionId();
-  if (!sessionId || !canActOnMessage(messageId)) return false;
-  const generation = selection.generation;
-  const requestId = generateSubmissionId();
-  setStore("messageActionPending", requestId);
-  try {
-    await action(sessionId, requestId);
-    return true;
-  } catch (err) {
-    if (store.messageActionPending === requestId) setStore("messageActionPending", null);
-    if (selection.isCurrent(generation)) handleActionError(err);
-    return false;
-  }
+async function submitHistory(message: HistoryRetry): Promise<boolean> {
+  const target = currentTarget();
+  const workspace = store.activeWorkspaceId;
+  if (!target || !workspace) return false;
+  const id = generateSubmissionId();
+  setStore("messageActionPending", id);
+  const accepted = await submissions.submit({ id, target, workspace, message });
+  if (!accepted && store.messageActionPending === id) setStore("messageActionPending", null);
+  return accepted && isCurrentTarget(target);
 }
 
-export function retryMessage(messageId: string, text?: string): Promise<boolean> {
-  return actOnMessage(messageId, (sessionId, requestId) =>
-    api.retryMessage(sessionId, messageId, requestId, text));
+export async function retryMessage(messageId: string, text?: string): Promise<boolean> {
+  if (!canActOnMessage(messageId)) return false;
+  const original = store.messages.find((message) => message.id === messageId)!.text;
+  return submitHistory({ kind: "retry", messageId, text, original });
+}
+
+export async function retryUnsent(item: UnsentMessage): Promise<boolean> {
+  if (item.message.kind !== "retry" || !unsentMessages().includes(item)
+    || store.snapshot?.session.status !== "idle" || store.sessionTransition || store.messageActionPending) return false;
+  if (!submissions.take(item)) return false;
+  return submitHistory(item.message);
 }
 
 export async function selectHistoryEntry(sessionId: string, entryId: string) {
-  if (currentSessionId() !== sessionId || store.sessionTransition) return null;
-  const revision = workspaceRevision;
-  const result = await api.selectHistoryEntry(sessionId, entryId);
-  if (
-    revision !== workspaceRevision || store.sessionTransition ||
-    currentSessionId() !== sessionId || result.session_id !== sessionId
-  ) return null;
-  return result.draft ? { ...result.draft, entry_id: entryId } : null;
+  const target = currentTarget();
+  if (target?.session_id !== sessionId || store.sessionTransition) return null;
+  try {
+    const result = await api.selectHistoryEntry(target, entryId);
+    if (!isCurrentTarget(target) || store.sessionTransition || result.session_id !== sessionId) return null;
+    return result.draft ? { ...result.draft, entry_id: entryId } : null;
+  } catch (err) {
+    if (!isCurrentTarget(target)) return null;
+    if (err instanceof ApiClientError && err.code === "instance_changed") void verifyAuthAndReconnect();
+    throw err;
+  }
 }
 
-export function continueFromMessage(messageId: string): Promise<boolean> {
-  return actOnMessage(messageId, (sessionId) =>
-    api.navigateHistory(sessionId, messageId.replace(/^seq-/, "entry-")));
+export async function continueFromMessage(messageId: string): Promise<boolean> {
+  const target = currentTarget();
+  if (!target || !canActOnMessage(messageId)) return false;
+  const requestId = generateSubmissionId();
+  setStore("messageActionPending", requestId);
+  try {
+    await api.navigateHistory(target, messageId.replace(/^seq-/, "entry-"));
+    return isCurrentTarget(target);
+  } catch (err) {
+    if (store.messageActionPending === requestId) setStore("messageActionPending", null);
+    handleInstanceError(target, err);
+    return false;
+  }
 }
 
 export async function cancelPrompt(
   submissionId: string,
   onEdit?: (prompt: QueuedPromptView) => void,
 ): Promise<boolean> {
-  const sessionId = currentSessionId();
+  const target = currentTarget();
+  if (!target) return false;
   const generation = selection.generation;
   if (onEdit) {
     pendingQueueEdits.set(submissionId, (prompt) => {
-      if (selection.isCurrent(generation) && currentSessionId() === sessionId) onEdit(prompt);
+      if (selection.isCurrent(generation) && isCurrentTarget(target)) onEdit(prompt);
     });
   }
   try {
-    await api.cancelQueuedPrompt(submissionId, sessionId);
-    return true;
+    await api.cancelQueuedPrompt(submissionId, target);
+    return isCurrentTarget(target);
   } catch (err) {
-    pendingQueueEdits.delete(submissionId);
-    if (selection.isCurrent(generation)) handleActionError(err);
+    if (selection.isCurrent(generation) && isCurrentTarget(target)) {
+      pendingQueueEdits.delete(submissionId);
+      handleInstanceError(target, err);
+    }
     return false;
   }
 }
 
-export async function interrupt(): Promise<void> {
-  try {
-    await api.interruptTurn(currentSessionId());
-  } catch (err) {
-    handleActionError(err);
-  }
+export function interrupt(): Promise<void> {
+  return sendControl(api.interruptTurn);
 }
 
-export async function resolvePermission(
+export function resolvePermission(
   requestId: string,
   decision: PermissionDecisionKind,
 ): Promise<void> {
-  try {
-    await api.respondPermission(requestId, decision);
-  } catch (err) {
-    handleActionError(err);
-  }
+  return sendControl(() => api.respondPermission(requestId, decision));
 }
 
-export async function submitQuestion(
-  requestId: string,
-  answers: string[][],
-): Promise<void> {
-  try {
-    await api.answerQuestion(requestId, answers);
-  } catch (err) {
-    handleActionError(err);
-  }
+export function submitQuestion(requestId: string, answers: string[][]): Promise<void> {
+  return sendControl(() => api.answerQuestion(requestId, answers));
 }
 
-export async function dismissQuestion(
-  requestId: string,
-  reason?: string,
-): Promise<void> {
-  try {
-    await api.cancelQuestion(requestId, reason);
-  } catch (err) {
-    handleActionError(err);
-  }
+export function dismissQuestion(requestId: string, reason?: string): Promise<void> {
+  return sendControl(() => api.cancelQuestion(requestId, reason));
 }
 
 async function inheritSessionSettings(
@@ -2628,11 +2702,9 @@ export async function startNewSession(): Promise<void> {
     }
     const inheritedSettings = sessionSettingsToInherit(store.snapshot.settings);
     const activated = await api.createSession();
-    if (activated && store.authStatus === "authenticated") lastDraftSessionId = activated.session_id;
-    if (generation !== selection.generation) {
-      return;
-    }
+    if (generation !== selection.generation) return;
     if (activated?.snapshot) {
+      lastDraftSessionId = activated.session_id;
       await activateSessionSnapshot(activated.snapshot, generation);
       if (generation === selection.generation) {
         await inheritSessionSettings(inheritedSettings, generation);
@@ -2652,12 +2724,15 @@ export async function switchSession(sessionId: string): Promise<void> {
     return;
   }
   lastDraftSessionId = currentDraftId() ?? lastDraftSessionId;
+  if (!store.sessionTransition && store.snapshot && sessionCache.has(store.snapshot.session.id)) {
+    cacheCurrentSession();
+  }
   const generation = selection.begin();
   setStore("messageActionPending", null);
   setStore("sessionTransition", { kind: "switch", sessionId });
   stream.stop();
   if (!restoreCachedSession(sessionId)) {
-    stream.reset("", 0);
+    stream.reset(null, 0);
     setStore(
       produce((s) => {
         s.messages = [];
@@ -2697,8 +2772,11 @@ export async function renameSession(
   sessionId: string,
   title: string,
 ): Promise<boolean> {
+  const target = currentTarget();
+  if (target?.session_id !== sessionId) return false;
   try {
-    await api.renameSession(sessionId, title);
+    await api.renameSession(target, title);
+    if (!isCurrentTarget(target)) return false;
     setStore(
       produce((s) => {
         const target = s.sessions.find((item) => item.id === sessionId);
@@ -2712,20 +2790,20 @@ export async function renameSession(
     );
     return true;
   } catch (err) {
-    handleActionError(err);
+    handleInstanceError(target, err);
     return false;
   }
 }
 
 export async function removeSession(sessionId: string): Promise<boolean> {
   const wasCurrent = currentSessionId() === sessionId;
+  const workspaceId = store.activeWorkspaceId;
   pendingDeletes.add(sessionId);
   try {
     await api.deleteSession(sessionId);
-    composerDrafts.clearSession(
-      store.activeWorkspaceId ?? store.snapshot?.workspace_dir,
-      sessionId,
-    );
+    if (workspaceId) submissions.clear(workspaceId, sessionId);
+    composerDrafts.clearSession(workspaceId, sessionId);
+    if (workspaceId !== store.activeWorkspaceId) return true;
     sessionCache.delete(sessionId);
     if (lastDraftSessionId === sessionId) {
       lastDraftSessionId = undefined;
@@ -2750,14 +2828,12 @@ export async function removeSession(sessionId: string): Promise<boolean> {
   }
 }
 
-async function navigateTurn(action: (sessionId: string) => Promise<void>): Promise<void> {
+async function navigateTurn(action: (target: SessionTarget) => Promise<void>): Promise<void> {
   const generation = selection.generation;
-  try {
-    await action(currentSessionId() ?? "current");
-    if (selection.isCurrent(generation)) await reloadCurrentSessionData();
-  } catch (err) {
-    if (selection.isCurrent(generation)) handleActionError(err);
-  }
+  await sendControl(async (target) => {
+    await action(target);
+    if (selection.isCurrent(generation) && isCurrentTarget(target)) await reloadCurrentSessionData();
+  });
 }
 
 export function undo(): Promise<void> {
@@ -2768,60 +2844,54 @@ export function redo(): Promise<void> {
   return navigateTurn(api.redoTurn);
 }
 
-export async function compact(): Promise<void> {
-  try {
-    await api.compactSession(currentSessionId() ?? "current");
-  } catch (err) {
-    handleActionError(err);
-  }
+export function compact(): Promise<void> {
+  return sendControl(api.compactSession);
 }
 
 export async function patchSettings(patch: UpdateSettingsRequest): Promise<boolean> {
-  const sessionId = currentSessionId();
-  const previous = store.snapshot?.settings ? { ...store.snapshot.settings } : undefined;
+  const target = currentTarget();
+  if (!target || !store.snapshot) return false;
+  const previous = { ...store.snapshot.settings };
   const token = ++settingsRequestToken;
   const keys = settingKeys(patch);
-  const request: PendingSettingsRequest = { token, sessionId, patch, previous };
+  const request: PendingSettingsRequest = { token, target, patch };
   pendingSettingsRequests.push(request);
   for (const key of keys) {
     latestSettingTokens.set(key, token);
   }
-  if (previous && store.snapshot?.session.id === sessionId) {
-    setStore(
-      produce((s) => {
-        if (s.snapshot) applySettingsPatch(s.snapshot.settings, patch);
-      }),
-    );
-  }
+  setStore(
+    produce((s) => {
+      if (s.snapshot) applySettingsPatch(s.snapshot.settings, patch);
+    }),
+  );
   syncSettingsPending();
 
   const run = async (): Promise<boolean> => {
     try {
-      await api.updateSettings(patch, sessionId);
-      return sessionId === currentSessionId();
+      if (!isCurrentTarget(target)) return false;
+      await api.updateSettings(patch, target);
+      return isCurrentTarget(target);
     } catch (err) {
-      if (sessionId !== currentSessionId()) return false;
-      handleActionError(err);
-      if (previous && store.snapshot?.session.id === sessionId) {
-        setStore(
-          produce((s) => {
-            if (!s.snapshot) return;
-            for (const key of keys) {
-              if (latestSettingTokens.get(key) !== token) continue;
-              if (key === "model_id" || key === "model_label") {
-                s.snapshot.settings.model_id = previous.model_id;
-                s.snapshot.settings.model_label = previous.model_label;
-              } else if (key === "reasoning_effort") {
-                s.snapshot.settings.reasoning_effort = previous.reasoning_effort;
-              } else if (key === "fast_mode") {
-                s.snapshot.settings.fast_mode = previous.fast_mode;
-              } else if (key === "permission_mode") {
-                s.snapshot.settings.permission_mode = previous.permission_mode;
-              }
+      if (!isCurrentTarget(target)) return false;
+      handleInstanceError(target, err);
+      setStore(
+        produce((s) => {
+          if (!s.snapshot) return;
+          for (const key of keys) {
+            if (latestSettingTokens.get(key) !== token) continue;
+            if (key === "model_id" || key === "model_label") {
+              s.snapshot.settings.model_id = previous.model_id;
+              s.snapshot.settings.model_label = previous.model_label;
+            } else if (key === "reasoning_effort") {
+              s.snapshot.settings.reasoning_effort = previous.reasoning_effort;
+            } else if (key === "fast_mode") {
+              s.snapshot.settings.fast_mode = previous.fast_mode;
+            } else if (key === "permission_mode") {
+              s.snapshot.settings.permission_mode = previous.permission_mode;
             }
-          }),
-        );
-      }
+          }
+        }),
+      );
       return false;
     } finally {
       const index = pendingSettingsRequests.indexOf(request);

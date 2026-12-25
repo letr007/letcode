@@ -144,3 +144,41 @@ test("a saved client browses and opens its own directories and manages remote wo
     ["/v1/workspaces/local", "DELETE", undefined],
   ]);
 });
+
+test("runtime commands bind the captured instance without changing the session address", async () => {
+  const target = { session_id: "session", instance_id: "run+1" };
+  const calls = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input, "http://localhost");
+    const body = init.body ? JSON.parse(init.body) : {};
+    calls.push([url.pathname, url.searchParams.get("instance_id"), url.searchParams.get("session_id"), body.session_id]);
+    return new Response(null, { status: 202 });
+  };
+  await api.submitPrompt("s", "hello", [], [], target);
+  await api.runShell("c", "pwd", target);
+  await api.cancelTask("shell", "t", target);
+  await api.cancelShell("c", target);
+  await api.cancelQueuedPrompt("s", target);
+  await api.interruptTurn(target);
+  await api.updateSettings({ model_id: "new" }, target);
+  await api.renameSession(target, "new title");
+  await api.retryMessage(target, "seq-1", "s");
+  await api.selectHistoryEntry(target, "entry-1");
+  await api.navigateHistory(target, "entry-1");
+  await api.undoTurn(target);
+  await api.redoTurn(target);
+  await api.compactSession(target);
+  await api.updateSettings({ toggle_mcp_server: "docs" }, target);
+  await api.respondPermission("request", "deny");
+  await api.answerQuestion("request", [["yes"]]);
+  assert.deepEqual(calls, [
+    ...["prompts", "shells"].map((path) => [`/v1/${path}`, "run+1", null, "session"]),
+    ...["tasks/shell/t", "shells/c", "prompts/s", "interrupt", "settings"]
+      .map((path) => [`/v1/${path}`, "run+1", "session", undefined]),
+    ...["", "/messages/seq-1/retry", "/history/select", "/navigate", "/undo", "/redo", "/compact"]
+      .map((path) => [`/v1/sessions/session${path}`, "run+1", null, undefined]),
+    ["/v1/settings", null, "session", undefined],
+    ["/v1/permissions/request", null, null, undefined],
+    ["/v1/questions/request", null, null, undefined],
+  ]);
+});

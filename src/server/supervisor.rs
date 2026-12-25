@@ -440,7 +440,11 @@ async fn workspace_settings(
     uri: Uri,
     Json(payload): Json<serde_json::Value>,
 ) -> Result<Response, ApiError> {
-    if state.workspaces.is_remote(&id) {
+    if state
+        .workspaces
+        .is_remote(&id)
+        .map_err(|error| ApiError::conflict(format!("{error:#}")))?
+    {
         let path = match uri.query() {
             Some(query) => format!("/v1/settings?{query}"),
             None => "/v1/settings".to_string(),
@@ -525,13 +529,17 @@ async fn forward(
     let resource = path
         .strip_prefix("/v1/")
         .and_then(|rest| rest.split(['/', '?']).next());
-    let endpoint =
-        if matches!(resource, Some("config" | "agents")) && state.workspaces.is_remote(id) {
-            state.workspaces.remote_client_endpoint(id)
-        } else {
-            state.workspaces.endpoint(id).await
-        }
-        .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
+    let endpoint = if matches!(resource, Some("config" | "agents"))
+        && state
+            .workspaces
+            .is_remote(id)
+            .map_err(|error| ApiError::conflict(format!("{error:#}")))?
+    {
+        state.workspaces.remote_client_endpoint(id)
+    } else {
+        state.workspaces.endpoint(id).await
+    }
+    .map_err(|error| ApiError::conflict(format!("{error:#}")))?;
     forward_to(state, endpoint, path, request).await
 }
 

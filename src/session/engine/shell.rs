@@ -37,7 +37,40 @@ impl UserShells {
         self.redactor.send_replace(redactor);
     }
 
-    pub(super) fn start(
+    pub(super) fn accept(
+        &mut self,
+        id: String,
+        command: String,
+        reply: Option<oneshot::Sender<Result<()>>>,
+        root: &Path,
+        transcript: &Arc<Mutex<TranscriptRecorder>>,
+        events: &mpsc::UnboundedSender<SessionTransportEvent>,
+        controls: &mpsc::UnboundedSender<SessionEngineControl>,
+        session_id: String,
+    ) -> Option<(String, u64)> {
+        match self.start(id.clone(), command, root, transcript, events, controls) {
+            Ok(checkout) => {
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(()));
+                }
+                checkout
+            }
+            Err(error) => {
+                if let Some(reply) = reply {
+                    let _ = reply.send(Err(error));
+                } else {
+                    let _ = events.send(SessionTransportEvent::UserShellRejected {
+                        id,
+                        session_id,
+                        error: error.to_string(),
+                    });
+                }
+                None
+            }
+        }
+    }
+
+    fn start(
         &mut self,
         id: String,
         command: String,

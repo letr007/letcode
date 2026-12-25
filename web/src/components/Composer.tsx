@@ -25,9 +25,11 @@ import {
   clearAttachedSkills,
   compact,
   detachSkill,
+  discardUnsent,
   interrupt,
   patchSettings,
   redo,
+  retryUnsent,
   runShell,
   sendPrompt,
   setAttachedSkills,
@@ -35,8 +37,10 @@ import {
   showNotice,
   startNewSession,
   store,
+  takeUnsent,
   toggleRedact,
   undo,
+  unsentMessages,
 } from "../store";
 import {
   type ComposerAttachment,
@@ -44,6 +48,7 @@ import {
   composerDrafts,
 } from "../composerDrafts";
 import type { HistoryDraft, ModelOptionView, QueuedPromptView } from "../types";
+import type { UnsentMessage } from "../session/submissions";
 import type { SettingsTab } from "./SettingsModal";
 
 export type ComposerRecall = (content: QueuedPromptView | HistoryDraft) => void;
@@ -274,8 +279,10 @@ export function Composer(props: ComposerProps) {
   const skillItems = useLeavingList(() => store.attachedSkills, (skill) => skill);
   const [uploading, setUploading] = createSignal(false);
   const [uploadingCount, setUploadingCount] = createSignal(0);
-  const [sending, setSending] = createSignal(false);
-  const [stopping, setStopping] = createSignal(false);
+  const [sendingTo, setSendingTo] = createSignal<string | null>(null);
+  const [stoppingAt, setStoppingAt] = createSignal<string | null>(null);
+  const sending = () => sendingTo() === store.snapshot?.instance_id;
+  const stopping = () => stoppingAt() === store.snapshot?.instance_id;
   const [dragging, setDragging] = createSignal(false);
   const [uploadError, setUploadError] = createSignal<string | null>(null);
   const [openPopover, setOpenPopover] = createSignal<PopoverKind>(null);
@@ -934,7 +941,9 @@ export function Composer(props: ComposerProps) {
       return;
     }
     const submitKey = draftKey();
-    setSending(true);
+    const instanceId = store.snapshot?.instance_id;
+    if (!instanceId) return;
+    setSendingTo(instanceId);
     clearUndoState();
     setText("");
     setShellMode(false);
@@ -943,6 +952,7 @@ export function Composer(props: ComposerProps) {
     setHistoryDraft("");
     try {
       const ok = await runShell(command);
+      if (instanceId !== store.snapshot?.instance_id) return;
       if (ok) {
         setShellHistory((prev) => prev[prev.length - 1] === command ? prev : [...prev.slice(-49), command]);
       }
@@ -952,7 +962,7 @@ export function Composer(props: ComposerProps) {
         requestAnimationFrame(() => resizeTextarea());
       }
     } finally {
-      setSending(false);
+      if (sendingTo() === instanceId) setSendingTo(null);
     }
   }
 
@@ -1046,60 +1056,49 @@ export function Composer(props: ComposerProps) {
       }
     }
 
-    const currentAttachments = attachments();
-    if (!hasInput() || sending() || uploading()) {
-      return;
-    }
-    const submitKey = draftKey();
+    const instanceId = store.snapshot?.instance_id;
+    if (!instanceId || !hasInput() || sending() || uploading()) return;
     const submitted = currentDraftSnapshot();
-    const { skills, historySkills } = submitted.resources;
+    const { attachments: files, skills, historySkills } = submitted.resources;
+    const pending = sendPrompt(submitted.text, files, skills, historySkills, () => {
+      if (uploading() || text() || shellMode() || hasInput()) return false;
+      applyComposerSnapshot(submitted);
+      return true;
+    });
     if (props.introLayout && store.snapshot && textareaRef) {
       props.onFirstSubmit?.(textareaRef, keyboard);
     }
-    setSending(true);
+    setSendingTo(instanceId);
     clearUndoState();
     setText("");
     setAttachments([]);
     clearAttachedSkills();
     setHistoryCursor(null);
     setHistoryDraft("");
-    if (textareaRef) {
-      textareaRef.style.height = "auto";
-    }
+    if (textareaRef) textareaRef.style.height = "auto";
     try {
-      const ids = currentAttachments.map((item) => item.attachment_id);
-      const ok = await sendPrompt(trimmed, ids, skills, historySkills);
-      if (ok) {
-        setUploadError(null);
-        if (trimmed) {
-          setPromptHistory((prev) =>
-            prev[prev.length - 1] === trimmed ? prev : [...prev.slice(-49), trimmed],
-          );
-        }
-        for (const item of currentAttachments) {
-          if (item.previewUrl) {
-            URL.revokeObjectURL(item.previewUrl);
-          }
-        }
-        return;
-      }
-      if (draftKey() !== submitKey) {
-        for (const item of currentAttachments) {
-          if (item.previewUrl) {
-            URL.revokeObjectURL(item.previewUrl);
-          }
-        }
-        return;
-      }
-      if (hasInput() || shellMode() || uploading()) {
-        undoHistory.record(submitted, "discrete", text().length);
-        showNotice(t("composer.undoUnsent"));
-      } else {
-        applyComposerSnapshot(submitted);
+      if (await pending && instanceId === store.snapshot?.instance_id && trimmed) {
+        setPromptHistory((prev) =>
+          prev[prev.length - 1] === trimmed ? prev : [...prev.slice(-49), trimmed],
+        );
       }
     } finally {
-      setSending(false);
+      if (sendingTo() === instanceId) setSendingTo(null);
     }
+  }
+
+  function restoreUnsent(item: UnsentMessage) {
+    const draft = takeUnsent(item);
+    if (!draft) return;
+    undoHistory.record(currentDraftSnapshot(), "discrete", draft.text.length);
+    applyComposerSnapshot({
+      text: draft.text,
+      shellMode: false,
+      selectionStart: draft.text.length,
+      selectionEnd: draft.text.length,
+      resources: draft,
+    });
+    textareaRef?.focus();
   }
 
   function handleKeyDown(e: KeyboardEvent) {
@@ -1248,12 +1247,13 @@ export function Composer(props: ComposerProps) {
   const showStop = () => isRunning();
 
   async function handleInterrupt() {
-    if (stopping()) return;
-    setStopping(true);
+    const instanceId = store.snapshot?.instance_id;
+    if (!instanceId || stopping()) return;
+    setStoppingAt(instanceId);
     try {
       await interrupt();
     } finally {
-      setStopping(false);
+      if (stoppingAt() === instanceId) setStoppingAt(null);
     }
   }
 
@@ -1263,6 +1263,40 @@ export function Composer(props: ComposerProps) {
       class={props.dockedTop ? "relative" : "relative"}
     >
       <div class="relative space-y-2">
+        <div class="max-h-36 space-y-1 overflow-y-auto empty:hidden" aria-live="polite">
+          <For each={unsentMessages()}>
+            {(entry) => {
+              const message = entry.message;
+              const label = message.kind === "retry"
+                ? message.text ?? message.original
+                : message.text.trim() || message.skills.join(", ") || message.attachments.map((file) => file.label).join(", ");
+              return (
+                <div class="flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-sidebar)] px-3 py-2 text-xs">
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate text-[var(--text-primary)]">{label || t("composer.unsent")}</div>
+                    <div class="text-[var(--text-secondary)]">{entry.reason}</div>
+                  </div>
+                  <button
+                    class="shrink-0 rounded px-2 py-1 font-medium hover:bg-[var(--bg-surface-hover)] disabled:opacity-40"
+                    disabled={!!store.sessionTransition || uploading() || (message.kind === "retry"
+                      ? !isIdle() || !!store.messageActionPending
+                      : !hasComposerInput(message.text, message.attachments, message.skills))}
+                    onClick={() => message.kind === "retry" ? void retryUnsent(entry) : restoreUnsent(entry)}
+                    type="button"
+                  >
+                    {t(message.kind === "retry" ? "composer.retryUnsent" : "composer.restoreUnsent")}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("composer.discardUnsent")}
+                    onClick={() => discardUnsent(entry)}
+                    class="shrink-0 rounded px-1 text-base text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >×</button>
+                </div>
+              );
+            }}
+          </For>
+        </div>
         <Show when={uploadError()}>
           {(err) => (
             <div class="anim-fade-up flex items-center justify-between gap-2 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]">

@@ -328,18 +328,18 @@ impl SessionCoordinator {
         }
     }
 
-    pub(super) fn select_history_entry(
+    pub(super) fn navigate_entry(
         agent: &mut Agent,
         transcript: &Arc<Mutex<TranscriptRecorder>>,
         event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
         session_id: &str,
-        entry_id: String,
+        navigation: Navigation,
     ) -> Result<Option<UserMessageContent>> {
         Self::navigate_history(
             agent,
             transcript,
             event_tx,
-            Navigation::Select(entry_id),
+            navigation,
             Some(session_id),
             &mut |_| Ok(()),
         )

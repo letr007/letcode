@@ -411,8 +411,8 @@ impl WorkspaceManager {
         &self.default_id
     }
 
-    pub(crate) fn is_remote(&self, id: &str) -> bool {
-        self.entry(id).is_ok_and(|entry| entry.is_remote())
+    pub(crate) fn is_remote(&self, id: &str) -> Result<bool> {
+        Ok(self.entry(id)?.is_remote())
     }
 
     pub async fn open(&self, path: &str) -> Result<WorkspaceView> {

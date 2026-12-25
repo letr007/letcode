@@ -146,31 +146,46 @@ impl AttachmentStore {
         uploads
     }
 
-    fn take_many(&self, session_id: &str, ids: &[String]) -> Result<Vec<UserAttachment>, ApiError> {
+    fn submit_with_attachments(
+        &self,
+        session_id: &str,
+        ids: &[String],
+        submit: impl FnOnce(Vec<UserAttachment>) -> Result<(), ApiError>,
+    ) -> Result<(), ApiError> {
         if ids.is_empty() {
-            return Ok(Vec::new());
+            return submit(Vec::new());
         }
         let now = Instant::now();
         let mut items = self.items.lock().expect("attachments lock poisoned");
         items.retain(|_, item| now.saturating_duration_since(item.created_at) <= ATTACHMENT_TTL);
+        let mut distinct = HashSet::new();
+        let mut attachments = Vec::with_capacity(ids.len());
         for id in ids {
-            if items.get(id).is_none_or(|item| {
-                item.session_id
-                    .as_deref()
-                    .is_some_and(|owner| owner != session_id)
-            }) {
-                return Err(ApiError::bad_request(format!(
-                    "attachment '{id}' not found or expired"
-                )));
+            if !distinct.insert(id) {
+                continue;
             }
+            let item = items
+                .get(id)
+                .filter(|item| {
+                    item.session_id
+                        .as_deref()
+                        .is_none_or(|owner| owner == session_id)
+                })
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        "attachment_expired",
+                        format!("attachment '{id}' not found or expired"),
+                    )
+                    .with_details(serde_json::json!({"attachment_id": id}))
+                })?;
+            attachments.push(item.attachment.clone());
         }
-        let mut resolved = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(entry) = items.remove(id) {
-                resolved.push(entry.attachment);
-            }
+        submit(attachments)?;
+        for id in distinct {
+            items.remove(id);
         }
-        Ok(resolved)
+        Ok(())
     }
 }
 
@@ -615,6 +630,7 @@ fn auth_logout_response(auth: &AuthManager, headers: &HeaderMap) -> Response {
 
 #[derive(Deserialize, Default)]
 struct SessionQuery {
+    instance_id: Option<String>,
     #[serde(default)]
     session_id: Option<String>,
 }
@@ -637,6 +653,7 @@ async fn get_state(
 
 #[derive(Deserialize)]
 struct EventsQuery {
+    instance_id: Option<String>,
     after_seq: Option<u64>,
     #[serde(default)]
     session_id: Option<String>,
@@ -655,7 +672,8 @@ async fn sse_events(
     let after_seq = header_cursor.or(query.after_seq);
 
     let guard = bridge.register_sse_client();
-    let (latest_seq, replay, mut rx) = bridge.replay_and_subscribe(after_seq);
+    let (instance_id, latest_seq, replay, mut rx) =
+        bridge.replay_and_subscribe(query.instance_id.as_deref(), after_seq);
     let mut global_rx = state.sessions.subscribe_global();
     let mut shutdown_rx = bridge.subscribe_shutdown();
     let mut manager_shutdown_rx = state.sessions.subscribe_shutdown();
@@ -668,7 +686,8 @@ async fn sse_events(
         }
         let mut last_sent_seq = match replay {
             None => {
-                let data = json!({ "latest_seq": latest_seq }).to_string();
+                let data =
+                    json!({ "instance_id": instance_id, "latest_seq": latest_seq }).to_string();
                 let event = Event::default()
                     .event("connected")
                     .id(latest_seq.to_string())
@@ -681,14 +700,10 @@ async fn sse_events(
                 latest_seq
             }
             Some(ReplayResult::ResyncRequired { latest_seq, reason }) => {
-                let data = json!({ "latest_seq": latest_seq, "reason": reason }).to_string();
+                let data = json!({ "instance_id": instance_id, "latest_seq": latest_seq, "reason": reason }).to_string();
                 let event = Event::default().event("resync_required").data(data);
-                if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event)
-                    .await
-                {
-                    return;
-                }
-                latest_seq
+                send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await;
+                return;
             }
             Some(ReplayResult::Events(events)) => {
                 let mut cursor = after_seq.unwrap_or(0);
@@ -711,7 +726,7 @@ async fn sse_events(
                         }
                     }
                 }
-                let data = json!({ "latest_seq": cursor }).to_string();
+                let data = json!({ "instance_id": instance_id, "latest_seq": cursor }).to_string();
                 let event = Event::default()
                     .event("connected")
                     .id(cursor.to_string())
@@ -737,6 +752,15 @@ async fn sse_events(
                 received = rx.recv() => {
                     match received {
                         Ok(envelope) => {
+                            if envelope.instance_id != instance_id {
+                                let event = Event::default().event("resync_required").data(json!({
+                                    "instance_id": envelope.instance_id,
+                                    "latest_seq": envelope.seq,
+                                    "reason": "instance_changed",
+                                }).to_string());
+                                send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await;
+                                break;
+                            }
                             if envelope.seq <= last_sent_seq {
                                 continue;
                             }
@@ -752,17 +776,16 @@ async fn sse_events(
                             }
                         }
                         Err(RecvError::Lagged(_)) => {
-                            let current_latest = bridge.snapshot().latest_seq;
-                            last_sent_seq = current_latest;
+                            let snapshot = bridge.snapshot();
                             let data = json!({
-                                "latest_seq": current_latest,
+                                "instance_id": snapshot.instance_id,
+                                "latest_seq": snapshot.latest_seq,
                                 "reason": "stream_lagged",
                             })
                             .to_string();
                             let event = Event::default().event("resync_required").data(data);
-                            if !send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await {
-                                break;
-                            }
+                            send_sse_or_shutdown(&tx, &mut shutdown_rx, &mut manager_shutdown_rx, event).await;
+                            break;
                         }
                         Err(RecvError::Closed) => break,
                     }
@@ -861,56 +884,72 @@ async fn upload_attachment(
 
 async fn submit_prompt(
     State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
     Json(payload): Json<SubmitPromptRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let bridge = state.sessions.bridge_for(payload.session_id.as_deref())?;
-    let session_id = bridge.current_session_id();
-    let mut selected_skills = Vec::new();
-    let mut seen = HashSet::new();
-    for skill in &payload.selected_skills {
-        let name = skill.trim();
-        if !name.is_empty() && seen.insert(name) {
-            selected_skills.push(name.to_owned());
-        }
-    }
-    let mut skill_material = Vec::new();
-    if let Some(source) = &payload.history_skills {
-        let owner = session_id.clone();
-        let entry_id = source.entry_id.clone();
-        let sessions_dir = state.sessions_dir.clone();
-        let original = tokio::task::spawn_blocking(move || {
-            history_user_message(&sessions_dir, &owner, &entry_id)
-                .map(|content| content.map(|content| content.skill_material))
-        })
-        .await
-        .map_err(|error| ApiError::internal(format!("history skills read join failed: {error}")))??
-        .ok_or_else(|| ApiError::bad_request("history_skills must reference a user message"))?;
-        let mut retained = source
-            .names
-            .iter()
-            .map(String::as_str)
-            .collect::<HashSet<_>>();
-        for skill in original {
-            if seen.contains(skill.name.as_str()) && retained.remove(skill.name.as_str()) {
-                skill_material.push(skill);
+    let bridge = state
+        .sessions
+        .command_bridge(payload.session_id.as_deref(), query.instance_id.as_deref())?;
+    let submission_id = payload.submission_id.trim().to_owned();
+    let key = submission_id.clone();
+    Arc::clone(&bridge)
+        .submit_once(&key, async move {
+            let session_id = bridge.current_session_id();
+            let mut selected_skills = Vec::new();
+            let mut seen = HashSet::new();
+            for skill in &payload.selected_skills {
+                let name = skill.trim();
+                if !name.is_empty() && seen.insert(name) {
+                    selected_skills.push(name.to_owned());
+                }
             }
-        }
-        if !retained.is_empty() {
-            return Err(ApiError::bad_request(
-                "retained skills must be selected in both messages",
-            ));
-        }
-        if bridge.current_session_id() != session_id {
-            return Err(ApiError::conflict("the active session has changed"));
-        }
-    }
-    let attachments = state
-        .attachments
-        .take_many(&session_id, &payload.attachment_ids)?;
-    let mut content =
-        UserMessageContent::new(payload.text, attachments).with_selected_skills(selected_skills);
-    content.skill_material = skill_material;
-    bridge.submit_prompt(payload.submission_id, content, payload.history_skills)?;
+            let mut skill_material = Vec::new();
+            if let Some(source) = &payload.history_skills {
+                let owner = session_id.clone();
+                let entry_id = source.entry_id.clone();
+                let sessions_dir = state.sessions_dir.clone();
+                let original = tokio::task::spawn_blocking(move || {
+                    history_user_message(&sessions_dir, &owner, &entry_id)
+                        .map(|content| content.map(|content| content.skill_material))
+                })
+                .await
+                .map_err(|error| {
+                    ApiError::internal(format!("history skills read join failed: {error}"))
+                })??
+                .ok_or_else(|| {
+                    ApiError::bad_request("history_skills must reference a user message")
+                })?;
+                let mut retained = source
+                    .names
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<HashSet<_>>();
+                for skill in original {
+                    if seen.contains(skill.name.as_str()) && retained.remove(skill.name.as_str()) {
+                        skill_material.push(skill);
+                    }
+                }
+                if !retained.is_empty() {
+                    return Err(ApiError::bad_request(
+                        "retained skills must be selected in both messages",
+                    ));
+                }
+            }
+            let bridge = state
+                .sessions
+                .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
+            state.attachments.submit_with_attachments(
+                &session_id,
+                &payload.attachment_ids,
+                |attachments| {
+                    let mut content = UserMessageContent::new(payload.text, attachments)
+                        .with_selected_skills(selected_skills);
+                    content.skill_material = skill_material;
+                    bridge.submit_prompt(submission_id, content, payload.history_skills)
+                },
+            )
+        })
+        .await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -919,17 +958,22 @@ async fn cancel_prompt(
     AxumPath(submission_id): AxumPath<String>,
     Query(query): Query<SessionQuery>,
 ) -> Result<StatusCode, ApiError> {
-    let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
+    let bridge = state
+        .sessions
+        .command_bridge(query.session_id.as_deref(), query.instance_id.as_deref())?;
     bridge.cancel_queued_prompt(submission_id)?;
     Ok(StatusCode::ACCEPTED)
 }
 
 async fn submit_shell(
     State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
     Json(payload): Json<SubmitShellRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let bridge = state.sessions.bridge_for(payload.session_id.as_deref())?;
-    bridge.submit_shell(payload.id, payload.command)?;
+    let bridge = state
+        .sessions
+        .command_bridge(payload.session_id.as_deref(), query.instance_id.as_deref())?;
+    bridge.submit_shell(payload.id, payload.command).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -938,7 +982,9 @@ async fn cancel_shell(
     AxumPath(id): AxumPath<String>,
     Query(query): Query<SessionQuery>,
 ) -> Result<StatusCode, ApiError> {
-    let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
+    let bridge = state
+        .sessions
+        .command_bridge(query.session_id.as_deref(), query.instance_id.as_deref())?;
     bridge.cancel_shell(id)?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -954,13 +1000,10 @@ async fn cancel_task(
         "shell" => RunningTaskKind::Shell,
         _ => return Err(ApiError::not_found("unknown task kind")),
     };
-    let session_id = query
-        .session_id
-        .as_deref()
-        .filter(|id| !id.trim().is_empty() && *id != "current")
-        .ok_or_else(|| ApiError::bad_request("session_id is required"))?;
-    let bridge = state.sessions.bridge_for(Some(session_id))?;
-    bridge.cancel_task(session_id, kind, &id)?;
+    let bridge = state
+        .sessions
+        .command_bridge(query.session_id.as_deref(), query.instance_id.as_deref())?;
+    bridge.cancel_task(&bridge.current_session_id(), kind, &id)?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -1007,7 +1050,9 @@ async fn interrupt_turn(
     State(state): State<AppState>,
     Query(query): Query<SessionQuery>,
 ) -> Result<StatusCode, ApiError> {
-    let bridge = state.sessions.bridge_for(query.session_id.as_deref())?;
+    let bridge = state
+        .sessions
+        .command_bridge(query.session_id.as_deref(), query.instance_id.as_deref())?;
     bridge.interrupt()?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -1158,10 +1203,13 @@ async fn resume_session(
 
 async fn rename_session(
     State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
     AxumPath(session_id): AxumPath<String>,
     Json(payload): Json<RenameSessionRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    let bridge = state
+        .sessions
+        .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
     bridge.rename_session(&session_id, payload.title)?;
     Ok(StatusCode::OK)
 }
@@ -1460,14 +1508,16 @@ fn prepare_history_attachments(
 
 async fn select_history_entry(
     State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
     AxumPath(session_id): AxumPath<String>,
     Json(payload): Json<SelectHistoryRequest>,
 ) -> Result<Json<SelectHistoryResponse>, ApiError> {
     if payload.entry_id.trim().is_empty() {
         return Err(ApiError::bad_request("entry_id must not be empty"));
     }
-    let session_id = state.sessions.resolve_session_id(Some(&session_id));
-    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    let bridge = state
+        .sessions
+        .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
     let sessions_dir = state.sessions_dir.clone();
     let owner = session_id.clone();
     let entry_id = payload.entry_id;
@@ -1478,9 +1528,15 @@ async fn select_history_entry(
     .await
     .map_err(|error| ApiError::internal(format!("history draft join failed: {error}")))??;
     let (entry_id, attachments) = prepared;
+    state
+        .sessions
+        .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
     let content = bridge
         .select_history_entry(session_id.clone(), entry_id)
         .await?;
+    state
+        .sessions
+        .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
     let draft = content.map(|mut content| {
         if let Some(redactor) = crate::redact::installed()
             && let Some(values) = crate::redact::session_restore_map(&redactor, Some(&session_id))
@@ -1498,60 +1554,77 @@ async fn select_history_entry(
 
 async fn retry_message(
     State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
     AxumPath((session_id, message_id)): AxumPath<(String, String)>,
     Json(payload): Json<RetryMessageRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let session_id = state.sessions.resolve_session_id(Some(&session_id));
-    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    let bridge = state
+        .sessions
+        .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
     let RetryMessageRequest {
         submission_id,
         text,
     } = payload;
-    let resolved_id = session_id.clone();
-    let sessions_dir = state.sessions_dir.clone();
-    let (target_entry_id, content) = tokio::task::spawn_blocking(move || {
-        let sequence = parse_history_message_sequence(&message_id)?;
-        let records =
-            load_session_records(&sessions_dir, &resolved_id).map_err(map_session_load_error)?;
-        let record = records
-            .iter()
-            .find(|record| record.sequence == sequence)
-            .ok_or_else(|| ApiError::not_found(format!("message '{message_id}' not found")))?;
-        let TranscriptEvent::UserMessage { content } = &record.event else {
-            return Err(ApiError::bad_request(format!(
-                "message '{message_id}' is not a user message"
-            )));
-        };
-        if record.session_id != resolved_id {
-            return Err(ApiError::conflict("the active session has changed"));
-        }
-        let mut content = content.clone();
-        if let Some(text) = text
-            && text != content.text
-        {
-            let mut parts = std::mem::take(&mut content.parts);
-            parts.retain(|part| matches!(part, UserMessagePart::Attachment { .. }));
-            if !text.is_empty() {
-                parts.insert(0, UserMessagePart::Text { text });
-            }
-            content.replace_parts(parts);
-        }
-        if content.is_empty() {
-            return Err(ApiError::bad_request(
-                "retried message must include text, attachments or skills",
-            ));
-        }
-        let entry_id = format!("entry-{sequence}");
-        let target_entry_id = project_session_history_tree(&records)
-            .into_iter()
-            .find(|entry| entry.id == entry_id)
-            .and_then(|entry| entry.tree_target_id())
-            .ok_or_else(|| ApiError::conflict("history entry is not navigable"))?;
-        Ok::<_, ApiError>((target_entry_id, content))
-    })
-    .await
-    .map_err(|error| ApiError::internal(format!("history retry read join failed: {error}")))??;
-    bridge.retry_message(&session_id, target_entry_id, submission_id, content)?;
+    let submission_id = submission_id.trim().to_owned();
+    let key = submission_id.clone();
+    Arc::clone(&bridge)
+        .submit_once(&key, async move {
+            let resolved_id = session_id.clone();
+            let sessions_dir = state.sessions_dir.clone();
+            let (target_entry_id, content) = tokio::task::spawn_blocking(move || {
+                let sequence = parse_history_message_sequence(&message_id)?;
+                let records = load_session_records(&sessions_dir, &resolved_id)
+                    .map_err(map_session_load_error)?;
+                let record = records
+                    .iter()
+                    .find(|record| record.sequence == sequence)
+                    .ok_or_else(|| {
+                        ApiError::not_found(format!("message '{message_id}' not found"))
+                    })?;
+                let TranscriptEvent::UserMessage { content } = &record.event else {
+                    return Err(ApiError::bad_request(format!(
+                        "message '{message_id}' is not a user message"
+                    )));
+                };
+                if record.session_id != resolved_id {
+                    return Err(ApiError::conflict("the active session has changed"));
+                }
+                let mut content = content.clone();
+                if let Some(text) = text
+                    && text != content.text
+                {
+                    let mut parts = std::mem::take(&mut content.parts);
+                    parts.retain(|part| matches!(part, UserMessagePart::Attachment { .. }));
+                    if !text.is_empty() {
+                        parts.insert(0, UserMessagePart::Text { text });
+                    }
+                    content.replace_parts(parts);
+                }
+                if content.is_empty() {
+                    return Err(ApiError::bad_request(
+                        "retried message must include text, attachments or skills",
+                    ));
+                }
+                let entry_id = format!("entry-{sequence}");
+                let target_entry_id = project_session_history_tree(&records)
+                    .into_iter()
+                    .find(|entry| entry.id == entry_id)
+                    .and_then(|entry| entry.tree_target_id())
+                    .ok_or_else(|| ApiError::conflict("history entry is not navigable"))?;
+                Ok::<_, ApiError>((target_entry_id, content))
+            })
+            .await
+            .map_err(|error| {
+                ApiError::internal(format!("history retry read join failed: {error}"))
+            })??;
+            state
+                .sessions
+                .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
+            bridge
+                .retry_message(&session_id, target_entry_id, submission_id, content)
+                .await
+        })
+        .await?;
     Ok(StatusCode::ACCEPTED)
 }
 
@@ -1565,37 +1638,49 @@ fn parse_history_message_sequence(message_id: &str) -> Result<u64, ApiError> {
 
 async fn navigate_history(
     State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
     AxumPath(session_id): AxumPath<String>,
     Json(payload): Json<NavigateHistoryRequest>,
 ) -> Result<StatusCode, ApiError> {
-    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    let bridge = state
+        .sessions
+        .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
     bridge.navigate_history(&session_id, payload.target_entry_id)?;
     Ok(StatusCode::ACCEPTED)
 }
 
 async fn undo_turn(
     State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    let bridge = state
+        .sessions
+        .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
     bridge.undo()?;
     Ok(StatusCode::ACCEPTED)
 }
 
 async fn redo_turn(
     State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    let bridge = state
+        .sessions
+        .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
     bridge.redo()?;
     Ok(StatusCode::ACCEPTED)
 }
 
 async fn compact_session(
     State(state): State<AppState>,
+    Query(query): Query<SessionQuery>,
     AxumPath(session_id): AxumPath<String>,
 ) -> Result<StatusCode, ApiError> {
-    let bridge = state.sessions.loaded_bridge_for_mutation(&session_id)?;
+    let bridge = state
+        .sessions
+        .command_bridge(Some(&session_id), query.instance_id.as_deref())?;
     bridge.compact()?;
     Ok(StatusCode::ACCEPTED)
 }
@@ -1641,7 +1726,9 @@ async fn update_settings_inner(
     }
 
     if has_engine_updates {
-        let bridge = state.sessions.bridge_for(target_session.as_deref())?;
+        let bridge = state
+            .sessions
+            .command_bridge(target_session.as_deref(), query.instance_id.as_deref())?;
         bridge.update_settings(payload)?;
     }
 
@@ -3784,28 +3871,13 @@ pub(crate) fn project_shell_views(records: &[TranscriptRecord]) -> Vec<ShellView
     for record in records {
         match &record.event {
             TranscriptEvent::UserShellStarted { id, command } => {
+                let view =
+                    started_shell_view(id, command, &record.session_id, record.sequence, None);
                 if let Some(&index) = indices.get(id) {
-                    let shell = &mut shells[index];
-                    shell.command = command.clone();
-                    shell.status = ShellStatus::Running;
-                    shell.error = None;
+                    shells[index] = view;
                 } else {
                     indices.insert(id.clone(), shells.len());
-                    shells.push(ShellView {
-                        id: id.clone(),
-                        session_id: record.session_id.clone(),
-                        command: command.clone(),
-                        sequence: Some(record.sequence),
-                        event_seq: None,
-                        status: ShellStatus::Running,
-                        stdout: String::new(),
-                        stderr: String::new(),
-                        stdout_truncated: false,
-                        stderr_truncated: false,
-                        exit_code: None,
-                        cancelled: false,
-                        error: None,
-                    });
+                    shells.push(view);
                 }
             }
             TranscriptEvent::UserShellFinished {
@@ -3836,6 +3908,30 @@ pub(crate) fn project_shell_views(records: &[TranscriptRecord]) -> Vec<ShellView
         }
     }
     shells
+}
+
+pub(super) fn started_shell_view(
+    id: &str,
+    command: &str,
+    session_id: &str,
+    sequence: u64,
+    event_seq: Option<u64>,
+) -> ShellView {
+    ShellView {
+        id: id.to_owned(),
+        session_id: session_id.to_owned(),
+        command: command.to_owned(),
+        sequence: Some(sequence),
+        event_seq,
+        status: ShellStatus::Running,
+        stdout: String::new(),
+        stderr: String::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+        exit_code: None,
+        cancelled: false,
+        error: None,
+    }
 }
 
 fn shell_view_from_result(

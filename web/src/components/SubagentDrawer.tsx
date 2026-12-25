@@ -238,7 +238,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   );
 
   const selectedChildId = createMemo(() => selectedChild()?.child_session_id);
-  const parentSessionId = createMemo(() => store.snapshot?.session.id);
+  const parentInstanceId = createMemo(() => store.snapshot?.instance_id);
   const selectedRunning = createMemo(() => isRunningStatus(selectedChild()?.status ?? ""));
 
   const navIndicator = useNavIndicator({
@@ -313,7 +313,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   });
 
   createEffect(on(
-    [() => props.open, parentSessionId, selectedChildId],
+    [() => props.open, parentInstanceId, selectedChildId],
     ([open, , childId]) => {
       selectionVersion += 1;
       if (!open) return;

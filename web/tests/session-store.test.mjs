@@ -39,7 +39,10 @@ class FakeEventSource {
   }
   addEventListener(name, listener) { this.listeners.set(name, listener); }
   close() { this.closed = true; }
-  emit(name, payload) { this.listeners.get(name)?.({ data: JSON.stringify(payload) }); }
+  emit(name, payload) {
+    const instance_id = this.url.searchParams.get("instance_id");
+    this.listeners.get(name)?.({ data: JSON.stringify({ instance_id, ...payload }) });
+  }
 }
 globalThis.EventSource = FakeEventSource;
 
@@ -47,7 +50,8 @@ let override;
 let calls;
 let snapshots;
 let defaultId;
-const makeSnapshot = (id, seq, settings = {}) => ({
+const makeSnapshot = (id, seq, settings = {}, instance_id = `run-${id}`) => ({
+  instance_id,
   latest_seq: seq,
   session: { id, title: id, status: "idle" },
   settings: {
@@ -102,7 +106,7 @@ globalThis.fetch = async (path, init) => {
   }
   if (url.pathname.endsWith("/resume")) {
     const id = url.pathname.split("/")[3];
-    return snapshots.has(id) ? Response.json({ session_id: id, snapshot: snapshots.get(id) }) : missing();
+    return snapshots.has(id) ? Response.json({ session_id: id, instance_id: snapshots.get(id).instance_id, snapshot: snapshots.get(id) }) : missing();
   }
   if (url.pathname.endsWith("/messages")) return Response.json({ messages: [], next_before: null });
   if (url.pathname.endsWith("/children")) return Response.json({ children: [] });
@@ -402,7 +406,7 @@ test("creating a session inherits the previous session settings", async () => {
   const settingsRequests = [];
   override = (url, init) => {
     if (url.pathname === "/v1/sessions" && init?.method === "POST") {
-      return Response.json({ session_id: "B", snapshot: created });
+      return Response.json({ session_id: "B", instance_id: created.instance_id, snapshot: created });
     }
     if (url.pathname === "/v1/sessions" && init?.method !== "POST") {
       return Response.json({ sessions: [{ id: "A", is_empty_draft: false }] });
@@ -507,7 +511,7 @@ test("recovery requested while activation finishes is applied after the transiti
   assert.equal(latestSource().url.searchParams.get("after_seq"), "20");
 });
 
-test("a new session starts its own replay cursor when its snapshot is temporarily unavailable", async () => {
+test("a new session waits for its instance snapshot before issuing commands or subscribing", async () => {
   override = (url) => url.pathname === "/v1/state" && url.searchParams.get("session_id") === "B"
     ? Response.json({ error: { message: "temporary" } }, { status: 500 }) : undefined;
   const oldSource = latestSource();
@@ -517,15 +521,24 @@ test("a new session starts its own replay cursor when its snapshot is temporaril
     type: "session_switched",
     payload: { session_id: "B", kind: "resume" },
   });
+  await until(() => app.store.errorBanner?.message === "temporary");
+  assert.equal(oldSource.closed, true);
+  assert.equal(app.store.snapshot, null);
+  assert.equal(await app.sendPrompt("late", []), false);
+  override = undefined;
+  app.reconnectNow();
   await until(() => latestSource() !== oldSource);
   assert.equal(latestSource().url.searchParams.get("session_id"), "B");
-  assert.equal(latestSource().url.searchParams.get("after_seq"), "0");
-  latestSource().emit("turn_started", { seq: 6, session_id: "B", type: "turn_started", payload: {} });
-  assert.equal(app.store.snapshot.session.status, "running");
+  assert.equal(latestSource().url.searchParams.get("instance_id"), "run-B");
+  assert.equal(latestSource().url.searchParams.get("after_seq"), "5");
 });
 
 test("cached session recovery uses the cached cursor when activation and state reads fail", async () => {
   await app.switchSession("B");
+  latestSource().emit("user_message", {
+    seq: 6, session_id: "B", type: "user_message",
+    payload: { submission_id: "first", text: "Already delivered" },
+  });
   await app.switchSession("A");
   override = (url) => (url.pathname === "/v1/state" && url.searchParams.get("session_id") === "B")
     || url.pathname === "/v1/sessions/B/resume"
@@ -537,7 +550,9 @@ test("cached session recovery uses the cached cursor when activation and state r
   windowListeners.get("online")();
   await until(() => latestSource() !== sourceA);
   assert.equal(latestSource().url.searchParams.get("session_id"), "B");
-  assert.equal(latestSource().url.searchParams.get("after_seq"), "5");
+  assert.equal(latestSource().url.searchParams.get("instance_id"), "run-B");
+  assert.equal(latestSource().url.searchParams.get("after_seq"), "6");
+  assert.deepEqual(app.store.messages.map(({ text }) => text), ["Already delivered"]);
 });
 
 test("a deleted activation target releases its transition before selecting a replacement", async () => {
@@ -573,6 +588,181 @@ test("child interactions remain pending after the parent turn until each request
   assert.deepEqual(app.store.snapshot.pending_permissions, [child]);
   emit(107, "permission_resolved", { request_id: child.request_id, decision: "allow_once" });
   assert.deepEqual(app.store.snapshot.pending_permissions, []);
+});
+
+const staged = (id) => ({ attachment_id: id, mime: "image/png", label: id + ".png", size_bytes: 10 });
+const rejected = (message = "not accepted") => Response.json({ error: { message } }, { status: 400 });
+
+async function reconnect() {
+  const old = latestSource();
+  app.reconnectNow();
+  await until(() => latestSource() !== old);
+  return latestSource();
+}
+
+test("a receipt event releases a submission even when its HTTP response arrives late", async () => {
+  const response = deferred();
+  let body;
+  override = (url, init) => {
+    if (url.pathname === "/v1/prompts") {
+      body = JSON.parse(init.body);
+      return response.promise;
+    }
+  };
+  const sent = app.sendPrompt("original", [staged("upload")]);
+  latestSource().emit("user_message", { seq: 101, session_id: "A", type: "user_message", payload: body });
+  assert.equal(await sent, true);
+  response.resolve(rejected());
+  await tick();
+  assert.deepEqual(app.unsentMessages(), []);
+  assert.equal(app.store.errorBanner, null);
+  assert.equal(app.store.messages[0].text, "original");
+});
+
+test("a rejected submit can fill only the original empty draft", async () => {
+  const key = composerDraftKey("ws1", "A");
+  let restores = 0;
+  const send = () => app.sendPrompt("  unsent  ", [staged("file")], ["git"], undefined, () => {
+    restores++;
+    return true;
+  });
+  override = (url) => url.pathname === "/v1/prompts" ? rejected() : undefined;
+  assert.equal(await send(), false);
+  assert.equal(restores, 1);
+  assert.deepEqual(app.unsentMessages(), []);
+  assert.equal(app.store.errorBanner.message, "not accepted");
+
+  for (const next of [{ text: "edit" }, { skills: ["other"] }, { shellMode: true }, { attachments: [staged("next")] }]) {
+    const pending = send();
+    composerDrafts.patch(key, next);
+    if (next.attachments) composerDrafts.setAttachments(key, next.attachments);
+    const draft = composerDrafts.get(key);
+    assert.equal(await pending, false);
+    assert.equal(restores, 1);
+    const retrieved = app.takeUnsent(app.unsentMessages()[0]);
+    assert.equal(retrieved.text, "  unsent  ");
+    assert.deepEqual(retrieved.attachments, [staged("file")]);
+    assert.deepEqual(retrieved.skills, ["git"]);
+    assert.deepEqual(composerDrafts.get(key), draft);
+    assert.deepEqual(composerDrafts.getAttachments(key), next.attachments ?? []);
+    composerDrafts.clearSession("ws1", "A");
+  }
+});
+
+test("after switching sessions the failed submission stays available in the original session", async () => {
+  const response = deferred();
+  override = (url) => url.pathname === "/v1/prompts" ? response.promise : undefined;
+  const sent = app.sendPrompt("unsent A", [], [], undefined, () => assert.fail("must not fill B"));
+  await app.switchSession("B");
+  response.resolve(rejected());
+  assert.equal(await sent, false);
+  assert.deepEqual(app.unsentMessages(), []);
+  assert.equal(app.store.errorBanner, null);
+  await app.switchSession("A");
+  assert.equal(app.takeUnsent(app.unsentMessages()[0]).text, "unsent A");
+});
+
+for (const receipt of ["view", "event", "evicted"]) {
+  test(`a lost submission receipt is reconciled after replay (${receipt})`, async () => {
+    const requests = [];
+    override = (url, init) => {
+      if (url.pathname !== "/v1/prompts") return;
+      requests.push([url.searchParams.get("instance_id"), JSON.parse(init.body)]);
+      if (requests.length === 1) return Promise.reject(new TypeError("connection lost"));
+      return new Response(null, { status: 202 });
+    };
+    const skills = ["git"];
+    const history = { entry_id: "entry-1", names: ["git"] };
+    const file = staged("upload");
+    assert.equal(await app.sendPrompt("original", [file], skills, history), false);
+    file.attachment_id = "different";
+    skills.push("extra");
+    history.names.length = 0;
+    const [, payload] = requests[0];
+    assert.ok(payload.submission_id);
+    if (receipt === "view") snapshots.get("A").queued_prompts.push(payload);
+    let source = await reconnect();
+    if (receipt === "event") {
+      source.emit("queued_prompt_accepted", { seq: 101, session_id: "A", type: "queued_prompt_accepted", payload });
+    }
+    if (receipt === "evicted") {
+      snapshots.get("A").latest_seq = 150;
+      source.emit("resync_required", { reason: "cursor_evicted_from_buffer" });
+      await until(() => latestSource() !== source);
+      source = latestSource();
+    }
+    assert.equal(requests.length, 1);
+    source.emit("connected", { latest_seq: 150 });
+    await tick();
+    if (receipt === "evicted") assert.deepEqual(requests, [["run-A", payload], ["run-A", payload]]);
+    else assert.equal(requests.length, 1);
+    snapshots.set("A", makeSnapshot("A", 30, {}, "fresh"));
+    source.emit("resync_required", { reason: "instance_changed" });
+    await until(() => app.store.snapshot.instance_id === "fresh");
+    assert.deepEqual(app.unsentMessages(), []);
+  });
+}
+
+test("an expired staged attachment leaves the message and other references available", async () => {
+  let requests = 0;
+  override = (url) => {
+    if (url.pathname !== "/v1/prompts") return;
+    if (++requests === 1) return Promise.reject(new TypeError("offline"));
+    return Response.json({ error: {
+      code: "attachment_expired", message: "expired", details: { attachment_id: "expired" },
+    } }, { status: 400 });
+  };
+  const history = { entry_id: "entry-1", names: ["git"] };
+  await app.sendPrompt("original", [staged("expired"), staged("other")], ["git"], history);
+  (await reconnect()).emit("connected", { latest_seq: 100 });
+  await until(() => app.unsentMessages().length === 1);
+  assert.equal(app.store.errorBanner.code, "attachment_expired");
+  const draft = app.takeUnsent(app.unsentMessages()[0]);
+  assert.equal(draft.text, "original");
+  assert.deepEqual(draft.attachments, [staged("other")]);
+  assert.deepEqual(draft.historySkills, history);
+  assert.deepEqual(draft.skills, ["git"]);
+});
+
+test("a late acknowledgement can release only its own saved submission after replacement", async () => {
+  const response = deferred();
+  const key = composerDraftKey("ws1", "A");
+  override = (url) => url.pathname === "/v1/prompts" ? response.promise : undefined;
+  const pending = app.sendPrompt("original", []);
+  composerDrafts.patch(key, { text: "new draft" });
+  snapshots.set("A", makeSnapshot("A", 180, {}, "fresh"));
+  latestSource().emit("resync_required", { reason: "instance_changed" });
+  assert.equal(await pending, false);
+  assert.equal(app.unsentMessages()[0].message.text, "original");
+  response.resolve(new Response(null, { status: 202 }));
+  await until(() => !app.unsentMessages().length);
+  assert.equal(composerDrafts.get(key).text, "new draft");
+});
+
+test("a replacement does not automatically send a history retry to the new instance", async () => {
+  const requests = [];
+  latestSource().emit("user_message", {
+    seq: 101, session_id: "A", type: "user_message",
+    payload: { submission_id: "first", message_id: "seq-7", text: "original" },
+  });
+  override = (url, init) => {
+    if (!url.pathname.endsWith("/retry")) return;
+    requests.push({ instance: url.searchParams.get("instance_id"), path: url.pathname, body: JSON.parse(init.body) });
+    if (requests.length === 1) return Promise.reject(new TypeError("offline"));
+    return new Response(null, { status: 202 });
+  };
+  await app.retryMessage("seq-7", "edited");
+  snapshots.set("A", makeSnapshot("A", 180, {}, "fresh"));
+  (await reconnect()).emit("connected", { latest_seq: 180 });
+  await tick();
+  assert.equal(requests.length, 1);
+  const [unsent] = app.unsentMessages();
+  assert.equal(unsent.message.text, "edited");
+  assert.equal(await app.retryUnsent(unsent), true);
+  assert.equal(requests[1].instance, "fresh");
+  assert.equal(requests[1].path, "/v1/sessions/A/messages/seq-7/retry");
+  assert.equal(requests[1].body.text, "edited");
+  assert.notEqual(requests[1].body.submission_id, requests[0].body.submission_id);
 });
 
 test("queued prompts stay out of the timeline until dispatched", async () => {
@@ -750,7 +940,7 @@ test("history selection returns the original draft after the navigation event an
   const submitted = composerDrafts.get(composerDraftKey("ws1", "A"));
   assert.ok(hasComposerInput(restored.text, attachments, app.store.attachedSkills));
   app.clearAttachedSkills();
-  assert.ok(await app.sendPrompt("Edited", attachments.map((file) => file.attachment_id), submitted.skills, submitted.historySkills));
+  assert.ok(await app.sendPrompt("Edited", attachments, submitted.skills, submitted.historySkills));
   assert.equal(posts.length, 2);
   const [url, body] = posts[1];
   assert.equal(url, "/v1/prompts");
@@ -1073,6 +1263,20 @@ test("shell events update an independent shell list without user or tool message
   assert.equal(shell.exit_code, 0);
   assert.equal(app.store.messages.length, 0);
   assert.equal(app.store.snapshot.active_turn, null);
+
+  source.emit("user_shell_started", {
+    seq: 104,
+    session_id: "A",
+    type: "user_shell_started",
+    payload: { id: "shell-1", session_id: "A", command: "sleep 1", sequence: 12 },
+  });
+  assert.equal(app.store.snapshot.shells.length, 1);
+  const restarted = app.store.snapshot.shells[0];
+  assert.equal(restarted.command, "sleep 1");
+  assert.equal(restarted.sequence, 12);
+  assert.equal(restarted.event_seq, 104);
+  assert.equal(restarted.stdout, "");
+  assert.equal(restarted.exit_code, null);
 });
 
 test("shell stays between the same model steps through output and turn completion", () => {
@@ -1173,7 +1377,7 @@ test("running a shell posts to the shell API and cancel targets one shell", asyn
   });
   calls.length = 0;
   assert.equal(await app.runShell("printf ok"), true);
-  const submit = calls.find((path) => path.endsWith("/v1/shells"));
+  const submit = calls.find((path) => path.endsWith("/v1/shells?instance_id=run-A"));
   assert.ok(submit);
   assert.equal(calls.some((path) => path.includes("/v1/prompts")), false);
 
@@ -1315,4 +1519,129 @@ test("restarting a background workspace stops and starts it without switching ac
   assert.equal(app.store.activeWorkspaceId, "ws1");
   assert.equal(app.store.snapshot.session.id, "A");
   assert.equal(app.store.workspaces.find((item) => item.id === "ws2")?.status, "running");
+});
+
+for (const latest of [80, 180]) {
+  test(`reconnecting to a replacement at sequence ${latest} installs its view and history`, async () => {
+    const old = latestSource();
+    old.emit("assistant_delta", { seq: 101, session_id: "A", type: "assistant_delta", payload: { delta: "old" } });
+    old.emit("permission_requested", { seq: 102, session_id: "A", type: "permission_requested", payload: { request_id: "old" } });
+    snapshots.set("A", makeSnapshot("A", latest, {}, "fresh"));
+    override = (url) => url.pathname.endsWith("/messages")
+      ? Response.json({ messages: [{ id: "seq-1", role: "user", text: "fresh history" }] }) : undefined;
+    old.onerror();
+    app.reconnectNow();
+    await until(() => latestSource() !== old);
+    const next = latestSource();
+    assert.equal(next.url.searchParams.get("instance_id"), "fresh");
+    assert.equal(next.url.searchParams.get("after_seq"), String(latest));
+    assert.equal(app.store.snapshot.instance_id, "fresh");
+    assert.equal(app.store.snapshot.active_turn, null);
+    assert.deepEqual(app.store.snapshot.pending_permissions, []);
+    assert.deepEqual(app.store.messages.map(({ text }) => text), ["fresh history"]);
+    old.emit("assistant_delta", { seq: 300, session_id: "A", type: "assistant_delta", payload: { delta: "late" } });
+    next.emit("assistant_delta", { seq: latest + 1, session_id: "A", type: "assistant_delta", payload: { delta: "new" } });
+    assert.equal(app.store.snapshot.active_turn.steps[0].assistant_text, "new");
+  });
+}
+
+test("old commands and late responses cannot change a reopened session", async () => {
+  const old = latestSource();
+  const setting = deferred();
+  const selection = deferred();
+  const children = deferred();
+  const settings = [];
+  let waitForChildren = true;
+  override = (url, init) => {
+    if (url.pathname === "/v1/settings") {
+      const instance = url.searchParams.get("instance_id");
+      settings.push([instance, JSON.parse(init.body).permission_mode]);
+      return instance === "run-A" ? setting.promise : new Response(null, { status: 202 });
+    }
+    if (url.pathname.endsWith("/history/select")) {
+      assert.equal(url.searchParams.get("instance_id"), "run-A");
+      return selection.promise;
+    }
+    if (url.pathname.endsWith("/children") && waitForChildren) {
+      waitForChildren = false;
+      return children.promise;
+    }
+  };
+  const loadChildren = app.refreshChildSessions();
+  const select = app.selectHistoryEntry("A", "entry-7");
+  const first = app.patchSettings({ permission_mode: "safe" });
+  const queued = app.patchSettings({ permission_mode: "auto" });
+  await until(() => settings.length === 1);
+  snapshots.set("A", makeSnapshot("A", 100, {}, "fresh"));
+  old.emit("resync_required", { reason: "instance_changed", instance_id: "fresh" });
+  await until(() => latestSource() !== old);
+  assert.deepEqual(app.store.settingsPending, []);
+  assert.equal(await app.patchSettings({ permission_mode: "auto" }), true);
+  setting.resolve(Response.json({ error: { message: "old response" } }, { status: 409 }));
+  selection.resolve(Response.json({ session_id: "A", draft: { text: "old draft" } }));
+  children.resolve(Response.json({ children: [{ child_session_id: "old" }] }));
+  await loadChildren;
+  assert.equal(await select, null);
+  assert.equal(await first, false);
+  assert.equal(await queued, false);
+  assert.deepEqual(settings, [["run-A", "safe"], ["fresh", "auto"]]);
+  assert.equal(app.store.snapshot.settings.permission_mode, "auto");
+  assert.equal(app.store.errorBanner, null);
+  assert.deepEqual(app.store.childSessions, []);
+});
+
+test("a stale interrupt refreshes the instance without repeating the command", async () => {
+  const source = latestSource();
+  const interrupts = [];
+  snapshots.set("A", makeSnapshot("A", 120, {}, "fresh"));
+  override = (url) => {
+    if (url.pathname === "/v1/interrupt") {
+      interrupts.push([url.searchParams.get("session_id"), url.searchParams.get("instance_id")]);
+      return Response.json({ error: { code: "instance_changed", message: "reopened" } }, { status: 409 });
+    }
+  };
+  await app.interrupt();
+  await until(() => latestSource() !== source);
+  assert.deepEqual(interrupts, [["A", "run-A"]]);
+  assert.equal(latestSource().url.searchParams.get("instance_id"), "fresh");
+  assert.equal(app.store.snapshot.instance_id, "fresh");
+});
+
+test("a failed replacement history read cannot reconnect using the abandoned cursor", async () => {
+  const old = latestSource();
+  old.onerror();
+  snapshots.set("A", makeSnapshot("A", 180, {}, "fresh"));
+  override = (url) => url.pathname.endsWith("/messages")
+    ? Response.json({ error: { message: "history unavailable" } }, { status: 503 }) : undefined;
+  app.reconnectNow();
+  await until(() => app.store.errorBanner?.message === "history unavailable");
+  assert.equal(old.closed, true);
+  assert.equal(latestSource(), old);
+  override = undefined;
+  app.reconnectNow();
+  await until(() => latestSource() !== old);
+  const source = latestSource();
+  assert.equal(source.url.searchParams.get("instance_id"), "fresh");
+  assert.equal(source.url.searchParams.get("after_seq"), "180");
+});
+
+test("returning to a replaced cached instance reads its history after activation", async () => {
+  await app.switchSession("B");
+  await app.switchSession("A");
+  const activation = deferred();
+  let text = "before resume";
+  override = (url) => {
+    if (url.pathname === "/v1/sessions/B/resume") return activation.promise;
+    if (url.pathname === "/v1/sessions/B/messages") {
+      return Response.json({ messages: [{ role: "user", id: "seq-1", text }] });
+    }
+  };
+  const switching = app.switchSession("B");
+  await tick();
+  text = "after resume";
+  const snapshot = makeSnapshot("B", 50, {}, "new-B");
+  activation.resolve(Response.json({ session_id: "B", instance_id: "new-B", snapshot }));
+  await switching;
+  assert.equal(latestSource().url.searchParams.get("instance_id"), "new-B");
+  assert.equal(app.store.messages[0].text, "after resume");
 });

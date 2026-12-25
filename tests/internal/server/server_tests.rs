@@ -160,6 +160,15 @@ impl TestHarness {
         }
     }
 
+    fn instance_url(&self, path: &str) -> String {
+        let separator = if path.contains('?') { '&' } else { '?' };
+        format!(
+            "{}{path}{separator}instance_id={}",
+            self.base_url,
+            self.bridge.snapshot().instance_id
+        )
+    }
+
     fn client(&self) -> reqwest::Client {
         reqwest::Client::builder()
             .no_proxy()
@@ -284,7 +293,7 @@ async fn cancelling_a_task_via_http_keeps_the_turn_and_returns_shell_wait_output
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let response = client
-        .delete(format!("{url}?session_id={session}"))
+        .delete(harness.instance_url(&format!("/v1/tasks/shell/{target}?session_id={session}")))
         .bearer_auth(&harness.token)
         .send()
         .await
@@ -331,7 +340,7 @@ async fn prompt_composition_reaches_stream_and_snapshot_with_usage_updates() {
         },
         push,
     );
-    let (_, _, mut events) = bridge.replay_and_subscribe(None);
+    let (_, _, _, mut events) = bridge.replay_and_subscribe(None, None);
     let prepared = TokenUsageEvent::with_breakdown(1000, 128000, 1000, 0, 0)
         .with_prompt_composition(vec![
             crate::agent::PromptCompositionEntry {
@@ -561,7 +570,7 @@ async fn sse_coalescing_order_replay_and_resync() {
 
     // Replay from seq 1 (after turn_started) using Last-Event-ID
     let resp = client
-        .get(format!("{}/v1/events", harness.base_url))
+        .get(harness.instance_url("/v1/events?session_id=sess-test-1"))
         .bearer_auth(&harness.token)
         .header("last-event-id", "1")
         .send()
@@ -596,6 +605,32 @@ async fn sse_coalescing_order_replay_and_resync() {
     assert!(pos_tool_finish < pos_turn_finish);
     assert!(collected.contains(r#""delta":"hello""#));
 
+    let instance = harness.bridge.snapshot().instance_id;
+    assert!(collected.contains(&format!(r#""instance_id":"{instance}""#)));
+    for (suffix, reason) in [
+        ("&instance_id=old", "instance_changed"),
+        ("", "instance_required"),
+    ] {
+        let response = client
+            .get(format!(
+                "{}/v1/events?session_id=sess-test-1&after_seq=1{suffix}",
+                harness.base_url
+            ))
+            .bearer_auth(&harness.token)
+            .send()
+            .await
+            .unwrap();
+        let body = tokio::time::timeout(Duration::from_secs(2), response.text())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            body.contains("event: resync_required") && body.contains(reason),
+            "{body}"
+        );
+        assert!(!body.contains("assistant_delta"));
+    }
+
     // Drop SSE stream and confirm engine was NOT shut down
     drop(stream);
     tokio::time::sleep(Duration::from_millis(30)).await;
@@ -603,7 +638,7 @@ async fn sse_coalescing_order_replay_and_resync() {
 
     // Cursor ahead of server triggers resync_required
     let resync_resp = client
-        .get(format!("{}/v1/events?after_seq=99999", harness.base_url))
+        .get(harness.instance_url("/v1/events?session_id=sess-test-1&after_seq=99999"))
         .bearer_auth(&harness.token)
         .send()
         .await
@@ -623,7 +658,7 @@ async fn pending_permission_and_question_survive_reconnect_and_are_idempotent() 
     let harness = TestHarness::start(Vec::new(), false, 5).await;
     let client = harness.client();
     let manager = harness.bridge.interaction_manager();
-    let (_, _, mut events) = harness.bridge.replay_and_subscribe(None);
+    let (_, _, _, mut events) = harness.bridge.replay_and_subscribe(None, None);
     let (perm_tx, perm_rx) = oneshot::channel();
     let permission_id = manager.test_permission(perm_tx, false);
     harness
@@ -797,6 +832,44 @@ async fn pending_permission_and_question_survive_reconnect_and_are_idempotent() 
 }
 
 #[tokio::test]
+async fn concurrent_prompt_retries_share_rejection_and_can_resubmit() {
+    let harness = TestHarness::start(Vec::new(), false, 5).await;
+    let (tx, rx) = oneshot::channel::<()>();
+    let first = harness.bridge.submit_once("shared", async move {
+        rx.await.unwrap();
+        Err(super::protocol::ApiError::bad_request("invalid prompt"))
+    });
+    let duplicate = harness.bridge.submit_once("shared", async {
+        panic!("only the first submission prepares the prompt")
+    });
+    tokio::pin!(first, duplicate);
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    assert!(futures_util::poll!(duplicate.as_mut()).is_pending());
+    tx.send(()).unwrap();
+    assert_eq!(first.await.unwrap_err().status, StatusCode::BAD_REQUEST);
+    assert_eq!(duplicate.await.unwrap_err().status, StatusCode::BAD_REQUEST);
+    let (send, receive) = oneshot::channel();
+    let (ready, wait) = oneshot::channel();
+    let pending = harness.bridge.submit_once("shared", async move {
+        send.send(()).unwrap();
+        wait.await.unwrap();
+        Ok(())
+    });
+    let mut pending = Box::pin(pending);
+    assert!(futures_util::poll!(pending.as_mut()).is_pending());
+    receive.await.unwrap();
+    drop(pending);
+    ready.send(()).unwrap();
+    harness
+        .bridge
+        .submit_once("shared", async {
+            panic!("a disconnected submitter cannot cause a second execution")
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn attachments_prompt_dedup_and_settings_dispatch() {
     let mut harness = TestHarness::start(Vec::new(), false, 5).await;
     let client = harness.client();
@@ -828,11 +901,23 @@ async fn attachments_prompt_dedup_and_settings_dispatch() {
     let upload_json: Value = upload.json().await.unwrap();
     let att_id = upload_json["attachment_id"].as_str().unwrap().to_string();
 
-    // Submit prompt twice with same submission_id -> only one command dispatched
+    for (query, status) in [
+        ("", StatusCode::BAD_REQUEST),
+        ("?instance_id=stale", StatusCode::CONFLICT),
+    ] {
+        let response = client.post(format!("{}/v1/prompts{query}", harness.base_url))
+            .bearer_auth(&harness.token)
+            .json(&json!({"session_id": "sess-test-1", "submission_id": "sub-1", "attachment_ids": [att_id]}))
+            .send().await.unwrap();
+        assert_eq!(response.status(), status);
+    }
+    assert!(harness.engine.try_recv_control().is_err());
+
     let first = client
-        .post(format!("{}/v1/prompts", harness.base_url))
+        .post(harness.instance_url("/v1/prompts"))
         .bearer_auth(&harness.token)
         .json(&json!({
+            "session_id": "sess-test-1",
             "submission_id": "sub-1",
             "text": "check screenshot",
             "attachment_ids": [att_id],
@@ -843,16 +928,27 @@ async fn attachments_prompt_dedup_and_settings_dispatch() {
     assert_eq!(first.status(), StatusCode::ACCEPTED);
 
     let second = client
-        .post(format!("{}/v1/prompts", harness.base_url))
+        .post(harness.instance_url("/v1/prompts"))
         .bearer_auth(&harness.token)
         .json(&json!({
+            "session_id": "sess-test-1",
             "submission_id": "sub-1",
             "text": "check screenshot",
+            "attachment_ids": [att_id],
         }))
         .send()
         .await
         .unwrap();
     assert_eq!(second.status(), StatusCode::ACCEPTED);
+
+    let from_history = client
+        .post(harness.instance_url("/v1/sessions/sess-test-1/messages/seq-1/retry"))
+        .bearer_auth(&harness.token)
+        .json(&json!({"submission_id":"sub-1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(from_history.status(), StatusCode::ACCEPTED);
 
     let cmd = harness.engine.recv_control().await.unwrap();
     match cmd {
@@ -867,7 +963,7 @@ async fn attachments_prompt_dedup_and_settings_dispatch() {
 
     // Settings update dispatches expected commands
     let patch = client
-        .patch(format!("{}/v1/settings", harness.base_url))
+        .patch(harness.instance_url("/v1/settings?session_id=sess-test-1"))
         .bearer_auth(&harness.token)
         .json(&json!({
             "model_id": "openai/gpt-5",
@@ -1255,7 +1351,7 @@ async fn prompt_submission_projects_idle_immediately_and_queues_while_running() 
         push,
     );
 
-    let (_, _, mut rx) = bridge.replay_and_subscribe(None);
+    let (_, _, _, mut rx) = bridge.replay_and_subscribe(None, None);
 
     bridge
         .submit_prompt("sub-1".to_string(), UserMessageContent::from("hello"), None)
@@ -1375,7 +1471,7 @@ async fn projected_user_message_with_stable_id_is_echoed() {
         },
         push,
     );
-    let (_, _, mut rx) = bridge.replay_and_subscribe(None);
+    let (_, _, _, mut rx) = bridge.replay_and_subscribe(None, None);
     bridge
         .submit_prompt(
             "sub-echo".to_string(),
@@ -1413,10 +1509,11 @@ async fn projected_user_message_with_stable_id_is_echoed() {
 async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tickets() {
     let mut h = TestHarness::start(Vec::new(), false, 5).await;
     let client = h.client();
+    let instance_id = h.bridge.snapshot().instance_id;
     let select = |session_id: &str, entry_id: &str| {
         client
             .post(format!(
-                "{}/v1/sessions/{session_id}/history/select",
+                "{}/v1/sessions/{session_id}/history/select?instance_id={instance_id}",
                 h.base_url
             ))
             .bearer_auth(&h.token)
@@ -1424,7 +1521,7 @@ async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tic
             .send()
     };
     let unavailable = select("other", "entry-1").await.unwrap();
-    assert_eq!(unavailable.status(), StatusCode::CONFLICT);
+    assert_eq!(unavailable.status(), StatusCode::NOT_FOUND);
     assert!(h.engine.try_recv_control().is_err());
 
     let image =
@@ -1465,7 +1562,7 @@ async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tic
         .join("\n")
         + "\n";
     std::fs::write(h._tmp.path().join("sessions/sess-test-1.jsonl"), journal).unwrap();
-    let failed = tokio::time::timeout(Duration::from_secs(3), select("current", "entry-3"))
+    let failed = tokio::time::timeout(Duration::from_secs(3), select("sess-test-1", "entry-3"))
         .await
         .unwrap()
         .unwrap();
@@ -1473,7 +1570,7 @@ async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tic
     assert!(h.engine.try_recv_control().is_err());
     let mut draft = Value::Null;
     for (entry, result) in [("entry-2", None), ("entry-1", Some(content.clone()))] {
-        let response = tokio::spawn(select("current", entry));
+        let response = tokio::spawn(select("sess-test-1", entry));
         let command = tokio::time::timeout(Duration::from_secs(3), h.engine.recv_control())
             .await
             .unwrap()
@@ -1509,9 +1606,10 @@ async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tic
     assert_eq!(attachment["mime"], image.mime);
     assert_eq!(attachment["size_bytes"], b"image bytes".len());
     assert!(attachment.get("data_url").is_none());
+    let prompt_url = h.instance_url("/v1/prompts");
     let submit = |submission_id: &str, entry: &str, names: &[&str]| {
         client
-            .post(format!("{}/v1/prompts", h.base_url))
+            .post(&prompt_url)
             .bearer_auth(&h.token)
             .json(&json!({
                 "session_id": "sess-test-1",
@@ -1526,7 +1624,7 @@ async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tic
     };
     for (entry, names) in [("entry-2", ["review"]), ("entry-1", ["current"])] {
         assert_eq!(
-            submit("invalid", entry, &names).await.unwrap().status(),
+            submit("draft", entry, &names).await.unwrap().status(),
             StatusCode::BAD_REQUEST
         );
     }
@@ -1620,10 +1718,7 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
     std::fs::write(h._tmp.path().join("sessions/sess-test-1.jsonl"), journal).unwrap();
 
     let non_user = client
-        .post(format!(
-            "{}/v1/sessions/sess-test-1/messages/seq-2/retry",
-            h.base_url
-        ))
+        .post(h.instance_url("/v1/sessions/sess-test-1/messages/seq-2/retry"))
         .bearer_auth(&h.token)
         .json(&json!({ "submission_id": "retry-non-user", "text": "again" }))
         .send()
@@ -1633,10 +1728,7 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
     assert!(h.engine.try_recv_control().is_err());
 
     let unknown = client
-        .post(format!(
-            "{}/v1/sessions/sess-test-1/messages/seq-99/retry",
-            h.base_url
-        ))
+        .post(h.instance_url("/v1/sessions/sess-test-1/messages/seq-99/retry"))
         .bearer_auth(&h.token)
         .json(&json!({ "submission_id": "retry-unknown" }))
         .send()
@@ -1646,10 +1738,7 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
     assert!(h.engine.try_recv_control().is_err());
 
     let empty = client
-        .post(format!(
-            "{}/v1/sessions/sess-test-1/messages/seq-1/retry",
-            h.base_url
-        ))
+        .post(h.instance_url("/v1/sessions/sess-test-1/messages/seq-1/retry"))
         .bearer_auth(&h.token)
         .json(&json!({ "submission_id": "retry-empty", "text": "" }))
         .send()
@@ -1659,21 +1748,18 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
     assert!(h.engine.try_recv_control().is_err());
 
     let retried = client
-        .post(format!(
-            "{}/v1/sessions/sess-test-1/messages/seq-3/retry",
-            h.base_url
-        ))
+        .post(h.instance_url("/v1/sessions/sess-test-1/messages/seq-3/retry"))
         .bearer_auth(&h.token)
         .json(&json!({ "submission_id": "retry-1", "text": "Second try" }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(retried.status(), StatusCode::ACCEPTED);
+        .send();
+    let retried = tokio::spawn(retried);
     match h.engine.recv_control().await.unwrap() {
         SessionEngineControl::Command(SessionEngineCommand::SubmitPromptFromHistory {
             target_entry_id,
             prompt,
+            reply: Some(reply),
         }) => {
+            reply.send(Ok(())).unwrap();
             assert_eq!(target_entry_id, "entry-2");
             assert_eq!(prompt.id, "retry-1");
             assert_eq!(prompt.content.text, "Second try");
@@ -1684,11 +1770,13 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
         other => panic!("unexpected control: {other:?}"),
     }
 
+    assert_eq!(
+        retried.await.unwrap().unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+
     let duplicate = client
-        .post(format!(
-            "{}/v1/sessions/sess-test-1/messages/seq-3/retry",
-            h.base_url
-        ))
+        .post(h.instance_url("/v1/sessions/sess-test-1/messages/seq-3/retry"))
         .bearer_auth(&h.token)
         .json(&json!({ "submission_id": "retry-1", "text": "Second try" }))
         .send()
@@ -1697,21 +1785,42 @@ async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
     assert_eq!(duplicate.status(), StatusCode::ACCEPTED);
     assert!(h.engine.try_recv_control().is_err());
 
-    let skill = client
-        .post(format!(
-            "{}/v1/sessions/current/messages/seq-4/retry",
-            h.base_url
-        ))
-        .bearer_auth(&h.token)
-        .json(&json!({ "submission_id": "retry-skill" }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(skill.status(), StatusCode::ACCEPTED);
-    assert!(matches!(h.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::SubmitPromptFromHistory { prompt, .. })
-            if prompt.content.selected_skills == ["review"] && prompt.content.text.is_empty()
-                && prompt.content.skill_material == [UserSkillMaterial { name: "review".into(), content: None }]));
+    let skill = || {
+        client
+            .post(h.instance_url("/v1/sessions/sess-test-1/messages/seq-4/retry"))
+            .bearer_auth(&h.token)
+            .json(&json!({ "submission_id": "retry-skill" }))
+            .send()
+    };
+    let request = skill();
+    let retry = skill();
+    for (index, request) in [request, retry].into_iter().enumerate() {
+        let response = tokio::spawn(request);
+        let SessionEngineControl::Command(SessionEngineCommand::SubmitPromptFromHistory {
+            prompt,
+            reply: Some(reply),
+            ..
+        }) = h.engine.recv_control().await.unwrap()
+        else {
+            panic!("expected history submission")
+        };
+        assert!(prompt.content.text.is_empty());
+        assert_eq!(
+            prompt.content.skill_material,
+            [UserSkillMaterial {
+                name: "review".into(),
+                content: None
+            }]
+        );
+        let status = if index == 0 {
+            reply.send(Err(anyhow::anyhow!("session busy"))).unwrap();
+            StatusCode::CONFLICT
+        } else {
+            reply.send(Ok(())).unwrap();
+            StatusCode::ACCEPTED
+        };
+        assert_eq!(response.await.unwrap().unwrap().status(), status);
+    }
 }
 
 #[tokio::test]
@@ -1720,7 +1829,7 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     let client = h.client();
 
     let set_fake = client
-        .patch(format!("{}/v1/settings", h.base_url))
+        .patch(h.instance_url("/v1/settings?session_id=sess-test-1"))
         .bearer_auth(&h.token)
         .json(&json!({ "fake_client": "codex" }))
         .send()
@@ -1735,7 +1844,7 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     ));
 
     let clear_both = client
-        .patch(format!("{}/v1/settings", h.base_url))
+        .patch(h.instance_url("/v1/settings?session_id=sess-test-1"))
         .bearer_auth(&h.token)
         .json(&json!({ "fake_client": null, "fast_mode": null }))
         .send()
@@ -1752,7 +1861,7 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     ));
 
     let toggle_mcp = client
-        .patch(format!("{}/v1/settings", h.base_url))
+        .patch(h.instance_url("/v1/settings?session_id=sess-test-1"))
         .bearer_auth(&h.token)
         .json(&json!({ "toggle_mcp_server": "docs" }))
         .send()
@@ -1778,6 +1887,7 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
             },
         ]))
         .unwrap();
+    let instance_id = h.bridge.snapshot().instance_id;
     h.event_tx
         .send(SessionTransportEvent::SessionResumed {
             session_id: "sess-resumed".to_string(),
@@ -1845,7 +1955,7 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
     assert_eq!(state["todos"][0]["content"], "Wire todo panel");
     assert_eq!(state["todos"][0]["status"], "in_progress");
     let mut stream = client
-        .get(format!("{}/v1/events?after_seq=0", h.base_url))
+        .get(h.instance_url("/v1/events?session_id=sess-resumed&after_seq=0"))
         .bearer_auth(&h.token)
         .send()
         .await
@@ -1873,6 +1983,8 @@ async fn settings_dispatch_fake_client_null_clearing_mcp_and_resumed_todos() {
         envelope["payload"]["snapshot"]["latest_seq"],
         envelope["seq"]
     );
+    assert_eq!(envelope["instance_id"], instance_id);
+    assert_eq!(envelope["payload"]["snapshot"]["instance_id"], instance_id);
     assert_eq!(envelope["payload"]["snapshot"]["todos"], state["todos"]);
     assert_eq!(envelope["payload"]["messages"][0]["id"], "seq-2");
     assert_eq!(envelope["payload"]["messages"][0]["text"], "Earlier prompt");
@@ -2113,7 +2225,7 @@ async fn history_tree_preserves_branches_and_messages_follow_checkout() {
         ["First prompt", "First answer", "Alternate continuation"]
     );
     let response = client
-        .post(format!("{}/v1/sessions/sess-test-1/navigate", h.base_url))
+        .post(h.instance_url("/v1/sessions/sess-test-1/navigate"))
         .bearer_auth(&h.token)
         .json(&json!({"target_entry_id":"entry-2"}))
         .send()
@@ -2123,13 +2235,13 @@ async fn history_tree_preserves_branches_and_messages_follow_checkout() {
     assert!(matches!(h.engine.recv_control().await.unwrap(),
         SessionEngineControl::Command(SessionEngineCommand::NavigateHistory { target_entry_id }) if target_entry_id == "entry-2"));
     let response = client
-        .post(format!("{}/v1/sessions/other-session/navigate", h.base_url))
+        .post(h.instance_url("/v1/sessions/other-session/navigate"))
         .bearer_auth(&h.token)
         .json(&json!({"target_entry_id":"entry-2"}))
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
     assert!(h.engine.try_recv_control().is_err());
 }
 
@@ -2176,9 +2288,10 @@ async fn delete_session_selected_skills_mcp_tools_and_missing_history_404() {
     assert!(!dead_session.exists());
 
     let prompt_resp = client
-        .post(format!("{}/v1/prompts", h.base_url))
+        .post(h.instance_url("/v1/prompts"))
         .bearer_auth(&h.token)
         .json(&json!({
+            "session_id": "sess-test-1",
             "submission_id": "sub-skill",
             "text": "check docs",
             "selected_skills": ["zh-tech-writing", "zh-tech-writing"],
@@ -2633,7 +2746,7 @@ async fn background_results_match_live_events_and_persist_without_duplicates() {
     let h = TestHarness::start(Vec::new(), false, 5).await;
     let client = h.client();
     let mut stream = client
-        .get(format!("{}/v1/events", h.base_url))
+        .get(h.instance_url("/v1/events?session_id=sess-test-1"))
         .bearer_auth(&h.token)
         .send()
         .await
@@ -3693,6 +3806,10 @@ async fn multi_session_concurrency_and_cross_session_routing() {
     assert_eq!(create_resp.status(), StatusCode::CREATED);
     let created: Value = create_resp.json().await.unwrap();
     assert_eq!(created["session_id"], "sess-2");
+    let instance1 = state1["instance_id"].as_str().unwrap();
+    let instance2 = created["instance_id"].as_str().unwrap();
+    assert_ne!(instance1, instance2);
+    assert_eq!(created["snapshot"]["instance_id"], instance2);
     assert_eq!(created["snapshot"]["session"]["status"], "idle");
     assert_eq!(created["snapshot"]["settings"]["redact_enabled"], true);
     assert_eq!(
@@ -3724,7 +3841,7 @@ async fn multi_session_concurrency_and_cross_session_routing() {
     assert!(!first.snapshot().settings.redact_enabled);
     assert!(second.snapshot().settings.redact_enabled);
 
-    let (_, _, mut changes) = second.replay_and_subscribe(None);
+    let (_, _, _, mut changes) = second.replay_and_subscribe(None, None);
     event_tx2
         .send(SessionTransportEvent::RedactionChanged { enabled: false })
         .unwrap();
@@ -3740,7 +3857,9 @@ async fn multi_session_concurrency_and_cross_session_routing() {
 
     // Subscribe to sess-2 SSE and confirm cross-session status updates arrive without advancing seq.
     let sse_resp = client
-        .get(format!("{base_url}/v1/events?session_id=sess-2"))
+        .get(format!(
+            "{base_url}/v1/events?session_id=sess-2&instance_id={instance2}"
+        ))
         .bearer_auth(&token)
         .send()
         .await
@@ -3756,7 +3875,7 @@ async fn multi_session_concurrency_and_cross_session_routing() {
 
     // Send prompts to both sessions independently.
     let p1 = client
-        .post(format!("{base_url}/v1/prompts"))
+        .post(format!("{base_url}/v1/prompts?instance_id={instance1}"))
         .bearer_auth(&token)
         .json(&json!({ "submission_id": "sub-1", "session_id": "sess-1", "text": "hello s1" }))
         .send()
@@ -3764,7 +3883,7 @@ async fn multi_session_concurrency_and_cross_session_routing() {
         .unwrap();
     assert_eq!(p1.status(), StatusCode::ACCEPTED);
     let p2 = client
-        .post(format!("{base_url}/v1/prompts"))
+        .post(format!("{base_url}/v1/prompts?instance_id={instance2}"))
         .bearer_auth(&token)
         .json(&json!({ "submission_id": "sub-2", "session_id": "sess-2", "text": "hello s2" }))
         .send()
@@ -3850,6 +3969,8 @@ async fn multi_session_concurrency_and_cross_session_routing() {
     assert_eq!(resume_resp.status(), StatusCode::OK);
     let resumed: Value = resume_resp.json().await.unwrap();
     assert_eq!(resumed["session_id"], "sess-1");
+    assert_eq!(resumed["instance_id"], instance1);
+    assert_eq!(resumed["snapshot"]["instance_id"], instance1);
     assert_eq!(resumed["snapshot"]["session"]["status"], "running");
 
     // Cannot delete running sess-2, can delete once idle.
@@ -4026,11 +4147,12 @@ async fn session_list_scopes_empty_drafts_to_viewer() {
                 .await
                 .unwrap();
             assert_eq!(created["session_id"], id);
+            created["instance_id"].as_str().unwrap().to_owned()
         }
     };
     create_session("sess-2").await;
     create_session("sess-3").await;
-    create_session("sess-4").await;
+    let instance4 = create_session("sess-4").await;
 
     spawned_handles
         .lock()
@@ -4044,7 +4166,7 @@ async fn session_list_scopes_empty_drafts_to_viewer() {
         })
         .unwrap();
     let prompt = client
-        .post(format!("{base_url}/v1/prompts"))
+        .post(format!("{base_url}/v1/prompts?instance_id={instance4}"))
         .bearer_auth(&token)
         .json(&json!({ "submission_id": "sub-4", "session_id": "sess-4", "text": "hello" }))
         .send()
@@ -4428,14 +4550,71 @@ async fn push_relay_posts_bearer_payload_with_workspace_query() {
 }
 
 #[tokio::test]
+async fn concurrent_shell_retries_share_the_start_result_after_disconnect() {
+    let mut harness = TestHarness::start(Vec::new(), false, 5).await;
+    let bridge = &harness.bridge;
+    let submit = || bridge.submit_shell("shell-1".into(), "echo hi".into());
+    let mut first = Box::pin(submit());
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    let SessionEngineControl::Command(SessionEngineCommand::RunShell {
+        reply: Some(reply), ..
+    }) = harness.engine.recv_control().await.unwrap()
+    else {
+        panic!("expected shell start");
+    };
+    let duplicate = submit();
+    tokio::pin!(duplicate);
+    assert!(futures_util::poll!(duplicate.as_mut()).is_pending());
+    let conflict = bridge
+        .submit_shell("shell-1".into(), "echo other".into())
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.status, StatusCode::CONFLICT);
+    reply.send(Err(anyhow::anyhow!("write failed"))).unwrap();
+    for error in [first.await.unwrap_err(), duplicate.await.unwrap_err()] {
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert_eq!(error.message, "write failed");
+    }
+
+    let mut retry = Box::pin(submit());
+    assert!(futures_util::poll!(retry.as_mut()).is_pending());
+    let SessionEngineControl::Command(SessionEngineCommand::RunShell {
+        reply: Some(reply), ..
+    }) = harness.engine.recv_control().await.unwrap()
+    else {
+        panic!("expected retry after rejection");
+    };
+    drop(retry);
+    let reconnected = submit();
+    tokio::pin!(reconnected);
+    assert!(futures_util::poll!(reconnected.as_mut()).is_pending());
+    harness
+        .event_tx
+        .send(SessionTransportEvent::UserShellStarted {
+            sequence: 42,
+            id: "shell-1".into(),
+            session_id: "sess-test-1".into(),
+            command: "echo hi".into(),
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), reconnected)
+        .await
+        .unwrap()
+        .unwrap();
+    reply.send(Ok(())).unwrap();
+    submit().await.unwrap();
+    assert!(harness.engine.try_recv_control().is_err());
+}
+
+#[tokio::test]
 async fn shell_api_runs_cancels_and_rejects_duplicate_ids() {
     let mut harness = TestHarness::start(Vec::new(), false, 5).await;
     let client = harness.client();
-    let shell_url = format!("{}/v1/shells", harness.base_url);
+    let shell_url = harness.instance_url("/v1/shells");
 
     let unauthorized = client
         .post(&shell_url)
-        .json(&json!({ "id": "shell-1", "command": "echo hi" }))
+        .json(&json!({ "session_id": "sess-test-1", "id": "shell-1", "command": "echo hi" }))
         .send()
         .await
         .unwrap();
@@ -4444,7 +4623,7 @@ async fn shell_api_runs_cancels_and_rejects_duplicate_ids() {
     let empty_id = client
         .post(&shell_url)
         .bearer_auth(&harness.token)
-        .json(&json!({ "id": "  ", "command": "echo hi" }))
+        .json(&json!({ "session_id": "sess-test-1", "id": "  ", "command": "echo hi" }))
         .send()
         .await
         .unwrap();
@@ -4453,7 +4632,7 @@ async fn shell_api_runs_cancels_and_rejects_duplicate_ids() {
     let empty_command = client
         .post(&shell_url)
         .bearer_auth(&harness.token)
-        .json(&json!({ "id": "shell-1", "command": "  " }))
+        .json(&json!({ "session_id": "sess-test-1", "id": "shell-1", "command": "  " }))
         .send()
         .await
         .unwrap();
@@ -4462,21 +4641,26 @@ async fn shell_api_runs_cancels_and_rejects_duplicate_ids() {
     let run = client
         .post(&shell_url)
         .bearer_auth(&harness.token)
-        .json(&json!({ "id": "shell-1", "command": "echo hi" }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(run.status(), StatusCode::ACCEPTED);
-    assert!(matches!(
-        harness.engine.recv_control().await.unwrap(),
-        SessionEngineControl::Command(SessionEngineCommand::RunShell { id, command })
-            if id == "shell-1" && command == "echo hi"
-    ));
+        .json(&json!({ "session_id": "sess-test-1", "id": "shell-1", "command": "echo hi" }))
+        .send();
+    let run = tokio::spawn(run);
+    let SessionEngineControl::Command(SessionEngineCommand::RunShell {
+        id,
+        command,
+        reply: Some(reply),
+    }) = harness.engine.recv_control().await.unwrap()
+    else {
+        panic!("expected shell start");
+    };
+    assert_eq!(id, "shell-1");
+    assert_eq!(command, "echo hi");
+    reply.send(Ok(())).unwrap();
+    assert_eq!(run.await.unwrap().unwrap().status(), StatusCode::ACCEPTED);
 
     let duplicate = client
         .post(&shell_url)
         .bearer_auth(&harness.token)
-        .json(&json!({ "id": "shell-1", "command": "echo hi" }))
+        .json(&json!({ "session_id": "sess-test-1", "id": "shell-1", "command": "echo hi" }))
         .send()
         .await
         .unwrap();
@@ -4486,7 +4670,7 @@ async fn shell_api_runs_cancels_and_rejects_duplicate_ids() {
     let conflict = client
         .post(&shell_url)
         .bearer_auth(&harness.token)
-        .json(&json!({ "id": "shell-1", "command": "rm -rf tmp" }))
+        .json(&json!({ "session_id": "sess-test-1", "id": "shell-1", "command": "rm -rf tmp" }))
         .send()
         .await
         .unwrap();
@@ -4516,7 +4700,7 @@ async fn shell_api_runs_cancels_and_rejects_duplicate_ids() {
     assert_eq!(state["shells"][0]["status"], "running");
     assert_eq!(state["session"]["status"], "idle");
     let cancel = client
-        .delete(format!("{}/v1/shells/shell-1", harness.base_url))
+        .delete(harness.instance_url("/v1/shells/shell-1?session_id=sess-test-1"))
         .bearer_auth(&harness.token)
         .send()
         .await
@@ -4566,7 +4750,7 @@ async fn shell_api_runs_cancels_and_rejects_duplicate_ids() {
     assert!(state["active_turn"].is_null());
 
     let cancel_again = client
-        .delete(format!("{}/v1/shells/shell-1", harness.base_url))
+        .delete(harness.instance_url("/v1/shells/shell-1?session_id=sess-test-1"))
         .bearer_auth(&harness.token)
         .send()
         .await
@@ -4577,7 +4761,7 @@ async fn shell_api_runs_cancels_and_rejects_duplicate_ids() {
 
 #[test]
 fn shell_history_projection_marks_unfinished_commands_as_interrupted() {
-    let records = vec![
+    let mut records = vec![
         TranscriptRecord {
             session_id: "s1".to_string(),
             sequence: 1,
@@ -4640,6 +4824,24 @@ fn shell_history_projection_marks_unfinished_commands_as_interrupted() {
     assert_eq!(shells[1].id, "shell-2");
     assert_eq!(shells[1].status, super::protocol::ShellStatus::Finished);
     assert_eq!(shells[1].stdout, "ok\n");
+
+    records.push(TranscriptRecord {
+        session_id: "s1".into(),
+        sequence: 4,
+        timestamp_ms: 400,
+        context_branch_id: None,
+        event: TranscriptEvent::UserShellStarted {
+            id: "shell-2".into(),
+            command: "sleep 20".into(),
+        },
+    });
+    let shells = project_shell_views(&records);
+    assert_eq!(shells.len(), 2);
+    assert_eq!(shells[1].command, "sleep 20");
+    assert_eq!(shells[1].sequence, Some(4));
+    assert_eq!(shells[1].status, super::protocol::ShellStatus::Error);
+    assert!(shells[1].stdout.is_empty());
+    assert_eq!(shells[1].exit_code, None);
 }
 
 #[tokio::test]
@@ -4973,7 +5175,7 @@ async fn server_hardens_svg_isolates_shells_and_exposes_array_edit_value() {
     assert_eq!(child_msgs.status(), StatusCode::NOT_FOUND);
 
     let cancel_shell = client
-        .delete(format!("{}/v1/shells/other-ws-sess", h.base_url))
+        .delete(h.instance_url("/v1/shells/other-ws-sess?session_id=sess-test-1"))
         .bearer_auth(&h.token)
         .send()
         .await

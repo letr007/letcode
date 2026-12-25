@@ -5,8 +5,8 @@ use anyhow::{Result, anyhow};
 use std::collections::btree_map::Entry;
 use std::fmt;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -14,10 +14,7 @@ pub(crate) struct InteractionId(u128);
 
 impl InteractionId {
     fn next() -> Self {
-        static PROCESS: LazyLock<u64> =
-            LazyLock::new(|| getrandom::u64().expect("process identifier"));
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self((u128::from(*PROCESS) << 64) | u128::from(NEXT.fetch_add(1, Ordering::Relaxed)))
+        Self(super::manager::next_id())
     }
 }
 
@@ -201,6 +198,14 @@ impl Interactions {
             manager,
             events: Some(events.downgrade()),
             ..Self::default()
+        }
+    }
+
+    pub(super) fn reopen(&self) -> Self {
+        Self {
+            manager: self.manager.clone(),
+            events: self.events.clone(),
+            closed: Arc::default(),
         }
     }
 

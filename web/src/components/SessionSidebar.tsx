@@ -113,6 +113,11 @@ export function SessionSidebar(props: SessionSidebarProps) {
   const isIdle = () => store.snapshot?.session.status === "idle";
   const currentId = () => store.snapshot?.session.id ?? "";
 
+  createEffect(on(() => store.snapshot?.instance_id, () => {
+    setEditingSessionId(null);
+    setRenaming(false);
+  }, { defer: true }));
+
   createEffect(
     on(
       () => store.activeWorkspaceId,
@@ -326,6 +331,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
 
   async function commitRename(restoreFocus = false) {
     const sessionId = editingSessionId();
+    const instanceId = store.snapshot?.instance_id;
     const next = titleDraft().trim();
     if (!sessionId || renaming()) return;
     if (!next || next === originalTitle().trim()) {
@@ -336,6 +342,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
     setRenaming(true);
     try {
       const ok = await renameSession(sessionId, next);
+      if (store.snapshot?.instance_id !== instanceId) return;
       if (ok) {
         setEditingSessionId(null);
         if (restoreFocus) {
@@ -351,7 +358,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
         skipBlurCommit = false;
       }
     } finally {
-      setRenaming(false);
+      if (store.snapshot?.instance_id === instanceId) setRenaming(false);
     }
   }
 

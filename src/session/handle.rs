@@ -1,0 +1,221 @@
+use super::engine::{SessionEngineCommand, SessionEngineControl};
+use super::interaction::Interactions;
+use super::{SessionCommand, SessionManager};
+use crate::subagent::{SubagentCancelOutcome, SubagentPool};
+use std::fmt;
+use std::sync::{Arc, RwLock};
+use tokio::sync::mpsc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SessionInstanceId(u128);
+
+impl SessionInstanceId {
+    pub(super) fn new() -> Self {
+        Self(super::manager::next_id())
+    }
+}
+
+impl fmt::Display for SessionInstanceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionClosed;
+
+impl fmt::Display for SessionClosed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("session instance is closed")
+    }
+}
+
+impl std::error::Error for SessionClosed {}
+
+pub(super) struct Endpoint {
+    pub session_id: String,
+    pub instance_id: SessionInstanceId,
+    pub interactions: Interactions,
+    pub control: mpsc::UnboundedSender<SessionEngineControl>,
+    pub subagents: SubagentPool,
+}
+
+#[derive(Clone)]
+pub(crate) struct SessionHandle(pub(super) Arc<Endpoint>);
+
+impl SessionHandle {
+    pub(crate) fn id(&self) -> &str {
+        &self.0.session_id
+    }
+
+    pub(crate) fn instance_id(&self) -> SessionInstanceId {
+        self.0.instance_id
+    }
+
+    pub(crate) fn submit(&self, command: SessionCommand) -> Result<(), SessionClosed> {
+        let control = match command {
+            SessionCommand::Interrupt => SessionEngineControl::Interrupt,
+            command => {
+                SessionEngineControl::Command(SessionEngineCommand::from_session_command(command))
+            }
+        };
+        self.send(control)
+    }
+
+    pub(crate) async fn retry_message(
+        &self,
+        target_entry_id: String,
+        prompt: crate::user_content::UserMessageSubmission,
+    ) -> anyhow::Result<()> {
+        self.submit_confirmed(SessionCommand::SubmitPromptFromHistory {
+            target_entry_id,
+            prompt,
+        })
+        .await
+    }
+
+    pub(crate) async fn start_shell(&self, id: String, command: String) -> anyhow::Result<()> {
+        self.submit_confirmed(SessionCommand::RunShell { id, command })
+            .await
+    }
+
+    async fn submit_confirmed(&self, command: SessionCommand) -> anyhow::Result<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.send(SessionEngineControl::Command(
+            SessionEngineCommand::with_receipt(command, Some(tx)),
+        ))?;
+        rx.await.map_err(|_| SessionClosed)?
+    }
+
+    fn send(&self, control: SessionEngineControl) -> Result<(), SessionClosed> {
+        self.0.interactions.manager.with_active(self, |endpoint| {
+            endpoint.control.send(control).map_err(|_| SessionClosed)
+        })?
+    }
+}
+
+#[derive(Clone)]
+pub struct SessionEngineIngress {
+    manager: SessionManager,
+    selected: Arc<RwLock<SessionHandle>>,
+}
+
+impl fmt::Debug for SessionEngineIngress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionEngineIngress")
+            .field("instance", &self.instance_id())
+            .finish()
+    }
+}
+
+impl SessionEngineIngress {
+    pub(super) fn new(
+        session_id: String,
+        interactions: Interactions,
+        control: mpsc::UnboundedSender<SessionEngineControl>,
+        subagents: SubagentPool,
+    ) -> Self {
+        let manager = interactions.manager.clone();
+        let handle = manager.register(Endpoint {
+            session_id,
+            instance_id: SessionInstanceId::new(),
+            interactions,
+            control,
+            subagents,
+        });
+        Self {
+            manager,
+            selected: Arc::new(RwLock::new(handle)),
+        }
+    }
+
+    pub(crate) fn handle(&self) -> SessionHandle {
+        self.selected
+            .read()
+            .expect("session selection poisoned")
+            .clone()
+    }
+
+    pub(crate) fn manager(&self) -> &SessionManager {
+        &self.manager
+    }
+
+    pub(crate) fn instance_id(&self) -> SessionInstanceId {
+        self.handle().instance_id()
+    }
+
+    pub(crate) fn cancel_subagent_run(&self, run_id: &str) -> SubagentCancelOutcome {
+        self.manager
+            .with_active(&self.handle(), |endpoint| {
+                endpoint.subagents.cancel_run_outcome(run_id)
+            })
+            .unwrap_or(SubagentCancelOutcome::Unknown)
+    }
+
+    pub fn submit(&self, command: SessionCommand) -> Result<(), SessionClosed> {
+        self.handle().submit(command)
+    }
+
+    pub(crate) async fn select_history_entry(
+        &self,
+        session_id: String,
+        entry_id: String,
+    ) -> anyhow::Result<Option<crate::user_content::UserMessageContent>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.handle().send(SessionEngineControl::Command(
+            SessionEngineCommand::SelectHistoryEntry {
+                entry_id,
+                reply: Some((session_id, tx)),
+            },
+        ))?;
+        rx.await.map_err(|_| SessionClosed)?
+    }
+
+    pub fn cancel_prompt(&self, submission_id: impl Into<String>) -> Result<(), SessionClosed> {
+        self.handle().send(SessionEngineControl::Command(
+            SessionEngineCommand::CancelPrompt(submission_id.into()),
+        ))
+    }
+
+    pub fn request_interrupt(&self) -> Result<(), SessionClosed> {
+        self.submit(SessionCommand::Interrupt)
+    }
+
+    pub fn shutdown(&self) -> Result<(), SessionClosed> {
+        self.manager.close(&self.handle())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn submit_transitional(
+        &self,
+        command: SessionEngineCommand,
+    ) -> Result<(), SessionClosed> {
+        self.handle().send(SessionEngineControl::Command(command))
+    }
+}
+
+pub(super) struct Lease(pub(super) SessionEngineIngress);
+
+impl Lease {
+    pub(super) fn interactions(&self) -> Interactions {
+        self.0.handle().0.interactions.clone()
+    }
+
+    pub(super) fn replace(
+        &self,
+        id: String,
+        drain: impl FnOnce(),
+    ) -> Result<Interactions, SessionClosed> {
+        let mut current = self.0.selected.write().expect("session selection poisoned");
+        let next = self.0.manager.replace(&current, id, drain)?;
+        let interactions = next.0.interactions.clone();
+        *current = next;
+        Ok(interactions)
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0.manager.release(&self.0.handle());
+    }
+}

@@ -69,17 +69,14 @@ export function App() {
     setSubagentInitialId(childSessionId ?? null);
     setSubagentsOpen(true);
   }
-  const [historySessionId, setHistorySessionId] = createSignal<string | null>(null);
-  const openHistory = () => {
-    const id = store.snapshot?.session.id;
-    if (id) setHistorySessionId(id);
-  };
+  const [historyInstanceId, setHistoryInstanceId] = createSignal<string | null>(null);
+  const openHistory = () => setHistoryInstanceId(store.snapshot?.instance_id ?? null);
   createEffect(() => {
     if (
       store.workspaceTransition || store.sessionTransition ||
-      store.snapshot?.session.id !== historySessionId() || store.snapshot?.session.status !== "idle"
+      store.snapshot?.instance_id !== historyInstanceId() || store.snapshot?.session.status !== "idle"
     ) {
-      setHistorySessionId(null);
+      setHistoryInstanceId(null);
     }
   });
   const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("model");
@@ -534,7 +531,7 @@ export function App() {
                     inert={!hasDockedTray() ? true : undefined}
                   >
                     <div class="accordion-inner">
-                      <Show when={dockedTrayExit.mounted()}>
+                      <Show when={dockedTrayExit.mounted() && store.snapshot?.instance_id} keyed>
                         <div class="overflow-hidden rounded-t-xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)]">
                           <div class="divide-y divide-[var(--border-subtle)]">
                             <InteractionCards />
@@ -589,12 +586,12 @@ export function App() {
           </div>
         </div>
 
-        <Show when={historySessionId()} keyed>
+        <Show when={historyInstanceId() && store.snapshot?.session.id} keyed>
           {(sessionId) => (
             <HistoryTree
               sessionId={sessionId}
               onClose={(draft) => {
-                setHistorySessionId(null);
+                setHistoryInstanceId(null);
                 if (draft) composerRecall?.(draft);
               }}
             />

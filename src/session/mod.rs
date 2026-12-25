@@ -34,6 +34,7 @@ pub mod context_scope;
 pub mod coordinator;
 pub mod engine;
 pub mod event;
+mod handle;
 pub(crate) mod historian;
 pub(crate) mod interaction;
 pub mod interrupt;

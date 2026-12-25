@@ -1,11 +1,3 @@
-//! Typed transport handles for the incremental session-engine boundary.
-//!
-//! The engine owns command ingress and event egress. During the staged
-//! migration, the TUI runner still owns agent and transcript lifetimes while it
-//! consumes crate-private transitional endpoints.
-
-use std::fmt;
-
 use tokio::sync::mpsc;
 
 use std::collections::{HashMap, VecDeque};
@@ -40,7 +32,10 @@ use crate::subagent::{SubagentJob, SubagentPool, SubagentStatus};
 use crate::tool::ToolHandler;
 use crate::tool::mcp;
 
+use super::handle::Lease;
+pub use super::handle::SessionEngineIngress;
 use super::interaction::Interactions;
+use super::navigation::Navigation;
 
 mod config_reload;
 mod control;
@@ -63,106 +58,6 @@ const SUBAGENT_CANCEL_SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 /// parent run polled (so the in-flight subagent future can settle) without
 /// busy-spinning.
 const SUBAGENT_CANCEL_SETTLE_POLL_INTERVAL: Duration = Duration::from_millis(50);
-
-/// Error returned when the session engine no longer accepts frontend input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SessionEngineIngressError;
-
-impl fmt::Display for SessionEngineIngressError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("session engine is no longer available")
-    }
-}
-
-impl std::error::Error for SessionEngineIngressError {}
-
-/// Frontend-owned handle for submitting session commands and lifecycle intent.
-#[derive(Clone)]
-pub struct SessionEngineIngress {
-    interactions: Interactions,
-    control_tx: mpsc::UnboundedSender<SessionEngineControl>,
-    subagent_runtime: SubagentPool,
-}
-
-impl std::fmt::Debug for SessionEngineIngress {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SessionEngineIngress")
-            .finish_non_exhaustive()
-    }
-}
-
-impl SessionEngineIngress {
-    pub(crate) fn manager(&self) -> &super::SessionManager {
-        &self.interactions.manager
-    }
-
-    pub(crate) fn cancel_subagent_run(
-        &self,
-        run_id: &str,
-    ) -> crate::subagent::SubagentCancelOutcome {
-        self.subagent_runtime.cancel_run_outcome(run_id)
-    }
-
-    /// Submit a frontend-neutral session command.
-    pub fn submit(&self, command: SessionCommand) -> Result<(), SessionEngineIngressError> {
-        if matches!(command, SessionCommand::Interrupt) {
-            return self.request_interrupt();
-        }
-        self.send_control(SessionEngineControl::Command(
-            SessionEngineCommand::from_session_command(command),
-        ))
-    }
-
-    pub(crate) async fn select_history_entry(
-        &self,
-        session_id: String,
-        entry_id: String,
-    ) -> Result<Option<crate::user_content::UserMessageContent>> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.send_control(SessionEngineControl::Command(
-            SessionEngineCommand::SelectHistoryEntry {
-                entry_id,
-                reply: Some((session_id, tx)),
-            },
-        ))?;
-        rx.await.map_err(|_| SessionEngineIngressError)?
-    }
-
-    pub fn cancel_prompt(
-        &self,
-        submission_id: impl Into<String>,
-    ) -> Result<(), SessionEngineIngressError> {
-        self.send_control(SessionEngineControl::Command(
-            SessionEngineCommand::CancelPrompt(submission_id.into()),
-        ))
-    }
-
-    /// Request cancellation without frontend-specific execution metadata.
-    pub fn request_interrupt(&self) -> Result<(), SessionEngineIngressError> {
-        self.send_control(SessionEngineControl::Interrupt)
-    }
-
-    /// Request orderly session-engine shutdown.
-    pub fn shutdown(&self) -> Result<(), SessionEngineIngressError> {
-        self.send_control(SessionEngineControl::Shutdown)?;
-        self.interactions.close();
-        Ok(())
-    }
-
-    fn send_control(&self, control: SessionEngineControl) -> Result<(), SessionEngineIngressError> {
-        self.control_tx
-            .send(control)
-            .map_err(|_| SessionEngineIngressError)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn submit_transitional(
-        &self,
-        command: SessionEngineCommand,
-    ) -> Result<(), SessionEngineIngressError> {
-        self.send_control(SessionEngineControl::Command(command))
-    }
-}
 
 /// Frontend-owned event stream emitted by the session engine.
 pub(crate) struct SessionEngineEventEgress {
@@ -245,11 +140,12 @@ impl SessionEngine {
     pub(crate) fn new() -> (Self, SessionEngineIngress, SessionEngineEventEgress) {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let ingress = SessionEngineIngress {
-            interactions: Interactions::default(),
-            control_tx: control_tx.clone(),
-            subagent_runtime: SubagentPool::new(),
-        };
+        let ingress = SessionEngineIngress::new(
+            "test".into(),
+            Interactions::default(),
+            control_tx.clone(),
+            SubagentPool::new(),
+        );
         (
             Self {
                 control_rx: Some(control_rx),
@@ -274,11 +170,12 @@ impl SessionEngine {
     ) {
         let (control_tx, control_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
-        let ingress = SessionEngineIngress {
-            interactions: Interactions::default(),
-            control_tx,
-            subagent_runtime: SubagentPool::new(),
-        };
+        let ingress = SessionEngineIngress::new(
+            "test".into(),
+            Interactions::default(),
+            control_tx.clone(),
+            SubagentPool::new(),
+        );
         (
             Self {
                 control_rx: None,
@@ -333,11 +230,6 @@ impl SessionEngine {
         let title_event_tx = event_tx.clone();
         let subagent_runtime = SubagentPool::new();
         let interactions = Interactions::new(config.manager.clone(), event_tx.clone());
-        let ingress = SessionEngineIngress {
-            interactions: interactions.clone(),
-            control_tx: control_tx.clone(),
-            subagent_runtime: subagent_runtime.clone(),
-        };
         let updates = control_tx.clone();
         let config_subscription = snapshot.subscribe(move |update| {
             let _ = updates.send(SessionEngineControl::Command(
@@ -374,11 +266,17 @@ impl SessionEngine {
                 })
             })
             .transpose()?;
+        let ingress = SessionEngineIngress::new(
+            projection.session_id.clone(),
+            interactions,
+            control_tx.clone(),
+            subagent_runtime.clone(),
+        );
         let task = tokio::spawn(run_engine_loop(
             agent,
             Arc::clone(&transcript),
             config,
-            interactions,
+            Lease(ingress.clone()),
             jev_reviewer,
             mcp_tools_rx,
             control_rx,
@@ -1419,7 +1317,7 @@ async fn run_engine_loop(
     agent: Agent,
     transcript: Arc<StdMutex<TranscriptRecorder>>,
     mut config: SessionEngineConfig,
-    interactions: Interactions,
+    lease: Lease,
     jev_reviewer: Option<std::sync::Arc<dyn crate::agent::AutoReviewService>>,
     mcp_tools_rx: mpsc::UnboundedReceiver<Vec<mcp::McpServerDiscovery>>,
     mut control_rx: mpsc::UnboundedReceiver<SessionEngineControl>,
@@ -1430,7 +1328,7 @@ async fn run_engine_loop(
     child_live_text: crate::session::child_view::ChildLiveText,
     child_event_tx: mpsc::UnboundedSender<SessionTransportEvent>,
 ) {
-    let transcript = transcript;
+    let mut interactions = lease.interactions();
     let mut agent = agent;
     let workspace = Arc::clone(agent.workspace());
     let peer_control_tx = control_tx.clone();
@@ -1597,17 +1495,16 @@ async fn run_engine_loop(
                     continue;
                 }
 
-                match &command {
-                    SessionEngineCommand::RunShell { id, command } => {
-                        match user_shells.start(id.clone(), command.clone(), workspace.root(), &transcript, &session_transport_tx, &control_tx) {
-                            Ok(Some((branch, revision))) => agent.adopt_fork(branch, revision),
-                            Ok(None) => {}
-                            Err(error) => {
-                                let _ = session_transport_tx.send(SessionTransportEvent::UserShellRejected { id: id.clone(), session_id: peer_client.info().address.session_id.clone(), error: error.to_string() });
-                            }
-                        }
-                        continue;
+                if let SessionEngineCommand::RunShell { id, command, reply } = command {
+                    if let Some((branch, revision)) = user_shells.accept(
+                        id, command, reply, workspace.root(), &transcript,
+                        &session_transport_tx, &control_tx, peer_client.info().address.session_id,
+                    ) {
+                        agent.adopt_fork(branch, revision);
                     }
+                    continue;
+                }
+                match &command {
                     SessionEngineCommand::CancelShell { id } => {
                         if let Err(error) = user_shells.cancel(id) {
                             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(error.to_string())));
@@ -1838,8 +1735,8 @@ async fn run_engine_loop(
                     entry_id,
                     reply: Some((session_id, reply)),
                 } = command {
-                    let result = crate::session::SessionCoordinator::select_history_entry(
-                        &mut agent, &transcript, &session_transport_tx, &session_id, entry_id,
+                    let result = crate::session::SessionCoordinator::navigate_entry(
+                        &mut agent, &transcript, &session_transport_tx, &session_id, Navigation::Select(entry_id),
                     );
                     if result.is_ok() {
                         close_shell_deliveries(&mut background_deliveries, &session_id);
@@ -2070,27 +1967,27 @@ async fn run_engine_loop(
                     SessionEngineCommand::RunShell { .. }
                     | SessionEngineCommand::CancelShell { .. }
                     | SessionEngineCommand::UserShellFinished { .. } => unreachable!("user shell handled above"),
-                    SessionEngineCommand::SubmitPromptFromHistory { target_entry_id, prompt } => {
-                        match crate::session::SessionCoordinator::dispatch_idle_command(
-                            crate::session::SessionCommand::NavigateHistory { target_entry_id },
-                            &mut agent,
-                            &transcript,
-                            &session_transport_tx,
-                            Some(config.sessions_dir.as_path()),
-                            &child_live_text,
-                        ) {
-                            Ok(crate::session::coordinator::IdleDispatch::HistoryNavigated) => {
-                                close_shell_deliveries(&mut background_deliveries, &peer_client.info().address.session_id);
-                                prompt
-                            }
-                            Ok(_) => continue,
-                            Err(error) => {
+                    SessionEngineCommand::SubmitPromptFromHistory { target_entry_id, prompt, reply } => {
+                        let session_id = peer_client.info().address.session_id;
+                        let result = crate::session::SessionCoordinator::navigate_entry(
+                            &mut agent, &transcript, &session_transport_tx,
+                            &session_id, Navigation::Jump(target_entry_id),
+                        );
+                        if let Err(error) = result {
+                            if let Some(tx) = reply {
+                                let _ = tx.send(Err(error));
+                            } else {
                                 let _ = session_transport_tx.send(SessionTransportEvent::Error(
-                                    ErrorEvent::new(format!("failed to dispatch retry: {error}")),
+                                    ErrorEvent::new(format!("failed to navigate session history: {error}")),
                                 ));
-                                continue;
                             }
+                            continue;
                         }
+                        close_shell_deliveries(&mut background_deliveries, &session_id);
+                        if let Some(tx) = reply {
+                            let _ = tx.send(Ok(()));
+                        }
+                        prompt
                     }
                     SessionEngineCommand::PeerMessage(message) => {
                         if message.to != peer_client.info().address {
@@ -2367,6 +2264,13 @@ async fn run_engine_loop(
                             }
                             prepared_install.commit(&mut agent, &transcript, config.new_session_permission_mode).1
                         };
+                        interactions = match lease.replace(
+                            resumed_event_session_id.clone(),
+                            || retire_queued_commands(&mut deferred_commands, &mut control_rx),
+                        ) {
+                            Ok(next) => next,
+                            Err(_) => break,
+                        };
                         register_background_shell_notifier(
                             agent.session_id(),
                             &control_tx,
@@ -2504,8 +2408,9 @@ async fn run_engine_loop(
                                     continue;
                                 }
                             };
+                        let new_session_id = prepared_install.session().session_id.clone();
                         let started_event = SessionTransportEvent::SessionStarted {
-                            session_id: prepared_install.session().session_id.clone(),
+                            session_id: new_session_id.clone(),
                             records: prepared_install.session().snapshot.records.clone(),
                             runtime_context: prepared_install.session().runtime_context.clone(),
                             expert_models: config.expert_default_routes
@@ -2533,6 +2438,13 @@ async fn run_engine_loop(
                         }
                         let new_session_fake_client = agent.fake_client();
                         prepared_install.commit(&mut agent, &transcript);
+                        interactions = match lease.replace(
+                            new_session_id,
+                            || retire_queued_commands(&mut deferred_commands, &mut control_rx),
+                        ) {
+                            Ok(next) => next,
+                            Err(_) => break,
+                        };
                         register_background_shell_notifier(
                             agent.session_id(),
                             &control_tx,
@@ -2797,10 +2709,11 @@ async fn run_engine_loop(
                                 break;
                             }
                             ActiveSessionOperation::Command(command) => match command {
-                                Some(SessionEngineCommand::RunShell { id, command }) => {
-                                    if let Err(error) = user_shells.start(id.clone(), command, workspace.root(), &transcript, &session_transport_tx, &control_tx) {
-                                        let _ = session_transport_tx.send(SessionTransportEvent::UserShellRejected { id: id.clone(), session_id: peer_client.info().address.session_id.clone(), error: error.to_string() });
-                                    }
+                                Some(SessionEngineCommand::RunShell { id, command, reply }) => {
+                                    user_shells.accept(
+                                        id, command, reply, workspace.root(), &transcript,
+                                        &session_transport_tx, &control_tx, peer_client.info().address.session_id,
+                                    );
                                 }
                                 Some(SessionEngineCommand::CancelShell { id }) => {
                                     if let Err(error) = user_shells.cancel(&id) {
@@ -3280,7 +3193,7 @@ async fn run_engine_loop(
             }
         }
     }
-    interactions.close();
+    drop(lease);
     if let Err(error) = user_shells.shutdown().await {
         let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
             error.to_string(),

@@ -168,7 +168,9 @@ impl SessionManager {
                     .ok_or_else(|| ApiError::not_found("no active session available"))
             }
             Some(id) => {
-                if let Some(entry) = sessions.get(id) {
+                if let Some(entry) = sessions.get(id)
+                    && entry.bridge.current_session_id() == id
+                {
                     return Ok(entry.bridge.clone());
                 }
                 if self.factory.is_none()
@@ -183,16 +185,18 @@ impl SessionManager {
         }
     }
 
-    pub(crate) fn loaded_bridge_for_mutation(
+    pub(crate) fn command_bridge(
         &self,
-        session_id: &str,
+        session_id: Option<&str>,
+        instance_id: Option<&str>,
     ) -> Result<Arc<ServerBridge>, ApiError> {
-        let trimmed = session_id.trim();
-        if trimmed.is_empty() || trimmed == "current" {
-            return self.bridge_for(None);
-        }
-        self.bridge_for(Some(trimmed))
-            .map_err(|_| ApiError::conflict("session is not currently loaded"))
+        let session_id = session_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty() && *id != "current")
+            .ok_or_else(|| ApiError::bad_request("session_id is required"))?;
+        let bridge = self.bridge_for(Some(session_id))?;
+        bridge.ensure_instance(instance_id)?;
+        Ok(bridge)
     }
 
     pub(crate) async fn create_session(
@@ -207,13 +211,10 @@ impl SessionManager {
             .map_err(|error| ApiError::internal(format!("failed to create session: {error}")))?
             .map_err(|error| ApiError::internal(error.to_string()))?;
 
-        let (session_id, bridge) = self.register_spawned_session(spawned)?;
+        let (_, bridge) = self.register_spawned_session(spawned)?;
         let snapshot = bridge.snapshot();
         let _ = self.global_tx.send(bridge.status_change_snapshot());
-        Ok(Some(SessionActivatedResponse {
-            session_id,
-            snapshot,
-        }))
+        Ok(Some(snapshot.into()))
     }
 
     pub(crate) async fn open_session(
@@ -230,15 +231,12 @@ impl SessionManager {
         };
 
         if let Ok(existing) = self.bridge_for(Some(&session_id)) {
-            let resolved_id = existing.current_session_id();
+            let snapshot = existing.snapshot();
             *self
                 .default_session_id
                 .write()
-                .expect("default_session_id lock poisoned") = resolved_id.clone();
-            return Ok(Some(SessionActivatedResponse {
-                session_id: resolved_id,
-                snapshot: existing.snapshot(),
-            }));
+                .expect("default_session_id lock poisoned") = snapshot.session.id.clone();
+            return Ok(Some(snapshot.into()));
         }
 
         let target = session_id.clone();
@@ -254,13 +252,10 @@ impl SessionManager {
                 }
             })?;
 
-        let (resolved_id, bridge) = self.register_spawned_session(spawned)?;
+        let (_, bridge) = self.register_spawned_session(spawned)?;
         let snapshot = bridge.snapshot();
         let _ = self.global_tx.send(bridge.status_change_snapshot());
-        Ok(Some(SessionActivatedResponse {
-            session_id: resolved_id,
-            snapshot,
-        }))
+        Ok(Some(snapshot.into()))
     }
 
     fn register_spawned_session(

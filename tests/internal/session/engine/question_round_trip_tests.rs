@@ -185,11 +185,14 @@ tools = true
         let (title, _titles) = mpsc::unbounded_channel();
         let mut engine_tasks = JoinSet::new();
         let manager = settings.manager.clone();
+        let lease = Lease(SessionEngineIngress::new(
+            transcript.lock().unwrap().session_id().to_owned(), Interactions::new(manager.clone(), events.clone()), control.clone(), runtime.clone(),
+        ));
         engine_tasks.spawn(run_engine_loop(
             agent,
             transcript.clone(),
             settings,
-            Interactions::new(manager.clone(), events.clone()),
+            lease,
             None,
             mcp_rx,
             control_rx,

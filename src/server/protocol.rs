@@ -22,7 +22,7 @@ pub(crate) struct ApiErrorBody {
     pub details: Option<Value>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,
@@ -461,6 +461,7 @@ pub(crate) struct ShellListResponse {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ServerSnapshot {
+    pub instance_id: String,
     pub protocol_version: u32,
     pub latest_seq: u64,
     pub oldest_seq: u64,
@@ -486,6 +487,7 @@ pub(crate) struct ServerSnapshot {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ServerEventEnvelope {
+    pub instance_id: String,
     pub seq: u64,
     pub ts_ms: u64,
     pub session_id: String,
@@ -515,8 +517,19 @@ pub(crate) struct SessionSummaryView {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct SessionActivatedResponse {
+    pub instance_id: String,
     pub session_id: String,
     pub snapshot: ServerSnapshot,
+}
+
+impl From<ServerSnapshot> for SessionActivatedResponse {
+    fn from(snapshot: ServerSnapshot) -> Self {
+        Self {
+            instance_id: snapshot.instance_id.clone(),
+            session_id: snapshot.session.id.clone(),
+            snapshot,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
