@@ -149,6 +149,36 @@ pub(crate) fn assistant_parts_text(parts: &[AssistantPart]) -> Option<String> {
     found.then_some(text)
 }
 
+pub(crate) fn assistant_result_override(parts: &[AssistantPart]) -> Option<String> {
+    let mut start = 0;
+    let mut commentary = false;
+    let mut has_progress = false;
+    for (index, part) in parts.iter().enumerate() {
+        match part {
+            AssistantPart::MessageBoundary { phase, .. } => {
+                start = index + 1;
+                commentary = phase.as_deref() == Some("commentary");
+            }
+            AssistantPart::Reasoning {
+                progress_update: true,
+                ..
+            } => has_progress = true,
+            _ => {}
+        }
+    }
+    if commentary {
+        return Some(String::new());
+    }
+    if has_progress
+        || parts[..start]
+            .iter()
+            .any(|part| matches!(part, AssistantPart::Text { .. }))
+    {
+        return Some(assistant_parts_text(&parts[start..]).unwrap_or_default());
+    }
+    None
+}
+
 pub(crate) fn assistant_parts_reasoning(parts: &[AssistantPart]) -> String {
     let mut reasoning = String::new();
     for part in parts {

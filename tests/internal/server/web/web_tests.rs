@@ -1244,7 +1244,8 @@ async fn web_push_persists_vapid_and_prunes_410_subscription() {
 
 #[test]
 fn history_projection_combines_assistant_turns_and_tools() {
-    let records = vec![
+    use crate::projection::protocol_frames::AssistantPart;
+    let mut records = vec![
         TranscriptRecord {
             session_id: "s1".to_string(),
             sequence: 1,
@@ -1303,6 +1304,48 @@ fn history_projection_combines_assistant_turns_and_tools() {
     let serialized = serde_json::to_value(&projected[0]).unwrap();
     assert_eq!(serialized["attachments"], json!([]));
     assert_eq!(serialized["tools"], json!([]));
+    assert!(projected[1].turn_row.is_none());
+
+    records.push(TranscriptRecord {
+        sequence: 4,
+        event: TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
+            parts: vec![
+                AssistantPart::MessageBoundary {
+                    item_id: "m1".into(),
+                    phase: Some("commentary".into()),
+                },
+                AssistantPart::Text {
+                    text: "Reading.".into(),
+                },
+                AssistantPart::MessageBoundary {
+                    item_id: "m2".into(),
+                    phase: Some("final_answer".into()),
+                },
+                AssistantPart::Text {
+                    text: "Done.".into(),
+                },
+            ],
+        }),
+        ..records[0].clone()
+    });
+    records.push(TranscriptRecord {
+        sequence: 5,
+        event: TranscriptEvent::TurnFinalized(crate::event_store::TurnFinalizedEvent {
+            turn_id: 1,
+            outcome: "completed".into(),
+            tool_call_count: 1,
+            continuation_count: 0,
+            write_effects: 0,
+            validation_effects: 0,
+            failed_validation_effects: 0,
+            validation_advisory_emitted: false,
+        }),
+        ..records[0].clone()
+    });
+    let history = serde_json::to_value(project_history_messages(&records)).unwrap();
+    assert_eq!(history[1]["turn_row"]["kind"], "process");
+    assert_eq!(history[2]["turn_row"]["text"], "Done.");
+    assert_eq!(history[2]["text"], "Reading.Done.");
 }
 
 #[cfg(letcode_embedded_web)]
@@ -2449,7 +2492,10 @@ async fn active_turn_preserves_interleaved_reasoning_text_and_tools_order() {
         ))
         .unwrap();
     h.event_tx
-        .send(SessionTransportEvent::AssistantPersisted { sequence: 41 })
+        .send(SessionTransportEvent::AssistantPersisted {
+            sequence: 41,
+            last_message: None,
+        })
         .unwrap();
     h.event_tx
         .send(SessionTransportEvent::UserShellStarted {

@@ -57,7 +57,10 @@ fn reply_keeps_complete_text_in_order_until_commit() {
         "other", "next",
     )));
     state.apply(&output("early", Stdout, "still running"));
-    state.apply(&Event::AssistantPersisted { sequence: 12 });
+    state.apply(&Event::AssistantPersisted {
+        sequence: 12,
+        last_message: None,
+    });
     assert!(state.reply.is_empty());
     assert_eq!(
         state.tools["early"].chunks().collect::<Vec<_>>(),

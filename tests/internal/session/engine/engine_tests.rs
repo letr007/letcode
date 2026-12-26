@@ -3797,7 +3797,7 @@ max_output_tokens = 4096
                     SessionTransportEvent::PreparedTokenUsage(usage) => {
                         windows.push(usage.context_window_tokens);
                     }
-                    SessionTransportEvent::AssistantPersisted { sequence } => {
+                    SessionTransportEvent::AssistantPersisted { sequence, .. } => {
                         recorded_replies.push(sequence);
                     }
                     SessionTransportEvent::AssistantDone { .. } => {

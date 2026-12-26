@@ -231,6 +231,7 @@ pub struct MessageView {
     pub selected_skills: Vec<String>,
     pub streaming: bool,
     pub queued: bool,
+    pub(crate) result_text: Option<String>,
     pub(crate) reveal_tail: VecDeque<(Instant, u32)>,
 }
 
@@ -506,6 +507,9 @@ pub struct CompactionView {
 #[derive(Debug, Clone)]
 pub struct Timeline {
     items: Vec<TimelineItem>,
+    turn_start: Option<usize>,
+    result_hidden: Vec<bool>,
+    last_message: Option<String>,
     revisions: Vec<u64>,
     next_revision: u64,
     mutation_revision: u64,
@@ -534,6 +538,9 @@ impl Default for Timeline {
     fn default() -> Self {
         Self {
             items: Vec::new(),
+            turn_start: None,
+            result_hidden: Vec::new(),
+            last_message: None,
             revisions: Vec::new(),
             next_revision: 0,
             mutation_revision: 0,
@@ -572,6 +579,7 @@ impl Timeline {
                     selected_skills: Vec::new(),
                     streaming: false,
                     queued: false,
+                    result_text: None,
                     reveal_tail: VecDeque::new(),
                 })),
                 ConversationRole::Summary if is_runtime_context_section(&message.content) => {}
@@ -586,6 +594,7 @@ impl Timeline {
                         selected_skills: Vec::new(),
                         streaming: false,
                         queued: false,
+                        result_text: None,
                         reveal_tail: VecDeque::new(),
                     }))
                 }
@@ -628,6 +637,75 @@ impl Timeline {
                 self.bind_subagent(binding);
             }
         }
+    }
+
+    fn committed_len(&self) -> usize {
+        self.items.len()
+            - self
+                .items
+                .iter()
+                .rev()
+                .take_while(|item| is_queued_user_item(item))
+                .count()
+    }
+
+    pub(super) fn begin_turn(&mut self) {
+        self.turn_start = Some(self.committed_len());
+        self.last_message = None;
+    }
+
+    pub(super) fn start_or_resume_turn(&mut self) {
+        if self.turn_start.is_none() {
+            self.begin_turn();
+        }
+    }
+
+    pub(super) fn assistant_persisted(&mut self, last_message: Option<String>) {
+        self.last_message = last_message;
+    }
+
+    pub(super) fn finish_turn(&mut self, completed: bool) {
+        let Some(start) = self.turn_start.take() else {
+            return;
+        };
+        let last_message = self.last_message.take();
+        if !completed {
+            return;
+        }
+        let end = self.committed_len();
+        let Some(answer) = (start..end).rev().find(|&index| match &self.items[index] {
+            TimelineItem::Assistant(message) => !message.text.trim().is_empty(),
+            TimelineItem::Tool(_) => true,
+            _ => false,
+        }) else {
+            return;
+        };
+        let TimelineItem::Assistant(message) = &mut self.items[answer] else {
+            return;
+        };
+        if last_message
+            .as_deref()
+            .is_some_and(|text| text.trim().is_empty())
+        {
+            return;
+        }
+        message.result_text = last_message;
+        self.result_hidden.resize(end, false);
+        for index in start..end {
+            self.result_hidden[index] = index != answer
+                && !matches!(
+                    self.items[index],
+                    TimelineItem::User(_)
+                        | TimelineItem::UserShell(_)
+                        | TimelineItem::Error(_)
+                        | TimelineItem::Delegation(_)
+                );
+        }
+        self.bump_revision(answer);
+    }
+
+    pub(super) fn hidden_in_result(&self, index: usize) -> bool {
+        self.result_hidden.get(index).copied().unwrap_or(false)
     }
 
     pub fn items(&self) -> &[TimelineItem] {
@@ -760,6 +838,14 @@ impl Timeline {
     fn remove_item(&mut self, index: usize) {
         if index < self.items.len() {
             self.items.remove(index);
+            if let Some(start) = &mut self.turn_start
+                && index < *start
+            {
+                *start -= 1;
+            }
+            if index < self.result_hidden.len() {
+                self.result_hidden.remove(index);
+            }
             if index < self.revisions.len() {
                 self.revisions.remove(index);
             }
@@ -840,6 +926,9 @@ impl Timeline {
     }
 
     pub fn push_user_message(&mut self, event: UserMessageEvent) {
+        if !event.queued {
+            self.begin_turn();
+        }
         self.push_item(TimelineItem::User(MessageView {
             id: event.message_id,
             submission_id: Some(event.submission_id),
@@ -849,6 +938,7 @@ impl Timeline {
             selected_skills: event.content.selected_skills,
             streaming: false,
             queued: event.queued,
+            result_text: None,
             reveal_tail: VecDeque::new(),
         }));
     }
@@ -864,6 +954,7 @@ impl Timeline {
                 selected_skills: Vec::new(),
                 streaming: false,
                 queued: false,
+                result_text: None,
                 reveal_tail: VecDeque::new(),
             }),
             MessageRole::Assistant => TimelineItem::Assistant(MessageView {
@@ -875,6 +966,7 @@ impl Timeline {
                 selected_skills: Vec::new(),
                 streaming: false,
                 queued: false,
+                result_text: None,
                 reveal_tail: VecDeque::new(),
             }),
         });
@@ -929,6 +1021,7 @@ impl Timeline {
             selected_skills: Vec::new(),
             streaming: true,
             queued: false,
+            result_text: None,
             reveal_tail: VecDeque::new(),
         };
         if let Some(now) = revealed_at {
@@ -978,6 +1071,8 @@ impl Timeline {
 
         if let TimelineItem::User(message) = &mut self.items[index] {
             message.queued = false;
+            self.turn_start = Some(index + 1);
+            self.last_message = None;
         }
         self.bump_revision(index);
         true

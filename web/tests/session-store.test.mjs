@@ -325,6 +325,9 @@ test("resync keeps one live row per recorded reply through tool completion and t
   assert.equal(rows()[2].tools[0].output, "contents");
   assert.equal(rows()[3].tools[0].call_id, "read-2");
   assert.equal(rows()[4].text, text);
+  assert.deepEqual(rows().map((row) => row.turn_row?.kind), [
+    undefined, "process", "process", "process", "answer",
+  ]);
 });
 
 test("switching sessions discards an older recovery and uses the new session cursor", async () => {

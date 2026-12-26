@@ -11,6 +11,9 @@ pub enum SessionEvent {
     ReasoningDelta(ReasoningDeltaEvent),
     ReasoningDone(ReasoningDoneEvent),
     AssistantDelta(AssistantDeltaEvent),
+    AssistantPersisted {
+        last_message: Option<String>,
+    },
     AssistantDone {
         message_id: Option<String>,
     },

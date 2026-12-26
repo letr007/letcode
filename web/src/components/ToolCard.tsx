@@ -1350,19 +1350,17 @@ export function ToolList(props: {
   onInspectSubagent?: (id: string) => void;
 }) {
   return (
-    <Show when={processMode() !== "result"}>
-      <Show
-        when={processMode() === "compact" && props.tools.length > 1}
-        fallback={
-          <div class="space-y-1.5">
-            <For each={props.tools}>
-              {(tool) => <ToolCard tool={tool} onInspectSubagent={props.onInspectSubagent} />}
-            </For>
-          </div>
-        }
-      >
-        <ToolGroup tools={props.tools} onInspectSubagent={props.onInspectSubagent} />
-      </Show>
+    <Show
+      when={(processMode() === "compact" || processMode() === "result") && props.tools.length > 1}
+      fallback={
+        <div class="space-y-1.5">
+          <For each={props.tools}>
+            {(tool) => <ToolCard tool={tool} onInspectSubagent={props.onInspectSubagent} />}
+          </For>
+        </div>
+      }
+    >
+      <ToolGroup tools={props.tools} onInspectSubagent={props.onInspectSubagent} />
     </Show>
   );
 }

@@ -1437,6 +1437,7 @@ fn assistant_message() -> MessageView {
         selected_skills: Vec::new(),
         streaming: true,
         queued: false,
+        result_text: None,
         reveal_tail: VecDeque::new(),
     }
 }

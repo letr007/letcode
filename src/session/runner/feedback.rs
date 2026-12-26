@@ -205,13 +205,15 @@ impl<'a> Feedback<'a> {
             .as_ref()
             .filter(|sender| runner.child_session_id.is_none() || sender.is_child());
         if let Some(sender) = publisher
-            && matches!(
-                event,
-                AgentEvent::AssistantMessage { .. } | AgentEvent::AssistantToolCallBatch { .. }
-            )
+            && let AgentEvent::AssistantMessage { parts }
+            | AgentEvent::AssistantToolCallBatch { parts } = event
         {
             let _ = sender.send(SessionTransportEvent::AssistantPersisted {
                 sequence: recorder.sequence(),
+                last_message: crate::projection::protocol_frames::assistant_result_override(parts)
+                    .map(|text| {
+                        crate::session::redact::restore_session_text(recorder.session_id(), &text)
+                    }),
             });
         }
         let mut detail = committed_detail(Some(recorder.session_id()), event);

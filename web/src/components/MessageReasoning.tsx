@@ -21,52 +21,50 @@ export function MessageReasoning(props: {
   cacheKey?: string;
 }) {
   return (
-    <Show when={processMode() !== "result"}>
-      <Show
-        when={processMode() === "compact"}
-        fallback={
-          <Show when={props.text}>
-            {(text) => (
-              <ReasoningBlock
-                text={text()}
-                streaming={props.streaming}
-                cacheKey={props.cacheKey}
-              />
-            )}
-          </Show>
-        }
-      >
-        <Show when={props.compactTitle !== undefined}>
-          <Show
-            when={props.text}
-            fallback={
-              <div class="flex min-w-0 items-center gap-1.5 border-l-2 border-[var(--border-strong)] py-1 pl-3 text-xs">
-                <span
-                  class={`shrink-0 font-medium ${
-                    props.streaming ? "shimmer-text" : "text-[var(--text-secondary)]"
-                  }`}
-                >
-                  {props.streaming
-                    ? t("messages.reasoningStreaming")
-                    : t("messages.reasoning")}
+    <Show
+      when={(processMode() === "compact" || processMode() === "result")}
+      fallback={
+        <Show when={props.text}>
+          {(text) => (
+            <ReasoningBlock
+              text={text()}
+              streaming={props.streaming}
+              cacheKey={props.cacheKey}
+            />
+          )}
+        </Show>
+      }
+    >
+      <Show when={props.compactTitle !== undefined}>
+        <Show
+          when={props.text}
+          fallback={
+            <div class="flex min-w-0 items-center gap-1.5 border-l-2 border-[var(--border-strong)] py-1 pl-3 text-xs">
+              <span
+                class={`shrink-0 font-medium ${
+                  props.streaming ? "shimmer-text" : "text-[var(--text-secondary)]"
+                }`}
+              >
+                {props.streaming
+                  ? t("messages.reasoningStreaming")
+                  : t("messages.reasoning")}
+              </span>
+              <Show when={props.compactTitle}>
+                <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                  · {props.compactTitle}
                 </span>
-                <Show when={props.compactTitle}>
-                  <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
-                    · {props.compactTitle}
-                  </span>
-                </Show>
-              </div>
-            }
-          >
-            {(text) => (
-              <ReasoningBlock
-                text={text()}
-                streaming={props.streaming}
-                cacheKey={props.cacheKey}
-                titleOverride={props.compactTitle}
-              />
-            )}
-          </Show>
+              </Show>
+            </div>
+          }
+        >
+          {(text) => (
+            <ReasoningBlock
+              text={text()}
+              streaming={props.streaming}
+              cacheKey={props.cacheKey}
+              titleOverride={props.compactTitle}
+            />
+          )}
         </Show>
       </Show>
     </Show>

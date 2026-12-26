@@ -2,18 +2,6 @@ import type { ActiveTurnStepView, HistoryMessageView } from "../types";
 import type { ProcessDisplayMode } from "../preferences";
 import { agentActivityKind } from "./agentActivity";
 
-export type LiveActivityItem =
-  | { kind: "idle" }
-  | { kind: "thought"; title: string }
-  | {
-      kind: "tool";
-      callId: string;
-      name: string;
-      summary: string;
-      arguments?: string | null;
-      status: string;
-    };
-
 export function cleanReasoningLine(raw: string): string {
   let text = raw.trim();
   while (text.startsWith("#")) {
@@ -70,82 +58,29 @@ export function filterHistoryRows(
   mode: ProcessDisplayMode,
 ): { rows: HistoryMessageView[]; titles?: Map<HistoryMessageView, string> } {
   if (mode === "result") {
-    return {
-      rows: messages.filter((message) => {
-        if (message.role === "user" && agentActivityKind(message) === "message") {
-          return false;
-        }
-        return (
-          message.role !== "assistant" ||
-          Boolean(message.subagent_result) ||
-          (message.text ?? "").trim().length > 0
-        );
-      }),
-    };
+    const rows: HistoryMessageView[] = [];
+    for (const message of messages) {
+      if (agentActivityKind(message) === "message" || message.turn_row?.kind === "process") continue;
+      if (message.turn_row?.kind === "answer" && (message.reasoning || message.tools.length || message.turn_row.text != null)) {
+        rows.push({
+          ...message,
+          text: message.turn_row.text ?? message.text,
+          stream_key: message.turn_row.text == null ? message.stream_key : null,
+          reasoning: null,
+          tools: [],
+        });
+      } else {
+        rows.push(message);
+      }
+    }
+    return compactReasoningRows(rows);
   }
-  if (mode === "compact") {
-    return compactReasoningRows(messages);
-  }
-  return { rows: [...messages] };
+  return mode === "compact" ? compactReasoningRows(messages) : { rows: [...messages] };
 }
 
 export function filterActiveSteps(
   steps: readonly ActiveTurnStepView[],
   mode: ProcessDisplayMode,
 ): { rows: ActiveTurnStepView[]; titles?: Map<ActiveTurnStepView, string> } {
-  if (mode === "result") {
-    return {
-      rows: steps.filter((step) => step.assistant_text.trim().length > 0),
-    };
-  }
-  if (mode === "compact") {
-    return compactReasoningRows(steps);
-  }
-  return { rows: [...steps] };
-}
-
-export function latestLiveActivity(
-  steps: readonly ActiveTurnStepView[],
-): LiveActivityItem | null {
-  if (steps.length === 0) {
-    return { kind: "idle" };
-  }
-  const last = steps[steps.length - 1];
-  const streamingFinalAnswer =
-    last.assistant_text.trim().length > 0 &&
-    last.tools.length === 0 &&
-    (last.reasoning_done || !last.reasoning.trim());
-  if (streamingFinalAnswer) {
-    return null;
-  }
-
-  let latest: LiveActivityItem = { kind: "idle" };
-  for (const step of steps) {
-    if (step.reasoning.trim()) {
-      latest = {
-        kind: "thought",
-        title: splitReasoning(step.reasoning).title,
-      };
-    }
-    if (step.tools.length > 0) {
-      let chosen = step.tools[step.tools.length - 1];
-      for (let i = step.tools.length - 1; i >= 0; i -= 1) {
-        const candidate = step.tools[i];
-        if (candidate.status === "running" || candidate.status === "pending") {
-          chosen = candidate;
-          break;
-        }
-      }
-      latest = {
-        kind: "tool",
-        callId: chosen.call_id,
-        name: chosen.name,
-        summary: chosen.summary,
-        arguments: chosen.arguments,
-        status: chosen.status,
-      };
-    }
-  }
-
-  return latest;
+  return mode === "result" || mode === "compact" ? compactReasoningRows(steps) : { rows: [...steps] };
 }

@@ -147,14 +147,19 @@ impl TranscriptTimelineProjection {
                 }
             }
             TranscriptEvent::AssistantTurn(turn) => {
+                self.timeline.assistant_persisted(
+                    crate::projection::protocol_frames::assistant_result_override(&turn.parts),
+                );
                 if let Some(content) = turn.display_text() {
                     self.timeline
                         .push_restored_message(MessageRole::Assistant, content);
                 }
             }
-            TranscriptEvent::AssistantMessage { content } => self
-                .timeline
-                .push_restored_message(MessageRole::Assistant, content.clone()),
+            TranscriptEvent::AssistantMessage { content } => {
+                self.timeline.assistant_persisted(None);
+                self.timeline
+                    .push_restored_message(MessageRole::Assistant, content.clone());
+            }
             TranscriptEvent::ContextCompaction(event) => {
                 // Durable transcript: restore the full compaction block with summary.
                 self.timeline
@@ -288,11 +293,14 @@ impl TranscriptTimelineProjection {
                 event.model_failure = *model_failure;
                 self.timeline.push_error(event);
             }
+            TranscriptEvent::TurnStarted(_) => self.timeline.begin_turn(),
             TranscriptEvent::TurnInterrupted { .. } => {
+                self.timeline.finish_turn(false);
                 self.timeline.cancel_foreground_subagent_waits();
                 self.timeline.cancel_active_tools();
             }
             TranscriptEvent::TurnFinalized(event) => {
+                self.timeline.finish_turn(event.outcome == "completed");
                 if event.outcome == "interrupted" {
                     self.timeline.cancel_foreground_subagent_waits();
                     self.timeline.cancel_active_tools();
@@ -345,7 +353,6 @@ impl TranscriptTimelineProjection {
             | TranscriptEvent::HistoryApplied(_)
             | TranscriptEvent::ContextSummaryArtifactMetadata { .. }
             | TranscriptEvent::FoldedOutputMetadata { .. }
-            | TranscriptEvent::TurnStarted(_)
             | TranscriptEvent::ModelChanged { .. }
             | TranscriptEvent::FastModeChanged { .. }
             | TranscriptEvent::ReasoningEffortChanged { .. }

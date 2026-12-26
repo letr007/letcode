@@ -83,6 +83,7 @@ pub(crate) enum SessionTransportEvent {
     AssistantDelta(AssistantDeltaEvent),
     AssistantPersisted {
         sequence: u64,
+        last_message: Option<String>,
     },
     AssistantDone {
         message_id: Option<String>,
@@ -360,8 +361,12 @@ impl SessionTransportEvent {
             Self::ToolBatchFinished => Some(SessionEvent::ToolBatchFinished),
             Self::RetryScheduled(event) => Some(SessionEvent::RetryScheduled(event.clone())),
             Self::RetryStarted(event) => Some(SessionEvent::RetryStarted(event.clone())),
-            Self::AssistantPersisted { .. }
-            | Self::SessionDeletionFinished { .. }
+            Self::AssistantPersisted { last_message, .. } => {
+                Some(SessionEvent::AssistantPersisted {
+                    last_message: last_message.clone(),
+                })
+            }
+            Self::SessionDeletionFinished { .. }
             | Self::HistorianStatus { .. }
             | Self::FastModeChanged { .. }
             | Self::FastModeTierChanged { .. }

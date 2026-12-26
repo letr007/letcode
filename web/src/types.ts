@@ -87,6 +87,7 @@ export interface ActiveToolView {
 }
 
 export interface ActiveTurnStepView {
+  last_message?: string | null;
   event_seq?: number;
   message_id?: string | null;
   stream_key?: string | null;
@@ -421,6 +422,7 @@ export interface SubagentResultView {
 }
 
 export interface HistoryMessageView {
+  turn_row?: { kind: "process" } | { kind: "answer"; text?: string };
   sequence?: number;
   event_seq?: number;
   id: string;

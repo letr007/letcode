@@ -451,6 +451,7 @@ fn transcript_cards_use_right_pad_without_narrowing_ordinary_assistant() {
             selected_skills: Vec::new(),
             streaming: false,
             queued: false,
+            result_text: None,
             reveal_tail: std::collections::VecDeque::new(),
         }),
     ];
@@ -498,6 +499,7 @@ fn transcript_cards_use_right_pad_without_narrowing_ordinary_assistant() {
         selected_skills: Vec::new(),
         streaming: false,
         queued: false,
+        result_text: None,
         reveal_tail: std::collections::VecDeque::new(),
     });
     let ordinary_lines = crate::frontend::tui::transcript_ratatui::document_to_ratatui(
@@ -536,7 +538,8 @@ fn transcript_cards_use_right_pad_without_narrowing_ordinary_assistant() {
         selected_skills: Vec::new(),
         streaming: false,
         queued: false,
-        reveal_tail: std::collections::VecDeque::new(),
+        result_text: None,
+            reveal_tail: std::collections::VecDeque::new(),
     });
     let review_decision = TimelineItem::Assistant(MessageView {
         id: None,
@@ -547,6 +550,7 @@ fn transcript_cards_use_right_pad_without_narrowing_ordinary_assistant() {
         selected_skills: Vec::new(),
         streaming: false,
         queued: false,
+        result_text: None,
         reveal_tail: std::collections::VecDeque::new(),
     });
     for item in [&review_request, &review_decision] {
@@ -1236,46 +1240,32 @@ fn scroll_reasoning_shows_only_the_latest_three_lines() {
 }
 
 #[test]
-fn result_mode_keeps_only_the_latest_live_activity() {
-    let start = std::time::Instant::now();
+fn result_mode_shows_compact_work_until_each_turn_has_a_final_reply() {
+    use crate::frontend::command::DisplayMode;
+    use crate::session::TurnOutcome;
     let mut state = TuiState::default();
-    state.set_thoughts_display(crate::frontend::command::ThoughtsDisplayMode::Result);
-    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Result);
+    state.set_display_mode(DisplayMode::Result);
+    let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 96, 30);
+    let start = std::time::Instant::now();
     state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new(
         "Check status",
     )));
     state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
         "r-1",
-        "Inspecting\nl1\nl2\nl3\nl4",
+        "Inspecting\nPrivate details",
         start,
+    )));
+    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
+        "r-1",
+        "Inspecting\nPrivate details",
+        start,
+    )));
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "Reading files.",
     )));
     let mut tool = ToolStartedEvent::new("call-1", "fs__read", "fs__read Cargo.toml");
     tool.arguments = Some(json!({"path": "Cargo.toml"}).to_string());
     state.apply_event(SessionEvent::ToolStarted(tool));
-
-    let live_lines: Vec<String> = transcript_lines(&state, Theme::dark(), 80)
-        .into_iter()
-        .map(|line| line.to_string())
-        .collect();
-    let live = live_lines.join("\n");
-    assert!(!live.contains("Inspecting"));
-    assert!(!live.contains("l1"));
-    assert!(!live.contains("l4"));
-    assert!(live.contains("fs__read") || live.contains("Cargo.toml"));
-    assert!(!live.contains("Tools ·"));
-    assert_eq!(
-        live_lines
-            .iter()
-            .filter(|line| line.contains("Cargo.toml"))
-            .count(),
-        1
-    );
-
-    state.apply_event(SessionEvent::ReasoningDone(ReasoningDoneEvent::at(
-        "r-1",
-        "Inspecting\nl1\nl2\nl3\nl4",
-        start,
-    )));
     state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
         call_id: "call-1".into(),
         name: "fs__read".into(),
@@ -1283,20 +1273,62 @@ fn result_mode_keeps_only_the_latest_live_activity() {
         outcome: ToolOutcome::Success,
         output: Some("{}".into()),
     }));
+    let working = draw(&mut state);
+    for value in ["Inspecting", "Reading files.", "Cargo.toml"] {
+        assert!(working.contains(value), "{working}");
+    }
+    assert!(!working.contains("Private details"));
+    state.push_queued_user_message_preview(
+        crate::projection::user_content::UserMessageSubmission::new("next", "Check again".into()),
+    );
     state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
-        "All good.",
+        "Finishing up. All good.",
     )));
+    state.apply_event(SessionEvent::AssistantPersisted {
+        last_message: Some("All good.".into()),
+    });
     state.apply_event(SessionEvent::AssistantDone { message_id: None });
-
-    let done = transcript_lines(&state, Theme::dark(), 80)
-        .into_iter()
-        .map(|line| line.to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(done.contains("Check status"));
-    assert!(done.contains("All good."));
-    assert!(!done.contains("Inspecting"));
-    assert!(!done.contains("Cargo.toml"));
+    state.apply_event(SessionEvent::TurnFinished {
+        outcome: TurnOutcome::Completed,
+    });
+    let done = draw(&mut state);
+    assert!(
+        done.contains("Check status") && done.contains("All good.") && done.contains("Check again"),
+        "{done}"
+    );
+    for value in [
+        "Inspecting",
+        "Reading files.",
+        "Cargo.toml",
+        "Finishing up.",
+    ] {
+        assert!(!done.contains(value), "{done}");
+    }
+    state.apply_event(SessionEvent::TurnStarted);
+    assert!(state.activate_queued_user_message("next"));
+    state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
+        "r-2",
+        "Reviewing",
+        start,
+    )));
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "Partial reply",
+    )));
+    state.apply_event(SessionEvent::TurnFinished {
+        outcome: TurnOutcome::Interrupted,
+    });
+    let interrupted = draw(&mut state);
+    for value in ["All good.", "Reviewing", "Partial reply"] {
+        assert!(interrupted.contains(value), "{interrupted}");
+    }
+    state.set_display_mode(DisplayMode::Full);
+    let full = draw(&mut state);
+    assert!(
+        full.contains("Reading files.")
+            && full.contains("Private details")
+            && full.contains("Finishing up."),
+        "{full}"
+    );
 }
 
 #[test]
@@ -2253,6 +2285,7 @@ fn streaming_assistant_tail_is_faded() {
         selected_skills: Vec::new(),
         streaming: true,
         queued: false,
+        result_text: None,
         reveal_tail: std::collections::VecDeque::from([(now, 5u32)]),
     });
 

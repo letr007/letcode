@@ -58,8 +58,9 @@ use super::protocol::{
     RemoteModelView, RenameSessionRequest, RetryMessageRequest, SelectHistoryRequest,
     SelectHistoryResponse, SessionHistoryResponse, SessionListResponse, SessionMessagesResponse,
     SessionStatusChange, ShellListResponse, ShellStatus, ShellView, SubagentResultView,
-    SubmitPromptRequest, SubmitShellRequest, UpdateConfigRequest, UpdateExpertModelsRequest,
-    UpdateSettingsRequest, UpsertProviderRequest, VapidPublicKeyResponse,
+    SubmitPromptRequest, SubmitShellRequest, TurnRow, UpdateConfigRequest,
+    UpdateExpertModelsRequest, UpdateSettingsRequest, UpsertProviderRequest,
+    VapidPublicKeyResponse,
 };
 use super::push::PushManager;
 use child::ChildStream;
@@ -4194,14 +4195,53 @@ fn restore_transcript_event(
     }
 }
 
+fn mark_turn_result(messages: &mut [HistoryMessageView], last_message: Option<String>) {
+    let Some(answer) = messages.iter().rposition(|message| {
+        message.role == "assistant"
+            && (!message.text.trim().is_empty() || !message.tools.is_empty())
+    }) else {
+        return;
+    };
+    let reply = &messages[answer];
+    if !reply.tools.is_empty()
+        || last_message
+            .as_deref()
+            .unwrap_or(&reply.text)
+            .trim()
+            .is_empty()
+    {
+        return;
+    }
+    for message in messages.iter_mut() {
+        if matches!(message.role.as_str(), "assistant" | "summary") {
+            message.turn_row = Some(TurnRow::Process);
+        }
+    }
+    messages[answer].turn_row = Some(TurnRow::Answer { text: last_message });
+}
+
 pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<HistoryMessageView> {
     let mut messages: Vec<HistoryMessageView> = Vec::new();
     let mut tool_index: HashMap<String, (usize, usize)> = HashMap::new();
     let mut pending_reasoning: Option<String> = None;
+    let mut turn_start = 0;
+    let mut last_message = None;
 
     for record in records {
         match &record.event {
+            TranscriptEvent::TurnStarted(_) => {
+                turn_start = messages.len();
+                last_message = None;
+            }
+            TranscriptEvent::TurnFinalized(event) => {
+                if event.outcome == "completed" {
+                    mark_turn_result(&mut messages[turn_start..], last_message.take());
+                }
+                turn_start = messages.len();
+            }
             TranscriptEvent::UserMessage { content } => {
+                turn_start = messages.len();
+                last_message = None;
                 pending_reasoning = None;
                 let attachments = content
                     .attachments
@@ -4213,6 +4253,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     })
                     .collect();
                 messages.push(HistoryMessageView {
+                    turn_row: None,
                     sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "user".to_string(),
@@ -4235,6 +4276,8 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                 None => pending_reasoning = Some(content.clone()),
             },
             TranscriptEvent::AssistantTurn(turn) => {
+                last_message =
+                    crate::projection::protocol_frames::assistant_result_override(&turn.parts);
                 let fallback_reasoning = pending_reasoning.take();
                 let reasoning_text = turn.display_reasoning();
                 let reasoning = (!reasoning_text.is_empty())
@@ -4257,6 +4300,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                 }
                 if !text.is_empty() || reasoning.is_some() || !tools.is_empty() {
                     messages.push(HistoryMessageView {
+                        turn_row: None,
                         sequence: record.sequence,
                         id: format!("seq-{}", record.sequence),
                         role: "assistant".to_string(),
@@ -4270,8 +4314,10 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                 }
             }
             TranscriptEvent::AssistantMessage { content } => {
+                last_message = None;
                 let reasoning = pending_reasoning.take();
                 messages.push(HistoryMessageView {
+                    turn_row: None,
                     sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "assistant".to_string(),
@@ -4306,6 +4352,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     });
                 }
                 messages.push(HistoryMessageView {
+                    turn_row: None,
                     sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "assistant".to_string(),
@@ -4336,6 +4383,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     let msg_idx = messages.len();
                     tool_index.insert(call_id.clone(), (msg_idx, 0));
                     messages.push(HistoryMessageView {
+                        turn_row: None,
                         sequence: record.sequence,
                         id: format!("seq-{}", record.sequence),
                         role: "assistant".to_string(),
@@ -4382,6 +4430,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
             TranscriptEvent::ContextCompaction(compaction) => {
                 pending_reasoning = None;
                 messages.push(HistoryMessageView {
+                    turn_row: None,
                     sequence: record.sequence,
                     id: format!("seq-{}", record.sequence),
                     role: "summary".to_string(),
@@ -4405,6 +4454,7 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
             } if agent_name != "historian" => {
                 let id = format!("subagent-result-{run_id}");
                 let view = HistoryMessageView {
+                    turn_row: None,
                     sequence: record.sequence,
                     id: id.clone(),
                     role: "activity".to_string(),

@@ -109,9 +109,10 @@ pub(crate) fn child_output(events: SessionTransportEventSender) -> HistorianOutp
             HistorianOutput::Clear { .. } => {
                 SessionTransportEvent::AssistantDone { message_id: None }
             }
-            HistorianOutput::Report { sequence, .. } => {
-                SessionTransportEvent::AssistantPersisted { sequence }
-            }
+            HistorianOutput::Report { sequence, .. } => SessionTransportEvent::AssistantPersisted {
+                sequence,
+                last_message: None,
+            },
             HistorianOutput::Finished { .. } => SessionTransportEvent::Done,
             HistorianOutput::Status { .. }
             | HistorianOutput::Fallback(_)

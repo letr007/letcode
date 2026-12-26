@@ -1399,7 +1399,10 @@ impl ServerBridge {
                     json!({ "item_id": ev.item_id, "text": ev.text }),
                 );
             }
-            SessionTransportEvent::AssistantPersisted { sequence } => {
+            SessionTransportEvent::AssistantPersisted {
+                sequence,
+                last_message,
+            } => {
                 let mut state = self.state.write().expect("bridge state lock poisoned");
                 let message_id = format!("seq-{sequence}");
                 if let Some(step) = state
@@ -1408,8 +1411,12 @@ impl ServerBridge {
                     .and_then(|turn| turn.steps.last_mut())
                 {
                     step.message_id = Some(message_id.clone());
+                    step.last_message = last_message.clone();
                 }
-                state.push_event("assistant_persisted", json!({ "message_id": message_id }));
+                state.push_event(
+                    "assistant_persisted",
+                    json!({ "message_id": message_id, "last_message": last_message }),
+                );
             }
             SessionTransportEvent::AssistantDone { message_id } => {
                 let mut state = self.state.write().expect("bridge state lock poisoned");

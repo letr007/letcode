@@ -10,6 +10,7 @@ pub(super) fn is_detail(event: &SessionEvent) -> bool {
         SessionEvent::TurnStarted
             | SessionEvent::UserMessage(_)
             | SessionEvent::AssistantDelta(_)
+            | SessionEvent::AssistantPersisted { .. }
             | SessionEvent::AssistantDone { .. }
             | SessionEvent::ReasoningDelta(_)
             | SessionEvent::ReasoningDone(_)

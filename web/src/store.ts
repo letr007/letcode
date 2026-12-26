@@ -371,12 +371,15 @@ function currentStepForTool(active: ActiveTurnView, eventSeq: number): ActiveTur
 
 let streamKeySeq = 0;
 
-function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void {
+function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, completed = false): void {
   const active = s.snapshot?.active_turn;
   if (!active || !Array.isArray(active.steps)) {
     return;
   }
   const recorded = recordedReplies(s.messages, active.steps);
+  const turn: HistoryMessageView[] = [];
+  let answer: HistoryMessageView | undefined;
+  let lastMessage: string | undefined;
   active.steps.forEach((step, idx) => {
     const hasContent =
       step.assistant_text.trim().length > 0 ||
@@ -403,9 +406,8 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void 
           Object.assign(prior, tool, { arguments: tool.arguments ?? prior.arguments });
         }
       }
-      return;
     }
-    s.messages.push({
+    const message = existing ?? {
       id: msgId,
       event_seq: step.event_seq,
       role: "assistant",
@@ -414,8 +416,19 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string): void 
       reasoning: step.reasoning.length > 0 ? step.reasoning : null,
       attachments: [],
       tools,
-    });
+    };
+    if (!existing) s.messages.push(message);
+    turn.push(message);
+    if (message.tools.length || message.text.trim()) {
+      lastMessage = step.last_message ?? undefined;
+      answer = !message.tools.length && (lastMessage ?? message.text).trim() ? message : undefined;
+    }
   });
+  if (completed && answer) {
+    for (const message of turn) {
+      message.turn_row = message === answer ? { kind: "answer", text: lastMessage } : { kind: "process" };
+    }
+  }
 }
 
 let outputRateSamples: { at: number; chars: number }[] = [];
@@ -749,12 +762,15 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
     case "assistant_persisted":
     case "assistant_done": {
-      const p = envelope.payload as { message_id?: string | null };
+      const p = envelope.payload as { message_id?: string | null; last_message?: string | null };
       setStore(
         produce((s) => {
           clearRetryAfterRecovery(s);
           const steps = s.snapshot?.active_turn?.steps;
           if (!steps || steps.length === 0) return;
+          if (envelope.type === "assistant_persisted") {
+            steps[steps.length - 1].last_message = p.last_message;
+          }
           if (p.message_id) {
             steps[steps.length - 1].message_id = p.message_id;
           }
@@ -1187,7 +1203,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       const p = envelope.payload as { outcome: string };
       setStore(
         produce((s) => {
-          commitActiveTurnToMessages(s, `turn-${envelope.seq}`);
+          commitActiveTurnToMessages(s, `turn-${envelope.seq}`, p.outcome === "completed");
           if (s.snapshot) {
             s.snapshot.session.status = "idle";
             s.snapshot.active_turn = null;

@@ -369,6 +369,8 @@ fn serialize_tool_output<S: serde::Serializer>(
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct ActiveTurnStepView {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub event_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
@@ -777,7 +779,19 @@ pub(crate) struct SubagentResultView {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum TurnRow {
+    Process,
+    Answer {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct HistoryMessageView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_row: Option<TurnRow>,
     pub sequence: u64,
     pub id: String,
     pub role: String,

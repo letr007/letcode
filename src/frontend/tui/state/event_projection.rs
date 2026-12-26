@@ -39,6 +39,7 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
     match event {
         SessionEvent::Tick => unreachable!("tick is applied through tick_frame"),
         SessionEvent::TurnStarted => {
+            projection.timeline.start_or_resume_turn();
             *projection.active_session = true;
             *projection.retry = None;
             *projection.phase = AppPhase::Running;
@@ -71,6 +72,10 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
         SessionEvent::AssistantDelta(delta) => {
             *projection.phase = AppPhase::Running;
             projection.timeline.push_assistant_delta(delta);
+        }
+        SessionEvent::AssistantPersisted { last_message } => {
+            projection.timeline.finalize_assistant_message(None);
+            projection.timeline.assistant_persisted(last_message);
         }
         SessionEvent::AssistantDone { message_id } => {
             projection
@@ -237,6 +242,9 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             let had_retry = projection.retry.take().is_some();
             *projection.compaction_active = false;
             projection.timeline.finish_compaction(false);
+            projection
+                .timeline
+                .finish_turn(outcome == crate::session::TurnOutcome::Completed);
             *projection.phase = match outcome {
                 crate::session::TurnOutcome::Completed
                 | crate::session::TurnOutcome::Interrupted => AppPhase::Completed,

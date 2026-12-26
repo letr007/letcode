@@ -11,7 +11,6 @@ import type { ActiveTurnView, ChildOutput, ChildSessionView, HistoryMessageView 
 import { AgentActivityCard } from "./AgentActivityCard";
 import { agentActivityKind } from "./agentActivity";
 import { appendChildDelta, childTimeline, type ChildTimeline } from "./childTimeline";
-import { LiveActivityRoll } from "./LiveActivityRoll";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { MessageReasoning } from "./MessageReasoning";
 import { filterActiveSteps, filterHistoryRows } from "./reasoning";
@@ -614,10 +613,6 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                         </div>
                       )}
                     </For>
-                    <Show when={content.steps.length > 0}>
-                      <LiveActivityRoll steps={content.steps} />
-                    </Show>
-
                     <Show when={!loading() && !hasContent()}>
                       <div class="py-10 text-center text-xs text-[var(--text-muted)]">
                         {t("subagents.noActivity")}
