@@ -1,6 +1,6 @@
 {
   "name": "@letr/letcode-darwin-arm64",
-  "version": "0.38.0",
+  "version": "1.0.0",
   "description": "letcode binary for macOS Apple Silicon",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {

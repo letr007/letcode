@@ -7,18 +7,37 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
+### Breaking
+
+- 调用 Web API 发送消息、修改设置或中断回合时，需指定 `session_id`，并在 URL 中添加查询参数 `instance_id`。
+- MCP 工具名新增 `mcp__` 前缀。请更新配置和指令中的引用，例如将 `docs__search` 改为 `mcp__docs__search`。
+- 移除模型控制的自动继续功能。
+- 移除 Langfuse 追踪导出。
+
 ### Added
 
-- `[fake.codex]` 新增 `app_version`，设置 User-Agent 末尾括号中的应用版本。
+- TUI 新增 Tidy 主题，输入 `/theme tidy` 即可切换。自定义主题可调整消息卡片、输入框布局和动画。
+- Web 端可以关闭会话并保留历史。断线重连后可继续查看回复、工具输出和待处理的审批。
+- 编辑器可通过同一条 ACP 连接并行运行多个会话。
+- `[fake.codex]` 新增 `app_version`，可指定 Codex 桌面端的应用版本。
 
 ### Changed
 
-- 更新请求伪装中 Codex 和 Claude Code 的客户端版本。
+- TUI 和 Web 按会话保留草稿。从历史树选择用户消息时，输入框会恢复原文、附件和所选技能。
+- 切换模型时，会话会恢复该模型上次使用的思考深度和快速模式。
+- 项目指令的修改从下一回合生效。
+- 回合中切换 `/redact` 时，脱敏设置在本回合结束后生效。
+- 主会话和子会话都空闲后，MCP 服务的启停设置才会生效。未声明只读的 MCP 工具在默认权限模式下需要审批。
+- Swarm 成员回复后，后台委派结果仍可唤醒该成员，可能产生额外的模型请求。
 
 ### Fixed
 
-- 修复 Codex 伪装的 User-Agent 中系统版本、架构、终端和桌面端版本与真实客户端不一致的问题。
-- 修复 Claude Code 伪装的运行时版本与所报客户端版本不匹配的问题。
+- 配置文件被其他编辑器修改后，TUI 和 Web 会提示保存冲突并保留草稿。
+- 修复中断回合时丢失已完成工具结果的问题。
+- 修复请求重试或断流时漏计 Token 用量的问题。
+- 修复手动整理历史失败或中断后仍显示成功的问题。
 
 ## [0.38.0] - 2026-12-21
 
@@ -973,7 +992,8 @@
 - 运行时配置热重载；可选 Langfuse / OpenTelemetry 追踪
 - TUI 主题、工具输出展开、滚动条与 `/` 本地命令补全
 
-[Unreleased]: https://github.com/letr007/letcode/compare/v0.38.0...HEAD
+[Unreleased]: https://github.com/letr007/letcode/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/letr007/letcode/compare/v0.38.0...v1.0.0
 [0.38.0]: https://github.com/letr007/letcode/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/letr007/letcode/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/letr007/letcode/compare/v0.35.0...v0.36.0

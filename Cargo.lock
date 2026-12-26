@@ -2708,7 +2708,7 @@ dependencies = [
 
 [[package]]
 name = "letcode"
-version = "0.38.0"
+version = "1.0.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
