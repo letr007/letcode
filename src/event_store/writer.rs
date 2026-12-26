@@ -130,7 +130,7 @@ impl EventWriter {
         let state = restore(&records)?;
         let mut file = OpenOptions::new().append(true).open(&file_path)?;
         if let Some(repair) = repair {
-            repair.apply(&mut file)?;
+            repair.apply(&file_path, &mut file)?;
         }
 
         Ok((

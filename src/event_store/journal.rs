@@ -124,12 +124,19 @@ pub(super) enum TailRepair {
 }
 
 impl TailRepair {
-    pub(super) fn apply(self, file: &mut fs::File) -> Result<()> {
+    pub(super) fn apply(self, path: &Path, append: &mut fs::File) -> Result<()> {
         match self {
-            Self::Truncate(length) => file.set_len(length)?,
-            Self::AppendDelimiter => file.write_all(b"\n")?,
+            Self::Truncate(length) => {
+                // Windows append handles lack FILE_WRITE_DATA, which set_len requires.
+                let file = fs::OpenOptions::new().write(true).open(path)?;
+                file.set_len(length)?;
+                file.sync_data()?;
+            }
+            Self::AppendDelimiter => {
+                append.write_all(b"\n")?;
+                append.sync_data()?;
+            }
         }
-        file.sync_data()?;
         Ok(())
     }
 }
