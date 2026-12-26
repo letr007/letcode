@@ -2,9 +2,7 @@
 
 ## 总体结构
 
-本文描述 letcode 的目标架构。各组件的设计和当前源码入口见[技术文档总览](index.md)。
-
-letcode 采用模块化单体架构。12 个组件按职责分为 5 组。逻辑分组与源码目录相互独立。
+letcode 采用模块化单体架构。12 个组件按职责分为 5 组。逻辑分组与源码目录相互独立。各组件的使用说明和源码入口见[技术文档总览](index.md)。
 
 | 逻辑分组 | 组成 | 职责 |
 | --- | --- | --- |
@@ -60,10 +58,8 @@ flowchart TD
     Session --> Tool
     Session --> Workspace
     Session --> Guidance
-    TUI --> Observability
-    CLI --> Observability
-    WebServer --> Observability
-    ACPServer --> Observability
+    TUI -->|历史用量| Observability
+    WebServer -->|历史用量| Observability
     Observability -->|读取已提交事件| EventStore
     Agent --> Model
     Agent --> Tool
@@ -78,7 +74,7 @@ flowchart TD
 
 ### Frontend
 
-TUI、CLI 和 Web UI 将用户操作转换为命令或查询，各自维护选中的会话和界面状态。TUI 和 CLI 直接访问 Session、Configuration 和 Observability。Web UI 通过 Web Server 访问这些能力。
+TUI、CLI 和 Web UI 将用户操作转换为命令或查询，各自维护选中的会话和界面状态。TUI 和 CLI 在进程内访问 Session 和 Configuration。Web UI 通过 Web Server 访问工作区。
 
 | 前端 | 输入与命令 | 结果呈现 |
 | --- | --- | --- |
@@ -88,7 +84,7 @@ TUI、CLI 和 Web UI 将用户操作转换为命令或查询，各自维护选�
 
 ### Server
 
-[Web Server](components/server.md) 和 [ACP Server](components/acp.md) 负责协议适配与请求路由。Server 从工作区的 SessionManager 获取[会话句柄](components/session.md#会话句柄)，通过句柄访问目标实例。统计查询直接交给 Observability。
+[Web Server](components/server.md) 和 [ACP Server](components/acp.md) 负责协议适配与请求路由。两者通过[会话句柄](components/session.md#会话句柄)向运行实例提交命令，按各自的协议向客户端发送会话更新。
 
 ### Session
 
@@ -131,13 +127,13 @@ TUI、CLI 和 Web UI 将用户操作转换为命令或查询，各自维护选�
 
 ### Observability
 
-[Observability](components/observability.md) 根据 Session 提供的[执行事件](components/observability.md#实时指标采集)计算实时指标，独立提供统计与诊断查询。查询历史用量时，Observability 根据 EventStore 提供的已提交事件更新[历史用量索引](components/observability.md#历史用量索引)。业务调度、授权和日志提交独立于观测结果。
+[Observability](components/observability.md) 根据 Session 提交的事件计算[实时指标](components/observability.md#实时指标采集)。TUI 和 Web Server 查询历史用量时，Observability 从 EventStore 读取已提交的事件，更新[历史用量索引](components/observability.md#历史用量索引)并生成报告。
 
 ## 运行模型
 
 ### 部署与生命周期
 
-一个进程可以托管多个工作区。[初始化工作区](components/instructions.md#工作区初始化)时，程序入口先创建 Workspace，再依次创建 Guidance、Tool 和 SessionManager。三个组件在创建时绑定同一个 Workspace。各工作区的会话独立运行。
+一个进程可以托管多个工作区。每个[工作区](components/instructions.md#工作区初始化)有独立的 Workspace、Guidance 和 SessionManager。主会话启动时根据工作区和会话配置准备工具目录。
 
 | 运行模式 | 会话托管方式 | 退出或关闭条件 |
 | --- | --- | --- |
@@ -148,7 +144,7 @@ TUI、CLI 和 Web UI 将用户操作转换为命令或查询，各自维护选�
 
 浏览器断开连接后，Web 会话可以继续运行。关闭本地转发只断开本地连接。停止远程工作区需要向远端服务单独发出请求。
 
-SessionManager 负责会话实例的生命周期。各前端独立选择查看对象，切换视图时原会话继续运行。[替换实例](components/session.md#选择与替换会话)涉及原会话资源的清理。
+Web UI 切换查看对象后，原会话继续运行。TUI 和交互式 CLI 打开另一段历史时，会[替换当前实例](components/session.md#选择与替换会话)并清理原会话的资源。
 
 ### 并发与取消
 
@@ -193,9 +189,9 @@ Session 将业务状态与当前运行信息组合为会话视图（`SessionView
 
 ### 通信与同步
 
-Session 接收命令（Command）、只读查询（Query）和订阅（Subscribe）。调用方通过 SessionManager 订阅当前工作区的[会话列表](components/session.md#会话列表)，通过 SessionHandle 订阅[单个运行实例](components/session.md#原子订阅)。两类订阅各自提供初始视图和后续更新。Web Server 通过[同一条 SSE 连接](components/server.md#会话列表与详情订阅)推送列表和详情更新。
+SessionManager 提供[工作区会话列表](components/session.md#会话列表)订阅。`SessionHandle` 提供[单个运行实例](components/session.md#原子订阅)的详情订阅。两类订阅各自提供初始视图和后续更新。Web Server 通过[同一条 SSE 连接](components/server.md#会话列表与详情订阅)推送列表和详情更新。
 
-Session 管理业务事件的发布顺序。Server 管理客户端连接、传输序号和断线续传。统计查询直接访问 Observability。
+Session 按发布顺序交付会话事件。Web Server 管理 SSE 连接、详情事件序号和[断线补发](components/server.md#首次连接与重连)。
 
 Agent 通过事件报告输出和工具执行进度，通过[授权接口](components/agent.md#与-session-通信)向 Session 申请授权。Tool 统一分发获准的调用。问答、任务控制和子代理委派所需的[接口](components/tools.md#调用分发与会话操作)由 Tool 定义，Session 提供实现。
 
@@ -203,7 +199,7 @@ Agent 通过事件报告输出和工具执行进度，通过[授权接口](compo
 
 TUI 和交互式 CLI 共用终端命令解析逻辑，各自决定支持的命令和交互方式。Web UI 解析浏览器中的命令，ACP Server 解析编辑器通过协议提交的命令。各接入端负责命令名称、别名、参数语法和帮助提示。
 
-前端直接处理界面操作，如 TUI 的 `/theme`。各接入端将会话操作转换为[结构化请求](components/session.md#命令分发与活动回合)。`/compact` 通过会话句柄请求整理历史，`/new` 和 `/resume` 交给 SessionManager 创建或恢复会话。
+前端直接处理界面操作，如 TUI 的 `/theme`。各接入端将会话操作转换为[结构化请求](components/session.md#命令分发与活动回合)。例如，`/compact` 请求整理当前会话的历史。`/new` 和 `/resume` 的处理流程见[选择与替换会话](components/session.md#选择与替换会话)。
 
 ### 消息提交与草稿恢复
 

@@ -4,7 +4,7 @@ letcode 提供多种命令行运行方式。除默认的图形化终端界面（
 
 ## 会话接入
 
-交互式 CLI 和单次执行在进程内调用 [Session](session.md)。交互式 CLI 通过原子订阅更新输出，按交互标识答复审批和问答。单次执行遇到需要人工审批的调用时返回失败。配置检查直接调用 Configuration，统计查询直接访问 Observability。
+交互式 CLI 和单次执行在进程内调用 [Session](session.md)。交互式 CLI 从[会话事件](session.md#原子订阅)获取进度和用量，按交互标识答复审批和问答。单次执行遇到需要人工审批的调用时返回失败。
 
 ## 运行模式汇总
 
@@ -114,7 +114,7 @@ SessionManager 恢复指定会话，Projection 根据已提交事件重建业务
 
 ### 4. 配置文件脱机校验
 
-在调整 `letcode.toml` 后，无需启动完整会话即可校验配置合法性：
+`letcode config validate` 直接调用 Configuration 校验配置，无需启动会话。
 
 ```sh
 # 校验默认路径 ~/.config/letcode/letcode.toml

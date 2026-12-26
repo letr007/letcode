@@ -25,7 +25,7 @@ letcode web --bind 127.0.0.1:8765 --public-url https://dev.tailnet.ts.net --open
 
 ## 进程边界与架构
 
-Web Server 管理认证、连接、工作区路由、协议转换和事件补发。浏览器中的 Web UI 管理界面状态。目标职责见[总体架构](../architecture.md#server)。
+[Web Server](../architecture.md#server) 管理认证、连接、工作区路由、协议转换和事件补发。浏览器中的 Web UI 管理界面状态。
 
 ```mermaid
 flowchart LR
@@ -34,12 +34,12 @@ flowchart LR
     Server -->|订阅列表、获取句柄、查询记录、提交答复| Manager["SessionManager"]
     Manager -->|管理实例| Session
     Server --> Handle["SessionHandle"]
-    Handle -->|命令、状态查询和订阅| Session
+    Handle -->|提交命令、订阅会话详情| Session
     Server --> Configuration
-    Server --> Observability
+    Server -->|历史用量| Observability
 ```
 
-Web Server 主进程按工作区启动本地工作进程。工作进程通过 SessionManager 获取[会话句柄](session.md#会话句柄)。配置读写和统计查询分别交给 Configuration 与 Observability。
+Web Server 主进程按工作区启动本地工作进程。工作进程通过 SessionManager 获取[会话句柄](session.md#会话句柄)。配置读写和历史用量查询分别交给 Configuration 与 Observability。
 
 Web UI 切换工作区后，Web Server 将会话请求路由到目标工作区。若请求恢复的会话属于其他工作区，服务端返回 `404 Not Found`。
 
@@ -61,7 +61,7 @@ SessionManager 为每个运行实例分配 `instance_id`。Web Server 从 [Sessi
 
 Web UI 通过 `POST /v1/sessions` 新建会话。请求体可包含五项[初始设置](session.md#启动与运行资源)，分别为 `model_id`、`reasoning_effort`、`permission_mode`、`fast_mode` 和 `fake_client`。省略的字段沿用启动默认值。`fast_mode` 和 `fake_client` 取 `null` 时关闭对应功能。初始设置在首次返回的会话快照中生效。
 
-客户端通过 `POST /v1/sessions/{id}/resume` 打开已有会话。SessionManager 复用活动实例，或从历史恢复新实例。创建、恢复和读取当前视图的响应都包含 `instance_id`。
+客户端通过 `POST /v1/sessions/{id}/resume` 打开已有会话。Web Server 先查找该工作区的活动实例。找到时返回该实例的快照，否则请求 SessionManager 从历史恢复会话。创建、恢复和读取当前视图的响应都包含 `instance_id`。
 
 客户端按 `session_id` 查询[会话记录](session.md#会话查询)，可分页读取历史消息、查看分支树、查询 Shell 命令和子会话列表。
 
@@ -119,7 +119,7 @@ Web UI 通过 `GET /v1/events` 建立连接。只订阅列表时，客户端省�
 
 1. Web UI 通过 `GET /v1/state` 按 `session_id` 取得[会话视图](session.md#原子订阅)、`instance_id` 和对应的推送序号 `latest_seq`。视图包含当前回合、临时输出、排队输入、待办、活动任务、待处理交互、当前设置和待生效的变更。
 2. 建立 SSE 连接时，Web UI 携带 `session_id` 和 `instance_id`。首次订阅时，`after_seq` 取视图中的 `latest_seq`。同一实例重连时，用 `Last-Event-ID` 或 `after_seq` 指定最后收到的详情序号。
-3. Web Server 只补发同一实例缓冲区内的后续详情事件，再继续实时推送。实例已更换、序号超出缓冲范围或详情订阅失效时，服务端发送 `resync_required`。
+3. Web Server 只补发同一实例缓冲区内的后续详情事件，再继续实时推送。实例已更换、序号超出补发范围或详情事件积压超出通道容量时，Web Server 发送 `resync_required`。
 4. Web UI 发现 `instance_id` 变化或收到 `resync_required` 时，重新同步视图和历史。Web UI 用新视图替换原有的临时状态，订阅新视图对应序号之后的事件。
 
 会话快照的 `pending_queue` 按接收顺序列出输入、设置变更和配置更新。Web UI 收到 `queue_changed` 后替换这份列表。排队的本地消息通过 `submission_id` 关联 `queued_prompts` 中的文本、技能和附件数量。跨实例消息仅列出来源会话。

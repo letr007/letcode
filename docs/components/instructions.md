@@ -23,15 +23,9 @@ Workspace 从工作区根目录向上查找最近的 `.git` 文件或目录，�
 
 ### 工作区初始化
 
-程序入口为每个工作区分别创建 Guidance、Tool 和 SessionManager。同一进程内使用相同配置来源的工作区共享 [Configuration](configuration.md#配置归属与生效)。
+程序入口打开 Workspace，按工作区范围加载 Guidance，并用 Workspace 和[会话存储目录](storage.md#磁盘目录拓扑)创建 [SessionManager](session.md#会话与实例)。多个工作区可以共用同一存储目录。
 
-| 组件 | 创建时取得的依赖 | 使用方式 |
-| --- | --- | --- |
-| Guidance | Workspace 和用户配置 | 根据目录范围发现指令和技能，按项目标识定位项目记忆 |
-| Tool | Workspace 和同一工作区的 Guidance | 解析文件路径，指定 Shell 和本地 MCP 服务的启动目录，通过 Guidance 访问技能和记忆 |
-| [SessionManager](session.md#会话与实例) | Workspace、Guidance、Tool 和对应的 Configuration | 创建或恢复主会话和子会话，为各会话提供所属工作区的资源 |
-
-同一工作区的会话共享[技能目录](skills.md#发现机制与加载优先级)。Tool 按主会话实例分别管理 [MCP 连接](tools.md#mcp-外部工具扩展)。[会话存储目录](storage.md#磁盘目录拓扑)由用户配置指定，多个工作区可以共用同一目录。
+同一工作区的会话共享 Guidance 提供的[技能目录](skills.md#发现机制与加载优先级)。[启动主会话](session.md#启动与运行资源)时，Session 根据配置快照和工作区资源准备工具目录。文件工具以工作区根目录解析相对路径。Shell 和本地 MCP 服务从该目录启动。各主会话分别管理 [MCP 连接](tools.md#mcp-外部工具扩展)。
 
 ## Guidance
 
