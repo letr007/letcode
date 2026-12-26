@@ -26,8 +26,8 @@ impl TuiRuntime {
             )),
             _ => None,
         });
+        self.state.pending_queue = self.queue_label(&queue);
         self.queue = queue;
-        self.state.pending_queue = self.queue_label();
         if let Some((name, old)) = previous
             && old.as_deref() != self.queued_expert_models(&name)
         {
@@ -63,8 +63,15 @@ impl TuiRuntime {
         })
     }
 
-    fn queue_label(&self) -> String {
-        if !self.queue.iter().any(|item| {
+    fn queue_label(&self, queue: &[SessionQueueItem]) -> String {
+        if self.queue.is_empty()
+            && !self.engine_turn_is_active()
+            && let [SessionQueueItem::Setting(setting)] = queue
+            && matches!(setting.as_ref(), SessionSetting::SetReasoningEffort(_))
+        {
+            return String::new();
+        }
+        if !queue.iter().any(|item| {
             matches!(
                 item,
                 SessionQueueItem::Setting(_) | SessionQueueItem::Configuration
@@ -72,8 +79,7 @@ impl TuiRuntime {
         }) {
             return String::new();
         }
-        let labels = self
-            .queue
+        let labels = queue
             .iter()
             .map(|item| match item {
                 SessionQueueItem::Configuration => "/config".into(),

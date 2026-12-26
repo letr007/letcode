@@ -1940,15 +1940,41 @@ fn display_command_is_available_during_active_turn_and_child_view() {
 #[test]
 fn reasoning_shortcut_waits_for_backend_confirmation() {
     let mut runtime = runtime();
-    let previous = runtime.state().reasoning_effort_label.clone();
+    runtime.state_mut().mark_session_active();
+    runtime
+        .state_mut()
+        .set_reasoning_effort_label(Some("medium".into()));
+    runtime.state_mut().set_input("draft");
+    render_runtime_transcript(&mut runtime);
+    let cursor = runtime.state().composer_cursor_position.unwrap();
 
-    assert!(matches!(
+    assert_eq!(
         runtime
             .handle_input_action(InputAction::CycleReasoningEffort)
             .expect("reasoning shortcut succeeds"),
-        Some(SessionCommand::SetReasoningEffort(_))
-    ));
-    assert_eq!(runtime.state().reasoning_effort_label, previous);
+        Some(SessionCommand::SetReasoningEffort(
+            ModelReasoningEffort::High
+        ))
+    );
+    runtime.apply_session_transport_event(SessionTransportEvent::QueueChanged(Arc::new(vec![
+        SessionQueueItem::Setting(Arc::new(SessionSetting::SetReasoningEffort(
+            ModelReasoningEffort::High,
+        ))),
+    ])));
+    render_runtime_transcript(&mut runtime);
+    assert_eq!(
+        runtime.state().reasoning_effort_label.as_deref(),
+        Some("medium")
+    );
+    assert_eq!(runtime.state().composer_cursor_position, Some(cursor));
+    assert_eq!(
+        runtime
+            .handle_input_action(InputAction::CycleReasoningEffort)
+            .unwrap(),
+        Some(SessionCommand::SetReasoningEffort(
+            ModelReasoningEffort::Xhigh
+        ))
+    );
 }
 
 #[test]
@@ -1996,6 +2022,7 @@ fn queued_settings_keep_order_across_identical_changes_and_failures() {
 fn parent_view_refresh_preserves_pending_setting_projection() {
     let mut runtime = runtime();
     runtime.apply_session_transport_event(SessionTransportEvent::QueueChanged(Arc::new(vec![
+        SessionQueueItem::Prompt(Arc::new(UserMessageSubmission::from("next"))),
         SessionQueueItem::Setting(Arc::new(SessionSetting::SetReasoningEffort(
             ModelReasoningEffort::High,
         ))),
