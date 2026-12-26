@@ -1,6 +1,79 @@
 use super::*;
 use std::time::Duration;
 
+#[test]
+fn cancelling_a_shell_does_not_wait_for_another_shell_to_write_the_journal() {
+    use std::sync::mpsc as sync;
+
+    struct BlockedWrite {
+        entered: sync::Sender<()>,
+        resume: sync::Receiver<()>,
+    }
+
+    impl crate::event_store::JournalSink for BlockedWrite {
+        fn write_all(&mut self, _: &[u8]) -> std::io::Result<()> {
+            self.entered.send(()).unwrap();
+            self.resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+
+        fn sync_data(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = Arc::new(Mutex::new(TranscriptRecorder::create(dir.path()).unwrap()));
+    let (controls, mut rx) = mpsc::unbounded_channel();
+    let (events, mut updates) = SessionTransportEventSender::channel();
+    let tasks =
+        SessionShellTasks::new("test".into(), Arc::downgrade(&transcript), events, controls);
+    let first = tasks.reserve("first", None).unwrap();
+    let second = tasks.reserve("second", None).unwrap();
+    let other = tasks.reserve("other", None).unwrap();
+    for task in [&first, &second] {
+        tasks.promote(&task.task_id).unwrap();
+        updates.try_recv().unwrap();
+    }
+    let (entered, writing) = sync::channel();
+    let (resume, paused) = sync::channel();
+    transcript
+        .lock()
+        .unwrap()
+        .replace_sink_for_test(Box::new(BlockedWrite {
+            entered,
+            resume: paused,
+        }));
+    std::thread::scope(|threads| {
+        let cancel_while_writing = |id: String| {
+            let (send, cancelled) = sync::channel();
+            let cancel = &tasks;
+            threads.spawn(move || send.send(cancel.cancel(&id)).unwrap());
+            let response = cancelled.recv_timeout(Duration::from_secs(2));
+            resume.send(()).unwrap();
+            assert_eq!(response, Ok(true));
+        };
+        threads.spawn(|| tasks.promote(&other.task_id).unwrap());
+        writing.recv_timeout(Duration::from_secs(2)).unwrap();
+        threads.spawn(|| finish(&tasks, &other.task_id, &mut rx, false));
+        cancel_while_writing(first.task_id);
+        writing.recv_timeout(Duration::from_secs(2)).unwrap();
+        cancel_while_writing(second.task_id);
+    });
+    assert!(matches!(
+        updates.try_recv(),
+        Ok(SessionTransportEvent::BackgroundShellStarted { .. })
+    ));
+    assert!(matches!(
+        updates.try_recv(),
+        Ok(SessionTransportEvent::BackgroundShellCompleted { .. })
+    ));
+}
+
 fn running_task() -> (
     SessionShellTasks,
     ShellLaunch,

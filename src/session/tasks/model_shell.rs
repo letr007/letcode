@@ -48,12 +48,16 @@ struct Task {
     title: Option<String>,
     handle: ToolShellHandle,
     state: ShellTaskState,
-    background: bool,
-    branch: Option<String>,
+    background: Option<Arc<Mutex<Option<Registration>>>>,
     observed: bool,
     waiters: usize,
     changed: Arc<Notify>,
     deferred: Option<SessionShellOutcome>,
+}
+
+struct Registration {
+    branch: Option<String>,
+    command: String,
 }
 
 struct Wait<'a> {
@@ -137,7 +141,7 @@ impl SessionShellTasks {
         let Some(task) = state
             .tasks
             .get_mut(id)
-            .filter(|task| task.background && !task.state.is_terminal())
+            .filter(|task| task.background.is_some() && !task.state.is_terminal())
         else {
             return false;
         };
@@ -186,21 +190,46 @@ impl SessionShellTasks {
         }
     }
 
+    fn take_registration(&self, id: &str) -> Option<(Registration, Option<Arc<Redactor>>)> {
+        let (background, redactor) = {
+            let mut state = self.0.state.lock().expect("shell tasks poisoned");
+            let Some(background) = state.tasks.get(id).and_then(|task| task.background.clone())
+            else {
+                state.tasks.remove(id);
+                return None;
+            };
+            (background, state.redactor.clone())
+        };
+        let registration = background
+            .lock()
+            .expect("shell registration poisoned")
+            .take();
+        match registration {
+            Some(registration) => Some((registration, redactor)),
+            None => {
+                self.discarded(id);
+                None
+            }
+        }
+    }
+
     fn record_end(
         &self,
         task_id: &str,
         branch: Option<String>,
         result: Result<BackgroundShellResult>,
-    ) -> bool {
-        let recorded = result.and_then(|result| {
-            if let Some(recorder) = self.0.transcript.upgrade() {
-                recorder
-                    .lock()
-                    .map_err(|_| anyhow!("transcript recorder poisoned"))?
-                    .record_background_shell_finished(task_id.to_owned(), result, branch)?;
-            }
-            Ok(())
-        });
+    ) -> Result<()> {
+        let result = result?;
+        if let Some(recorder) = self.0.transcript.upgrade() {
+            recorder
+                .lock()
+                .map_err(|_| anyhow!("transcript recorder poisoned"))?
+                .record_background_shell_finished(task_id.to_owned(), result, branch)?;
+        }
+        Ok(())
+    }
+
+    fn publish_end(&self, task_id: &str, recorded: Result<()>) {
         if let Err(error) = &recorded {
             let _ = self
                 .0
@@ -216,7 +245,6 @@ impl SessionShellTasks {
                 task_id: task_id.to_owned(),
                 session_id: Some(self.0.session_id.clone()),
             });
-        recorded.is_ok()
     }
 }
 
@@ -233,8 +261,7 @@ impl ToolShellTasks for SessionShellTasks {
                 title: title.map(str::to_owned),
                 handle,
                 state: ShellTaskState::Running,
-                background: false,
-                branch: None,
+                background: None,
                 observed: false,
                 waiters: 0,
                 changed: Arc::new(Notify::new()),
@@ -245,47 +272,68 @@ impl ToolShellTasks for SessionShellTasks {
     }
 
     fn promote(&self, id: &str) -> Result<ShellPromotion> {
-        let mut state = self.0.state.lock().expect("shell tasks poisoned");
-        let State { tasks, redactor } = &mut *state;
-        let active = tasks
-            .values()
-            .filter(|task| task.background && !task.state.is_terminal())
-            .count();
-        let Some(task) = tasks.get_mut(id) else {
-            return Ok(ShellPromotion::AlreadyCompleted);
+        // A foreground shell can finish while its promotion is being recorded.
+        let background = Arc::new(Mutex::new(None));
+        let mut registration = background.lock().expect("shell registration poisoned");
+        let (redactor, command, title) = {
+            let mut state = self.0.state.lock().expect("shell tasks poisoned");
+            let State { tasks, redactor } = &mut *state;
+            let active = tasks
+                .values()
+                .filter(|task| task.background.is_some() && !task.state.is_terminal())
+                .count();
+            let Some(task) = tasks.get_mut(id) else {
+                return Ok(ShellPromotion::AlreadyCompleted);
+            };
+            if active >= MAX_BACKGROUND_TASKS {
+                return Ok(ShellPromotion::Rejected);
+            }
+            task.background = Some(Arc::clone(&background));
+            (
+                redactor.clone(),
+                std::mem::take(&mut task.command),
+                task.title.take(),
+            )
         };
-        if active >= MAX_BACKGROUND_TASKS {
-            return Ok(ShellPromotion::Rejected);
-        }
-        if let Some(recorder) = self.0.transcript.upgrade() {
-            let command = self.mask(redactor.as_deref(), &task.command)?;
-            task.branch = recorder
+        let branch = if let Some(recorder) = self.0.transcript.upgrade() {
+            let stored = self.mask(redactor.as_deref(), &command)?;
+            recorder
                 .lock()
                 .map_err(|_| anyhow!("transcript recorder poisoned"))?
-                .record_background_shell_started(id.to_owned(), command)?;
-        }
-        task.background = true;
+                .record_background_shell_started(id.to_owned(), stored)?
+        } else {
+            None
+        };
         let _ = self
             .0
             .events
             .send(SessionTransportEvent::BackgroundShellStarted {
                 task_id: id.to_owned(),
                 session_id: Some(self.0.session_id.clone()),
-                command: task.command.clone(),
-                title: task.title.take(),
+                command: command.clone(),
+                title,
             });
+        *registration = Some(Registration { branch, command });
         Ok(ShellPromotion::Registered)
     }
 
     fn failed(&self, id: &str, reason: &str) {
-        let mut state = self.0.state.lock().expect("shell tasks poisoned");
-        if let Some(task) = state.tasks.remove(id)
-            && task.background
-        {
-            let result = self
-                .mask(state.redactor.as_deref(), reason)
-                .map(|reason| BackgroundShellResult::Failed { reason });
-            self.record_end(id, task.branch, result);
+        let Some((registration, redactor)) = self.take_registration(id) else {
+            return;
+        };
+        let result = self
+            .mask(redactor.as_deref(), reason)
+            .map(|reason| BackgroundShellResult::Failed { reason });
+        let recorded = self.record_end(id, registration.branch, result);
+        let task = self
+            .0
+            .state
+            .lock()
+            .expect("shell tasks poisoned")
+            .tasks
+            .remove(id);
+        self.publish_end(id, recorded);
+        if let Some(task) = task {
             task.changed.notify_waiters();
         }
     }
@@ -300,15 +348,9 @@ impl ToolShellTasks for SessionShellTasks {
     }
 
     fn finished(&self, id: &str, terminal: ShellTerminal) {
-        let mut state = self.0.state.lock().expect("shell tasks poisoned");
-        let State { tasks, redactor } = &mut *state;
-        let Some(task) = tasks.get_mut(id) else {
+        let Some((Registration { branch, command }, redactor)) = self.take_registration(id) else {
             return;
         };
-        if !task.background {
-            tasks.remove(id);
-            return;
-        }
         let ShellTerminal {
             code,
             killed,
@@ -319,9 +361,6 @@ impl ToolShellTasks for SessionShellTasks {
         } = terminal;
         let (state, result) = match killed {
             Some(reason) => {
-                if reason == "cancelled" {
-                    task.observed = true;
-                }
                 let result = self.mask(redactor.as_deref(), &reason).and_then(|reason| {
                     Ok(BackgroundShellResult::Killed {
                         reason,
@@ -344,15 +383,28 @@ impl ToolShellTasks for SessionShellTasks {
                 (ShellTaskState::Exited { code }, result)
             }
         };
-        let committed = self.record_end(id, task.branch.take(), result);
-        task.state = state.clone();
-        task.changed.notify_waiters();
+        let recorded = self.record_end(id, branch, result);
+        let changed = {
+            let mut registry = self.0.state.lock().expect("shell tasks poisoned");
+            let task = registry
+                .tasks
+                .get_mut(id)
+                .expect("finishing shell is registered");
+            if matches!(&state, ShellTaskState::Killed { reason } if reason == "cancelled") {
+                task.observed = true;
+            }
+            task.state = state.clone();
+            Arc::clone(&task.changed)
+        };
+        let committed = recorded.is_ok();
+        self.publish_end(id, recorded);
+        changed.notify_waiters();
         if !committed {
             return;
         }
         self.deliver(SessionShellOutcome {
             task_id: id.to_owned(),
-            command: task.command.clone(),
+            command,
             state,
             duration_ms,
             output_bytes,
@@ -366,7 +418,7 @@ impl ToolShellTasks for SessionShellTasks {
         let task = state
             .tasks
             .get_mut(id)
-            .filter(|task| task.background)
+            .filter(|task| task.background.is_some())
             .ok_or_else(|| anyhow!("unknown background task: {id}"))?;
         let chunk = task.handle.output(task.state.clone(), offset, max_bytes)?;
         if task.state.is_terminal() {
@@ -386,7 +438,7 @@ impl ToolShellTasks for SessionShellTasks {
             let task = state
                 .tasks
                 .get_mut(id)
-                .filter(|task| task.background)
+                .filter(|task| task.background.is_some())
                 .ok_or_else(|| anyhow!("unknown background task: {id}"))?;
             task.waiters += 1;
             Wait {
