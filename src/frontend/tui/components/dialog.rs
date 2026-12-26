@@ -136,22 +136,6 @@ fn render_rename_dialog(
     theme: Theme,
     dialog: &DialogState,
 ) {
-    let width = 60.min(area.width.saturating_sub(2)).max(1);
-    let height = 9.min(area.height.saturating_sub(2)).max(1);
-    let dialog_area = Rect::new(
-        area.x + area.width.saturating_sub(width) / 2,
-        area.y + area.height.saturating_sub(height) / 2,
-        width,
-        height,
-    );
-    frame.render_widget(Clear, dialog_area);
-    frame.render_widget(Block::default().style(theme.elevated_style()), dialog_area);
-
-    let inner = dialog_area.inner(Margin::new(3, 2));
-    if inner.is_empty() {
-        return;
-    }
-
     let query = if dialog.query.is_empty() {
         Line::from(Span::styled(
             state.t("dialog.rename_placeholder"),
@@ -163,23 +147,75 @@ fn render_rename_dialog(
             Span::styled("▌", accent_style(theme)),
         ])
     };
-    let lines = vec![
-        Line::from(Span::styled(
-            dialog.title.clone(),
-            dialog_title_style(theme),
-        )),
-        Line::default(),
-        query,
-        Line::default(),
-        Line::from(vec![
-            Span::styled("Enter", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.confirm")), muted_style(theme)),
-            Span::styled(theme.separator_style.wide(), muted_style(theme)),
-            Span::styled("Esc", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.cancel")), muted_style(theme)),
-        ]),
-    ];
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    render_name_dialog(frame, state, area, theme, &dialog.title, query, None);
+}
+
+pub(super) fn render_name_dialog(
+    frame: &mut Frame<'_>,
+    state: &TuiState,
+    area: Rect,
+    theme: Theme,
+    title: &str,
+    query: Line<'_>,
+    hint: Option<Line<'_>>,
+) {
+    let width = 60.min(area.width.saturating_sub(2)).max(1);
+    let height = (if hint.is_some() { 12 } else { 9 })
+        .min(area.height.saturating_sub(2))
+        .max(1);
+    let dialog_area = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, dialog_area);
+    frame.render_widget(Block::default().style(theme.elevated_style()), dialog_area);
+
+    let inner = dialog_area.inner(Margin::new(3, if height < 9 { 1 } else { 2 }));
+    if inner.is_empty() {
+        return;
+    }
+
+    let mut lines = vec![Line::styled(title.to_owned(), dialog_title_style(theme))];
+    if inner.height >= 5 {
+        lines.push(Line::default())
+    }
+    lines.push(query);
+    let next = if hint.is_some() {
+        "config.provider_next"
+    } else {
+        "ui.confirm"
+    };
+    if let Some(hint) = hint
+        && inner.height > 5
+    {
+        lines.push(Line::default());
+        lines.push(hint);
+    }
+    if inner.height >= 5 {
+        lines.push(Line::default())
+    }
+    let footer = Line::from(vec![
+        Span::styled("Enter", accent_style(theme)),
+        Span::styled(format!(" {}", state.t(next)), muted_style(theme)),
+        Span::styled(theme.separator_style.wide(), muted_style(theme)),
+        Span::styled("Esc", accent_style(theme)),
+        Span::styled(format!(" {}", state.t("ui.cancel")), muted_style(theme)),
+    ]);
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }),
+        Rect::new(
+            inner.x,
+            inner.y,
+            inner.width,
+            inner.height.saturating_sub(1),
+        ),
+    );
+    frame.render_widget(
+        Paragraph::new(footer),
+        Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
+    );
     picker::render_three_sided_frame(frame, dialog_area, theme);
 }
 

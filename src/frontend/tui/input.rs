@@ -48,6 +48,9 @@ pub enum InputAction {
     ConfigCollapse,
     ConfigListAppend,
     ConfigListRemove,
+    ConfigFocus,
+    ConfigReview,
+    ConfigSetDefault,
     ConfigNextTab,
     ConfigPrevTab,
     ConfigStartSearch,
@@ -159,11 +162,25 @@ fn config_editor_key_action(state: &TuiState, key: KeyEvent) -> InputAction {
             _ => InputAction::NoOp,
         };
     }
+    if state.dialog().is_some_and(|d| d.config_nav) {
+        return match key.code {
+            KeyCode::Up | KeyCode::BackTab => InputAction::ConfigPrevTab,
+            KeyCode::Down => InputAction::ConfigNextTab,
+            KeyCode::Enter | KeyCode::Right | KeyCode::Tab => InputAction::ConfigFocus,
+            KeyCode::Esc => InputAction::DialogCancel,
+            KeyCode::Char('/') => InputAction::ConfigStartSearch,
+            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                InputAction::ConfigSave
+            }
+            _ => InputAction::NoOp,
+        };
+    }
     if let Some(dialog) = state
         .dialog()
         .filter(|dialog| dialog.config_expanded.is_some())
     {
-        let editable_list = dialog.config_detail_target.is_none()
+        let editable_list = dialog.config_panel.is_none()
+            && dialog.config_detail_target.is_none()
             && dialog
                 .config_expanded
                 .and_then(|index| dialog.config_fields.get(index))
@@ -173,9 +190,23 @@ fn config_editor_key_action(state: &TuiState, key: KeyEvent) -> InputAction {
             KeyCode::Down => InputAction::DialogNext,
             KeyCode::Enter => InputAction::DialogAccept,
             KeyCode::Left | KeyCode::Esc => InputAction::ConfigCollapse,
+            KeyCode::Char(' ')
+                if matches!(
+                    dialog.config_panel,
+                    Some(super::state::ConfigPanel::Import(_))
+                ) =>
+            {
+                InputAction::DialogToggle
+            }
             KeyCode::Char('a') if editable_list => InputAction::ConfigListAppend,
             KeyCode::Char('d') | KeyCode::Delete if editable_list => InputAction::ConfigListRemove,
-            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('s')
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(
+                        dialog.config_panel,
+                        None | Some(super::state::ConfigPanel::Changes)
+                    ) =>
+            {
                 InputAction::ConfigSave
             }
             _ => InputAction::NoOp,
@@ -188,7 +219,39 @@ fn config_editor_key_action(state: &TuiState, key: KeyEvent) -> InputAction {
         KeyCode::Up => InputAction::DialogPrev,
         KeyCode::Down => InputAction::DialogNext,
         KeyCode::Right | KeyCode::Enter => InputAction::DialogAccept,
-        KeyCode::Tab => InputAction::ConfigNextTab,
+        KeyCode::Tab if searching => InputAction::ConfigNextTab,
+        KeyCode::Tab => InputAction::ConfigFocus,
+        KeyCode::Left
+            if !searching
+                && state
+                    .dialog()
+                    .is_some_and(|d| d.config_path == d.config_tab.root_path()) =>
+        {
+            InputAction::ConfigFocus
+        }
+        KeyCode::Left if !searching => InputAction::DialogCancel,
+        KeyCode::Char(' ') if !searching => InputAction::DialogAccept,
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            InputAction::ConfigReview
+        }
+        KeyCode::Delete => InputAction::ConfigListRemove,
+        KeyCode::Backspace
+            if !searching
+                && !has_non_shift_modifiers(key.modifiers)
+                && state.dialog().and_then(|d| d.config_entry()).is_some() =>
+        {
+            InputAction::ConfigListRemove
+        }
+        KeyCode::Char('d')
+            if !searching
+                && state
+                    .dialog()
+                    .and_then(|d| d.config_entry())
+                    .and_then(super::state::ConfigFieldRef::default_target)
+                    .is_some() =>
+        {
+            InputAction::ConfigSetDefault
+        }
         KeyCode::BackTab => InputAction::ConfigPrevTab,
         KeyCode::Esc if searching => InputAction::ConfigCancelSearch,
         KeyCode::Esc => InputAction::DialogCancel,

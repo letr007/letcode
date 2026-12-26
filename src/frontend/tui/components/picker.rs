@@ -19,7 +19,10 @@ use crate::frontend::tui::{
 
 const PICKER_MIN_WIDTH: u16 = 64;
 const PICKER_MAX_WIDTH: u16 = 96;
-const MAX_DESCRIPTION_ROWS: u16 = 4;
+mod config;
+#[cfg(test)]
+use config::render_config_footer;
+use config::{render_config_editor, render_config_row};
 const PICKER_MIN_HEIGHT: u16 = 18;
 const PICKER_MAX_HEIGHT: u16 = 28;
 // Right-aligned details (session timestamps, status labels) never squeeze the row's
@@ -36,19 +39,34 @@ pub fn render_picker(
     theme: Theme,
     dialog: &DialogState,
 ) {
-    let picker_area = centered_picker_area(area);
+    if dialog.kind == DialogKind::ConfigEditor
+        && let Some(edit) = state.config_edit.as_ref()
+        && matches!(&edit.field, ConfigFieldRef::NewEntry(table) if table == "providers")
+    {
+        config::render_provider_name(frame, state, area, theme, dialog, edit);
+        return;
+    }
+    let picker_area = if dialog.kind == DialogKind::ConfigEditor {
+        let w = area.width.saturating_sub(2).min(PICKER_MAX_WIDTH);
+        let h = area.height.saturating_sub(2).min(PICKER_MAX_HEIGHT);
+        Rect::new(
+            area.x + (area.width - w) / 2,
+            area.y + (area.height - h) / 2,
+            w,
+            h,
+        )
+    } else {
+        centered_picker_area(area)
+    };
     frame.render_widget(Clear, picker_area);
     frame.render_widget(Block::default().style(theme.elevated_style()), picker_area);
 
-    let inner = if theme.frame_style.is_framed() {
+    let inner = if dialog.kind == DialogKind::ConfigEditor && picker_area.height < 16 {
+        picker_area.inner(Margin::new(2, u16::from(picker_area.height >= 6)))
+    } else if theme.frame_style.is_framed() {
         picker_area.inner(Margin::new(2, 1))
     } else {
-        let vertical_margin = if dialog.kind == DialogKind::ConfigEditor && picker_area.height < 9 {
-            1
-        } else {
-            2
-        };
-        picker_area.inner(Margin::new(3, vertical_margin))
+        picker_area.inner(Margin::new(3, 2))
     };
     if inner.is_empty() {
         return;
@@ -59,7 +77,6 @@ pub fn render_picker(
         render_three_sided_frame(frame, picker_area, theme);
         return;
     }
-
     if dialog.kind == DialogKind::HistoryTree
         && dialog.detail_focused
         && let Some(item) = dialog.selected_item()
@@ -201,135 +218,6 @@ pub fn render_picker(
     }
 
     render_three_sided_frame(frame, picker_area, theme);
-}
-
-fn render_config_editor(
-    frame: &mut Frame<'_>,
-    state: &mut TuiState,
-    inner: Rect,
-    theme: Theme,
-    dialog: &DialogState,
-) {
-    let confirming = dialog.config_close_selected.is_some();
-    let title = if confirming {
-        state.t("config.unsaved")
-    } else {
-        let breadcrumb = config_breadcrumb(state, dialog);
-        if breadcrumb.is_empty() {
-            dialog.title.clone()
-        } else {
-            format!("{}  ›  {breadcrumb}", dialog.title)
-        }
-    };
-    render_header(
-        frame,
-        Rect::new(inner.x, inner.y, inner.width, 1),
-        theme,
-        &title,
-    );
-    let footer_y = inner.bottom().saturating_sub(1);
-    let gap = u16::from(inner.height >= 12);
-    let mut y = inner.y.saturating_add(1);
-    if !confirming {
-        render_config_tabs(
-            frame,
-            Rect::new(inner.x, y, inner.width, 1),
-            theme,
-            state,
-            dialog,
-        );
-        y = y.saturating_add(1).saturating_add(gap);
-    } else {
-        y = y.saturating_add(gap);
-    }
-    let expanded = dialog.config_expanded.is_some();
-    let search = !confirming
-        && !expanded
-        && state.config_edit.is_none()
-        && (dialog.config_searching || !dialog.query.is_empty());
-    let body_rows = if confirming {
-        3
-    } else if expanded {
-        1
-    } else {
-        2
-    };
-    let reserved = body_rows + u16::from(search) + gap * 2;
-    let description = dialog.config_error.as_deref().or(if confirming {
-        None
-    } else {
-        dialog.description.as_deref()
-    });
-    if let Some(description) = description {
-        let lines = wrap_text_to_width(description, inner.width as usize);
-        let height = (lines.len().min(MAX_DESCRIPTION_ROWS as usize) as u16)
-            .min(footer_y.saturating_sub(y).saturating_sub(reserved));
-        if height > 0 {
-            let style = if dialog.config_error.is_some() {
-                theme.error_style()
-            } else {
-                theme.elevated_style()
-            };
-            frame.render_widget(
-                Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>()).style(style),
-                Rect::new(inner.x, y, inner.width, height),
-            );
-            y = y.saturating_add(height).saturating_add(gap);
-        }
-    }
-    if search && footer_y.saturating_sub(y) > body_rows {
-        render_search(
-            frame,
-            Rect::new(inner.x, y, inner.width, 1),
-            theme,
-            state,
-            dialog,
-        );
-        y = y.saturating_add(1).saturating_add(gap);
-    }
-    let body = Rect::new(inner.x, y, inner.width, footer_y.saturating_sub(y));
-    if let Some(selected) = dialog.config_close_selected {
-        let rows = body.height as usize;
-        let start = selected
-            .saturating_add(1)
-            .saturating_sub(rows)
-            .min(3usize.saturating_sub(rows));
-        for (index, key) in [
-            "config.save_and_close",
-            "config.discard_and_close",
-            "config.continue_editing",
-        ]
-        .into_iter()
-        .enumerate()
-        .skip(start)
-        .take(rows)
-        {
-            let style = if index == selected {
-                selected_item_style(theme)
-            } else {
-                item_style(theme)
-            };
-            let marker = if index == selected { "● " } else { "  " };
-            let row = Rect::new(body.x, body.y + (index - start) as u16, body.width, 1);
-            frame.render_widget(Block::default().style(style), row);
-            frame.render_widget(
-                Paragraph::new(format!("{marker}{}", state.t(key))).style(style),
-                row,
-            );
-        }
-    } else if expanded {
-        render_config_split_body(frame, body, theme, state, dialog);
-    } else {
-        render_picker_body(frame, body, theme, state, dialog);
-    }
-    if footer_y > inner.y {
-        render_config_footer(
-            frame,
-            Rect::new(inner.x, footer_y, inner.width, 1),
-            theme,
-            state,
-        );
-    }
 }
 
 pub(super) fn render_three_sided_frame(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
@@ -589,9 +477,9 @@ fn render_picker_body(
                         row,
                         theme,
                         item,
-                        selected,
+                        selected && !dialog.config_nav,
                         dialog.config_fields.get(index),
-                        state.config_edit.as_ref(),
+                        state,
                     ),
                 }
             }
@@ -601,6 +489,7 @@ fn render_picker_body(
 
     if !rendered_any && y < area.bottom() {
         let empty_label = match dialog.kind {
+            DialogKind::ConfigEditor => state.t("config.search_empty"),
             DialogKind::LanguagePicker => state.t("language.no_match"),
             DialogKind::SessionPicker => match dialog.session_scope {
                 SessionPickerScope::Workspace => state.t("dialog.no_workspace_sessions"),
@@ -681,116 +570,6 @@ fn render_expert_model_picker_footer(
         Span::styled("Esc", accent_style(theme)),
         Span::styled(format!(" {}", state.t("ui.back")), muted_style(theme)),
     ];
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(theme.elevated_style()),
-        area,
-    );
-}
-
-fn render_config_footer(frame: &mut Frame<'_>, area: Rect, theme: Theme, state: &TuiState) {
-    let Some(dialog) = state.dialog() else {
-        return;
-    };
-    let confirming = dialog.config_close_selected.is_some();
-    let editing = state.config_edit.is_some();
-    let expanded = dialog.config_expanded.is_some();
-    let list_content = dialog.config_detail_target.is_none()
-        && dialog.config_expanded.is_some_and(|index| {
-            matches!(
-                dialog.config_fields.get(index),
-                Some(ConfigFieldRef::List(_))
-            )
-        });
-    let mut hints = if confirming || editing {
-        vec![
-            (
-                "Enter",
-                state.t(if confirming {
-                    "ui.select"
-                } else {
-                    "ui.confirm"
-                }),
-            ),
-            ("Esc", state.t("ui.cancel")),
-        ]
-    } else {
-        vec![
-            ("Ctrl-S", state.t("ui.save")),
-            (
-                "Esc",
-                state.t(if dialog.config_searching || !dialog.query.is_empty() {
-                    "ui.cancel"
-                } else if expanded {
-                    "ui.collapse"
-                } else if dialog.config_path.is_empty() && dialog.config_tab == ConfigTab::Overview
-                {
-                    "ui.close"
-                } else {
-                    "ui.back"
-                }),
-            ),
-            (
-                "Enter",
-                state.t(if expanded && !list_content {
-                    "ui.select"
-                } else {
-                    "ui.edit"
-                }),
-            ),
-        ]
-    };
-    if !confirming && !editing && list_content {
-        hints.push(("a", state.t("ui.add")));
-        hints.push(("d", state.t("ui.remove")));
-    }
-    if !confirming && !editing && !expanded && !dialog.config_searching && dialog.query.is_empty() {
-        hints.push(("/", state.t("ui.search")));
-        hints.push(("Tab", state.t("ui.switch_tab")));
-        hints.push(("r", state.t("ui.reset")));
-    }
-    if !editing {
-        hints.push(("↑/↓", state.t("ui.navigate")));
-        if expanded && !confirming {
-            hints.push(("←", state.t("ui.collapse")));
-        }
-    }
-    let separator = theme.separator_style.wide();
-    let core_width = hints
-        .iter()
-        .take(2)
-        .map(|(key, label)| display_width(key) + 1 + display_width(label))
-        .sum::<usize>()
-        + display_width(separator);
-    let mut spans = Vec::new();
-    let mut width = 0;
-    let unsaved = state.t("config.unsaved");
-    let unsaved_width = display_width("● ") + display_width(&unsaved);
-    if dialog.config_dirty
-        && !editing
-        && !confirming
-        && unsaved_width + display_width(separator) + core_width <= area.width as usize
-    {
-        spans.push(Span::styled("● ", accent_style(theme)));
-        spans.push(Span::styled(unsaved, muted_style(theme)));
-        width = unsaved_width;
-    }
-    for (index, (key, label)) in hints.into_iter().enumerate() {
-        let hint_width = display_width(key) + 1 + display_width(&label);
-        let separator_width = if spans.is_empty() {
-            0
-        } else {
-            display_width(separator)
-        };
-        if index >= 2 && width + separator_width + hint_width > area.width as usize {
-            break;
-        }
-        if !spans.is_empty() {
-            spans.push(Span::styled(separator, muted_style(theme)));
-        }
-        spans.push(Span::styled(key, accent_style(theme)));
-        spans.push(Span::styled(format!(" {label}"), muted_style(theme)));
-        width += separator_width + hint_width;
-    }
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(theme.elevated_style()),
         area,
@@ -1054,8 +833,8 @@ fn picker_entries<'a>(dialog: &'a DialogState, body_width: u16) -> Vec<PickerEnt
                 | DialogKind::SessionPicker
                 | DialogKind::HistoryTree
                 | DialogKind::ContextPicker
-                | DialogKind::ConfigEditor
-        ) {
+        ) || (dialog.kind == DialogKind::ConfigEditor && item.section.is_some())
+        {
             let section = item.section.as_deref().unwrap_or_else(|| {
                 if dialog.kind == DialogKind::HistoryTree {
                     "Branches"
@@ -1106,6 +885,28 @@ fn agent_model_text_width(body_width: u16) -> u16 {
     body_width
         .saturating_sub(2)
         .saturating_sub(AGENT_MODEL_INDENT)
+}
+
+pub(super) fn render_navigation_row(
+    frame: &mut Frame<'_>,
+    row_area: Rect,
+    theme: Theme,
+    label: &str,
+    selected: bool,
+    focused: bool,
+) {
+    let style = if selected && focused {
+        selected_item_style(theme)
+    } else if selected {
+        item_style(theme).add_modifier(Modifier::BOLD)
+    } else {
+        item_style(theme)
+    };
+    frame.render_widget(Block::default().style(style), row_area);
+    frame.render_widget(
+        Paragraph::new(format!("{}{}", if selected { "● " } else { "  " }, label)).style(style),
+        row_area.inner(Margin::new(1, 0)),
+    );
 }
 
 fn render_section_heading(
@@ -1171,303 +972,6 @@ fn render_model_row(
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)).style(row_style), content);
-}
-
-fn render_config_split_body(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    theme: Theme,
-    state: &mut TuiState,
-    dialog: &DialogState,
-) {
-    if area.width < 50 {
-        render_config_detail(frame, area, theme, dialog, state.config_edit.as_ref());
-        return;
-    }
-    let [list_area, gap_area, detail_area] = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(52),
-            Constraint::Length(2),
-            Constraint::Percentage(46),
-        ])
-        .split(area)
-        .as_ref()
-        .try_into()
-        .unwrap_or([
-            area,
-            Rect::new(area.x, area.y, 0, 0),
-            Rect::new(area.x, area.y, 0, 0),
-        ]);
-
-    render_picker_body(frame, list_area, theme, state, dialog);
-    frame.render_widget(Block::default().style(theme.elevated_style()), gap_area);
-    render_config_detail(
-        frame,
-        detail_area,
-        theme,
-        dialog,
-        state.config_edit.as_ref(),
-    );
-}
-
-fn render_config_detail(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    theme: Theme,
-    dialog: &DialogState,
-    edit: Option<&ConfigEditState>,
-) {
-    if area.is_empty() {
-        return;
-    }
-    let rows = area.height as usize;
-    let start = dialog
-        .config_detail_selected
-        .saturating_add(1)
-        .saturating_sub(rows)
-        .min(dialog.config_detail_items.len().saturating_sub(rows));
-    for (index, item) in dialog
-        .config_detail_items
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(rows)
-    {
-        let row = area.y.saturating_add((index - start) as u16);
-        let selected = index == dialog.config_detail_selected;
-        let row_style = if selected {
-            selected_item_style(theme)
-        } else {
-            item_style(theme)
-        };
-        let row_area = Rect::new(area.x, row, area.width, 1);
-        frame.render_widget(Block::default().style(row_style), row_area);
-        let marker = if selected { "● " } else { "  " };
-        let editing = edit.filter(|edit| {
-            matches!(&edit.field, ConfigFieldRef::ListItem(_, selected) if *selected == index)
-        });
-        let spans = if let Some(edit) = editing {
-            let marker = if area.width < 4 { "" } else { marker };
-            let width = area.width.saturating_sub(1) as usize - display_width(marker);
-            vec![
-                Span::styled(marker, row_style),
-                Span::styled(config_edit_text(edit, width), row_style),
-            ]
-        } else {
-            vec![
-                Span::styled(marker, row_style),
-                Span::styled(item.label.clone(), row_style),
-            ]
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(spans)).style(row_style),
-            Rect::new(
-                row_area.x.saturating_add(1),
-                row,
-                row_area.width.saturating_sub(1),
-                1,
-            ),
-        );
-    }
-}
-
-fn config_edit_text(edit: &ConfigEditState, width: usize) -> String {
-    if width == 0 {
-        return String::new();
-    }
-    let (before, after) = edit.buffer.split_at(edit.cursor.min(edit.buffer.len()));
-    let before = before
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t");
-    let after = after
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t");
-    let after_width = display_width(&after).min(width / 3);
-    let before_width = width.saturating_sub(1 + after_width);
-    let mut used = 0;
-    let mut start = before.len();
-    for (index, grapheme) in before.grapheme_indices(true).rev() {
-        let next = used + display_width(grapheme);
-        if next > before_width {
-            break;
-        }
-        used = next;
-        start = index;
-    }
-    let mut text = format!("{}▏", &before[start..]);
-    used += 1;
-    for grapheme in after.graphemes(true) {
-        let next = used + display_width(grapheme);
-        if next > width {
-            break;
-        }
-        used = next;
-        text.push_str(grapheme);
-    }
-    text
-}
-
-fn config_breadcrumb(state: &TuiState, dialog: &DialogState) -> String {
-    if dialog.config_searching || !dialog.query.is_empty() {
-        let search = state.t("ui.search");
-        if dialog.query.is_empty() {
-            return search;
-        }
-        return format!("{search} {}", dialog.query);
-    }
-    let root = dialog.config_tab.root_path();
-    let matches_root = dialog.config_path.len() >= root.len()
-        && root
-            .iter()
-            .zip(dialog.config_path.iter())
-            .all(|(expected, actual)| *expected == actual.as_str());
-    let rest = if matches_root {
-        &dialog.config_path[root.len()..]
-    } else {
-        &dialog.config_path[..]
-    };
-    let mut parts = vec![state.t(dialog.config_tab.label_key())];
-    parts.extend(rest.iter().cloned());
-    parts.join(" › ")
-}
-
-fn render_config_tabs(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    theme: Theme,
-    state: &TuiState,
-    dialog: &DialogState,
-) {
-    let labels = ConfigTab::ALL.map(|tab| state.t(tab.label_key()));
-    let slot_width = labels
-        .iter()
-        .map(|label| display_width(label))
-        .max()
-        .unwrap_or(0)
-        + 2;
-    let mut spans = Vec::new();
-    for (tab, label) in ConfigTab::ALL.into_iter().zip(labels) {
-        let padding = slot_width.saturating_sub(display_width(&label));
-        let left = padding / 2;
-        let right = padding - left;
-        let text = format!("{}{}{}", " ".repeat(left), label, " ".repeat(right));
-        let style = if tab == dialog.config_tab {
-            theme.selection_style().add_modifier(Modifier::BOLD)
-        } else {
-            muted_style(theme)
-        };
-        spans.push(Span::styled(text, style));
-    }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(theme.elevated_style()),
-        area,
-    );
-}
-
-fn render_config_row(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    theme: Theme,
-    item: &DialogItem,
-    selected: bool,
-    field: Option<&ConfigFieldRef>,
-    edit: Option<&ConfigEditState>,
-) {
-    let row_style = if selected {
-        selected_item_style(theme)
-    } else {
-        item_style(theme)
-    };
-    frame.render_widget(Block::default().style(row_style), area);
-
-    let content = area.inner(Margin::new(1, 0));
-    if content.is_empty() {
-        return;
-    }
-
-    let editing = edit.filter(|edit| {
-        field == Some(&edit.field)
-            || matches!((field, &edit.field), (Some(ConfigFieldRef::Choice(path)), ConfigFieldRef::Field(edit_path)) if path == edit_path)
-    });
-    if let Some(edit) = editing {
-        let marker = if content.width < 4 {
-            ""
-        } else if selected {
-            "● "
-        } else {
-            "  "
-        };
-        let available = content.width as usize - display_width(marker);
-        let label_width = display_width(&item.label).min(available.saturating_sub(3) / 3);
-        let label = truncate_display_width(&item.label, label_width);
-        let prefix = if label.is_empty() {
-            String::new()
-        } else {
-            format!("{label}  ")
-        };
-        let text = config_edit_text(edit, available.saturating_sub(display_width(&prefix)));
-        frame.render_widget(
-            Paragraph::new(format!("{marker}{prefix}{text}")).style(row_style),
-            content,
-        );
-        return;
-    }
-    let affordance = item.right_detail.as_deref().unwrap_or("");
-    let right_width =
-        (display_width(affordance) as u16).min(content.width.saturating_sub(MIN_LEFT_LABEL_WIDTH));
-    let left_width = content.width.saturating_sub(right_width.saturating_add(2));
-    let left_area = Rect::new(content.x, content.y, left_width, content.height);
-    let right_area = Rect::new(
-        content.right().saturating_sub(right_width),
-        content.y,
-        right_width,
-        content.height,
-    );
-
-    let marker = if selected {
-        "● "
-    } else if item.modified {
-        "• "
-    } else {
-        "  "
-    };
-    let mut spans = vec![
-        Span::styled(marker, row_style),
-        Span::styled(item.label.clone(), row_style),
-    ];
-    if let Some(detail) = &item.detail {
-        spans.push(Span::styled("  ", row_style));
-        spans.push(Span::styled(
-            detail.clone(),
-            if selected {
-                selected_muted_style(theme)
-            } else {
-                muted_style(theme)
-            },
-        ));
-    }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(row_style),
-        left_area,
-    );
-
-    if right_width > 0 {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                affordance.to_string(),
-                if selected {
-                    selected_item_style(theme)
-                } else {
-                    muted_style(theme)
-                },
-            )))
-            .style(row_style),
-            right_area,
-        );
-    }
 }
 
 fn render_permission_row(

@@ -637,7 +637,7 @@
         "protocol": { "$ref": "#/definitions/protocol" },
         "model_override": {
           "type": "string",
-          "description": "Wire model id sent upstream when it differs from the configuration key."
+          "description": "Model ID sent to the provider when it differs from the local key. For IDs like org/model, use a local key such as org-model and put the original ID here."
         },
         "transport": {
           "description": "Per-model transport overrides.",

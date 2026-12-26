@@ -51,6 +51,7 @@ pub use registry::*;
 pub use request::*;
 pub use retry::retry_hint_from_headers;
 pub use route::{ResolvedModelRoute, ResolvedProvider, ResolvedRuntimeCatalog};
+pub(crate) use route_config::validate_config_identifier;
 pub use route_config::{
     ProviderReviewerBackend, RuntimeCacheConfig, RuntimeCapabilities, RuntimeConfig,
     RuntimeConfigError, RuntimeGenerationConfig, RuntimeGenerationDefaults, RuntimeModelConfig,

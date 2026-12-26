@@ -1,7 +1,7 @@
 use super::*;
 
 impl TuiRuntime {
-    pub(super) fn show_display_dialog(&mut self) -> Result<Option<SubmittedCommand>> {
+    pub(super) fn display_picker(&self) -> DialogState {
         let mut dialog = DialogState::new(
             DialogKind::DisplayPicker,
             self.state.t("runtime.display_title"),
@@ -35,6 +35,11 @@ impl TuiRuntime {
             DisplayMode::Standard => 2,
             DisplayMode::Full => 3,
         };
+        dialog
+    }
+
+    pub(super) fn show_display_dialog(&mut self) -> Result<Option<SubmittedCommand>> {
+        let dialog = self.display_picker();
         self.state.open_dialog(dialog);
         Ok(Some(SubmittedCommand::LocalOnly))
     }

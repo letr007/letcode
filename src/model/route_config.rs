@@ -791,13 +791,14 @@ fn validate_generation_defaults(
     Ok(())
 }
 
-fn validate_config_identifier(value: &str) -> Result<(), String> {
-    if value.is_empty()
-        || value.len() > 128
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
-    {
+pub(super) const CONFIG_ID_LIMIT: usize = 128;
+
+pub(super) fn config_id_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.')
+}
+
+pub(crate) fn validate_config_identifier(value: &str) -> Result<(), String> {
+    if value.is_empty() || value.len() > CONFIG_ID_LIMIT || !value.chars().all(config_id_char) {
         return Err("must be 1-128 ASCII letters, digits, '-', '_', or '.'".into());
     }
     Ok(())

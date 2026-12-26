@@ -1,7 +1,7 @@
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Margin, Rect},
-    style::{Color, Modifier},
+    style::Color,
     text::{Line, Span},
     widgets::{Block, Clear, Paragraph},
 };
@@ -194,23 +194,14 @@ fn render_contents(frame: &mut Frame<'_>, help: &HelpState, area: Rect, theme: T
         .enumerate()
     {
         let selected = index == help.selected;
-        let style = if selected && help.contents_focused {
-            picker::selected_item_style(theme)
-        } else if selected {
-            picker::item_style(theme).add_modifier(Modifier::BOLD)
-        } else {
-            picker::item_style(theme)
-        };
         let row_area = Rect::new(area.x, area.y + row as u16, area.width, 1);
-        frame.render_widget(Block::default().style(style), row_area);
-        frame.render_widget(
-            Paragraph::new(format!(
-                "{}{}",
-                if selected { "● " } else { "  " },
-                chapter.title
-            ))
-            .style(style),
-            row_area.inner(Margin::new(1, 0)),
+        picker::render_navigation_row(
+            frame,
+            row_area,
+            theme,
+            &chapter.title,
+            selected,
+            help.contents_focused,
         );
     }
 }

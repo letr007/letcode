@@ -157,26 +157,26 @@ pub fn default_value(path: &[&str]) -> Option<toml_edit::Item> {
     item_from_schema(root, node)
 }
 
-pub fn default_display(path: &[&str]) -> Option<String> {
-    match default_value(path)? {
-        toml_edit::Item::Value(value) => value_display(&value),
-        _ => None,
-    }
+pub(crate) fn declared_default(path: &[&str]) -> Option<String> {
+    let root = schema()?;
+    let node = path
+        .iter()
+        .try_fold(root, |node, key| child_node(root, node, key))?;
+    enum_member_display(node.get("default")?)
 }
 
-fn value_display(value: &toml_edit::Value) -> Option<String> {
-    match value {
-        toml_edit::Value::String(text) => Some(text.value().to_string()),
-        toml_edit::Value::Integer(number) => Some(number.value().to_string()),
-        toml_edit::Value::Float(number) => Some(number.value().to_string()),
-        toml_edit::Value::Boolean(flag) => Some(flag.value().to_string()),
-        toml_edit::Value::Array(values) => Some(
-            values
-                .iter()
-                .filter_map(value_display)
-                .collect::<Vec<_>>()
-                .join(", "),
-        ),
+pub(crate) fn field_kind(path: &[&str]) -> Option<super::ConfigEntryKind> {
+    use super::ConfigEntryKind;
+    let root = schema()?;
+    let node = path
+        .iter()
+        .try_fold(root, |node, key| child_node(root, node, key))?;
+    match node.get("type")?.as_str()? {
+        "string" => Some(ConfigEntryKind::Text),
+        "integer" => Some(ConfigEntryKind::Integer),
+        "number" => Some(ConfigEntryKind::Float),
+        "boolean" => Some(ConfigEntryKind::Bool),
+        "array" => Some(ConfigEntryKind::Array),
         _ => None,
     }
 }

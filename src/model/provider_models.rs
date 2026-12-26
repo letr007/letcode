@@ -15,6 +15,31 @@ pub(crate) struct RemoteModel {
     pub display_name: Option<String>,
 }
 
+impl RemoteModel {
+    pub(crate) fn config_key(&self, reserved: &mut std::collections::HashSet<String>) -> String {
+        use super::route_config::{CONFIG_ID_LIMIT, config_id_char};
+        let base: String = self
+            .id
+            .chars()
+            .take(CONFIG_ID_LIMIT)
+            .map(|ch| if config_id_char(ch) { ch } else { '-' })
+            .collect();
+        if base == self.id {
+            return base;
+        }
+        let mut key = base.clone();
+        let mut n = 2;
+        while !reserved.insert(key.clone()) {
+            let suffix = format!("-{n}");
+            key = base.clone();
+            key.truncate(CONFIG_ID_LIMIT - suffix.len());
+            key.push_str(&suffix);
+            n += 1;
+        }
+        key
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Listing {
     OpenAi,

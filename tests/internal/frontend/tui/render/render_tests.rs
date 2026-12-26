@@ -1019,17 +1019,23 @@ fn config_tabs_keep_positions_when_the_selection_changes() {
         dialog.config_tab = tab;
         state.open_dialog(dialog);
         let screen = config_screen_rows(&mut state, 100, 24);
-        rows.push(
+        rows.push(ConfigTab::ALL.map(|category| {
+            let name = state.t(category.label_key());
             screen
-                .into_iter()
-                .find(|row| row.contains("Overview") && row.contains("Advanced"))
-                .expect("tab row"),
-        );
+                .iter()
+                .enumerate()
+                .find_map(|(y, line)| {
+                    let (nav, _) = line.split_once('│')?;
+                    nav.find(&name).map(|x| (display_width(&nav[..x]), y))
+                })
+                .expect("category")
+        }));
     }
 
     assert!(rows.windows(2).all(|pair| pair[0] == pair[1]), "{rows:?}");
 }
 
+#[test]
 fn config_editor_renders_grouped_fields_and_footer() {
     let mut state = TuiState::default();
     let items = vec![
@@ -1058,7 +1064,7 @@ fn config_editor_renders_grouped_fields_and_footer() {
 
     assert!(rendered.contains("Provider"), "{rendered}");
     assert!(rendered.contains("Permission"), "{rendered}");
-    assert!(rendered.contains("Overview"), "{rendered}");
+    assert!(rendered.contains("Models & reasoning"), "{rendered}");
     assert!(rendered.contains("Providers"), "{rendered}");
     assert!(rendered.contains("Enter"), "{rendered}");
 }

@@ -30,7 +30,7 @@ pub(crate) use permissions::jev_review_for_route;
 pub use permissions::{JevReviewConfig, PermissionMode, PermissionsConfig};
 pub(crate) use persistence::{
     ConfigConflict, ConfigDocument, acquire_config_lock, read_config_document, replace_file,
-    resolve_config_target, save_config_document, update_config_document,
+    resolve_config_target, save_config_document, sensitive_field, update_config_document,
 };
 #[allow(unused_imports)]
 pub use persistence::{
@@ -41,9 +41,10 @@ pub use persistence::{
 };
 #[cfg(test)]
 pub use schema::schema_keys;
+pub(crate) use schema::{declared_default, field_kind};
 pub use schema::{
-    default_display, default_value, entry_tables, field_enum, field_is_array, field_schema,
-    schema_properties, table_accepts_entries,
+    default_value, entry_tables, field_enum, field_is_array, field_schema, schema_properties,
+    table_accepts_entries,
 };
 pub(crate) use schema_gen::{SCHEMA_FILE, generate_schema};
 pub use server::ServerConfig;

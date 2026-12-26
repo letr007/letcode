@@ -7070,7 +7070,10 @@ fn config_editor_overview_summarizes_the_active_configuration() {
     assert_eq!(item("permissions").detail.as_deref(), Some("yolo"));
     assert_eq!(item("subagents").detail.as_deref(), Some("swarm"));
     assert_eq!(item("mcp").detail.as_deref(), Some("2 total · 1 enabled"));
-    assert_eq!(item("active_provider").section.as_deref(), Some("Common"));
+    assert_eq!(
+        item("active_provider").section.as_deref(),
+        Some("File defaults")
+    );
     assert_eq!(item("providers").section.as_deref(), Some("Manage"));
 }
 
@@ -7097,11 +7100,10 @@ fn config_editor_groups_provider_fields_by_purpose() {
             .find(|item| item.label == label)
             .and_then(|item| item.section.as_deref())
     };
-    assert_eq!(section("protocol"), Some("Basics"));
-    assert_eq!(section("auth"), Some("Authentication"));
-    assert_eq!(section("endpoints"), Some("Connection"));
+    assert_eq!(section("protocol"), Some("Connection"));
+    assert_eq!(section("credential"), Some("Authentication"));
     assert_eq!(section("models"), Some("Models"));
-    assert_eq!(section("retry"), Some("Retry"));
+    assert_eq!(section("retry"), Some("Advanced"));
 }
 
 #[test]
@@ -7400,7 +7402,8 @@ fn config_editor_filters_fields_by_query() {
         .visible_items()
         .map(|(_, item)| item.label.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(visible, ["max_iterations"]);
+    assert_eq!(visible.first(), Some(&"max_iterations"));
+    assert!(visible.contains(&"max_tool_calls"));
 }
 
 #[test]
@@ -7633,11 +7636,7 @@ fn config_editor_hides_swarm_fields_in_expert_mode() {
         runtime
             .handle_input_action(InputAction::Submit)
             .expect("config command is accepted");
-        for _ in 0..4 {
-            runtime
-                .handle_input_action(InputAction::ConfigNextTab)
-                .expect("switch to advanced settings");
-        }
+        runtime.select_config_tab(ConfigTab::Agents);
         enter_config_table(&mut runtime, "subagents");
         let labels = runtime
             .state()
@@ -7862,15 +7861,35 @@ fn config_editor_new_entries_start_from_the_schema() {
             .map(|item| item.label.clone())
             .collect::<Vec<_>>()
     };
-    assert!(config_labels(&runtime).contains(&"beta".to_string()));
-
-    enter_config_table(&mut runtime, "beta");
+    let dialog = runtime.state().dialog().unwrap();
+    assert_eq!(dialog.config_path, ["providers", "beta"]);
+    assert!(!dialog.config_dirty);
     let labels = config_labels(&runtime);
+    assert_eq!(labels[0], "base_url");
+    let fetch = dialog
+        .config_fields
+        .iter()
+        .position(|f| *f == ConfigFieldRef::Action(ConfigAction::Import))
+        .unwrap();
+    assert!(labels[..fetch].iter().any(|label| label == "credential"));
+    runtime
+        .handle_input_action(InputAction::ConfigEditPaste("https://b.invalid/v1".into()))
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::ConfigEditConfirm)
+        .unwrap();
+    assert_eq!(
+        TuiRuntime::config_text(
+            runtime.config_draft.as_ref().unwrap(),
+            &["providers", "beta", "endpoints", "base_url"]
+        )
+        .as_deref(),
+        Some("https://b.invalid/v1")
+    );
     assert!(labels.contains(&"model".to_string()), "{labels:?}");
     assert!(labels.contains(&"auth".to_string()), "{labels:?}");
     assert!(labels.contains(&"endpoints".to_string()), "{labels:?}");
 
-    enter_config_table(&mut runtime, "auth"); // add the optional table
     enter_config_table(&mut runtime, "auth");
     let labels = config_labels(&runtime);
     assert!(labels.contains(&"type".to_string()), "{labels:?}");
@@ -7895,6 +7914,12 @@ fn config_editor_new_entries_start_from_the_schema() {
     runtime
         .handle_input_action(InputAction::DialogAccept)
         .expect("fill the optional field");
+    runtime
+        .handle_input_action(InputAction::ConfigEditInsert('k'))
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::ConfigEditConfirm)
+        .unwrap();
     let dialog = runtime.state().dialog().expect("config dialog");
     let index = dialog
         .items
@@ -8046,6 +8071,168 @@ fn open_editable_config() -> (TuiRuntime, std::path::PathBuf) {
         .handle_input_action(InputAction::Submit)
         .expect("open configuration");
     (runtime, path)
+}
+
+#[test]
+fn config_editor_can_remove_added_keys_and_optional_groups() {
+    let (mut runtime, path) = open_editable_config();
+    for name in ["providers", "alpha", "headers"] {
+        enter_config_table(&mut runtime, name)
+    }
+    for action in [
+        InputAction::DialogAccept,
+        InputAction::ConfigEditPaste("X-Project".into()),
+        InputAction::ConfigEditConfirm,
+    ] {
+        runtime.handle_input_action(action).unwrap();
+    }
+    let d = runtime.state_mut().dialog_mut().unwrap();
+    d.selected = d
+        .items
+        .iter()
+        .position(|row| row.label == "X-Project")
+        .unwrap();
+    for key in [KeyCode::Delete, KeyCode::Down, KeyCode::Enter] {
+        let action = map_key_event(runtime.state(), KeyEvent::new(key, KeyModifiers::NONE));
+        runtime.handle_input_action(action).unwrap();
+    }
+    assert!(!runtime.state().dialog().unwrap().config_dirty);
+    runtime
+        .handle_input_action(InputAction::DialogCancel)
+        .unwrap();
+    let d = runtime.state_mut().dialog_mut().unwrap();
+    d.selected = d.items.iter().position(|row| row.label == "auth").unwrap();
+    for action in [
+        InputAction::ConfigListRemove,
+        InputAction::DialogNext,
+        InputAction::DialogAccept,
+    ] {
+        runtime.handle_input_action(action).unwrap();
+    }
+    assert!(
+        runtime.config_draft.as_ref().unwrap()["providers"]["alpha"]
+            .get("auth")
+            .is_none()
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), EDITABLE_CONFIG);
+}
+
+#[test]
+fn config_editor_keeps_session_commands_separate_from_the_file_draft() {
+    let (mut runtime, path) = open_editable_config();
+    toggle_config_retry(&mut runtime);
+    runtime
+        .handle_input_action(InputAction::ConfigCancelSearch)
+        .unwrap();
+    runtime.select_config_tab(ConfigTab::Safety);
+    runtime
+        .handle_input_action(InputAction::DialogAccept)
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::DialogPrev)
+        .unwrap();
+    let command = runtime
+        .handle_input_action(InputAction::DialogAccept)
+        .unwrap();
+    assert!(matches!(
+        command,
+        Some(SessionCommand::SetPermissionMode(_))
+    ));
+    runtime
+        .handle_input_action(InputAction::ConfigReview)
+        .unwrap();
+    let dialog = runtime.state().dialog().unwrap();
+    assert_eq!(dialog.config_detail_items.len(), 1);
+    assert_eq!(dialog.config_detail_items[0].label, "global.retry.enabled");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), EDITABLE_CONFIG);
+}
+
+#[test]
+fn config_search_edits_unset_fields_by_localized_name_and_masks_new_credentials() {
+    let (mut runtime, _) = open_editable_config();
+    runtime.state_mut().set_language(Some(Language::ZhCn));
+    runtime
+        .handle_input_action(InputAction::ConfigStartSearch)
+        .unwrap();
+    search_config(&mut runtime, "访问令牌");
+    runtime
+        .handle_input_action(InputAction::DialogAccept)
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::ConfigEditPaste("private-key".into()))
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::ConfigEditConfirm)
+        .unwrap();
+    runtime
+        .handle_input_action(InputAction::ConfigReview)
+        .unwrap();
+    let changes = &runtime.state().dialog().unwrap().config_detail_items;
+    assert_eq!(changes[0].label, "server.token");
+    assert!(!changes[0].detail.as_ref().unwrap().contains("private-key"));
+}
+
+#[tokio::test]
+async fn config_import_uses_the_draft_endpoint_and_preserves_the_default_model() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let app = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(|| async {
+            axum::Json(serde_json::json!({"data":[{"id":"m"},{"id":"org/one"},{"id":"org-one"}]}))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut runtime, path) = open_editable_config();
+    runtime
+        .edit_config_document(|doc| {
+            doc["providers"]["alpha"]["endpoints"]["base_url"] = toml_edit::value(endpoint);
+            Ok(())
+        })
+        .unwrap();
+    for name in ["providers", "alpha", "Fetch models"] {
+        enter_config_table(&mut runtime, name)
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while runtime.config_import.is_some() {
+            tokio::task::yield_now().await;
+            runtime.poll_config_import();
+        }
+    })
+    .await
+    .unwrap();
+    server.abort();
+    let dialog = runtime.state().dialog().unwrap();
+    assert_eq!(
+        dialog.config_detail_items.len(),
+        2,
+        "{:?}",
+        dialog.config_error
+    );
+    for action in [
+        InputAction::DialogToggle,
+        InputAction::DialogNext,
+        InputAction::DialogToggle,
+        InputAction::DialogAccept,
+    ] {
+        runtime.handle_input_action(action).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), EDITABLE_CONFIG);
+    assert!(
+        runtime.save_config_draft(),
+        "{:?}",
+        runtime.state().dialog().unwrap().config_error
+    );
+    let config = crate::configuration::AppConfig::load_from_path(path).unwrap();
+    assert_eq!(config.providers["alpha"].default_model, "m");
+    let models = &config.runtime_catalog.providers["alpha"].models;
+    assert_eq!(models.len(), 3);
+    assert_eq!(models["org-one"].model_override, "org-one");
+    assert!(
+        models
+            .values()
+            .any(|route| route.model_override == "org/one")
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@ use crate::frontend::tui::{
     i18n::Language,
     state::{DialogKind, DialogState},
 };
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, style::Modifier};
 
 fn state(language: Language) -> TuiState {
     let mut state = TuiState::default();

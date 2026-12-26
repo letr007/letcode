@@ -211,10 +211,7 @@ fn collect_config_entries(
 }
 
 pub fn leaf_config_entry(path: &[String], value: &toml_edit::Value) -> ConfigEntry {
-    let key = path.last().cloned().unwrap_or_default();
-    let output_setting = matches!(path, [providers, _, section, field] if providers == "providers" && section == "generation" && field == "max_output_tokens")
-        || matches!(path, [providers, _, models, _, section, field] if providers == "providers" && models == "models" && section == "generation" && field == "max_output_tokens");
-    let sensitive = !output_setting && is_sensitive_key(&key);
+    let sensitive = sensitive_field(path);
     let (display, kind) = match value {
         toml_edit::Value::String(text) => {
             let raw = text.value();
@@ -256,6 +253,13 @@ fn config_entry_label(path: &[String]) -> String {
     path.last().cloned().unwrap_or_default()
 }
 
+pub(crate) fn sensitive_field(path: &[String]) -> bool {
+    let key = path.last().map(String::as_str).unwrap_or_default();
+    let output_setting = matches!(path, [providers, _, section, field] if providers == "providers" && section == "generation" && field == "max_output_tokens")
+        || matches!(path, [providers, _, models, _, section, field] if providers == "providers" && models == "models" && section == "generation" && field == "max_output_tokens");
+    !output_setting && is_sensitive_key(key)
+}
+
 fn is_sensitive_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     lower.contains("credential")
@@ -276,10 +280,7 @@ pub fn config_value_in(document: &DocumentMut, path: &[&str]) -> Option<(ConfigE
         if index + 1 == path.len() {
             return item_value_text(item);
         }
-        match item {
-            Item::Table(child) => table = child,
-            _ => return None,
-        }
+        table = item.as_table_like()?;
     }
     None
 }
@@ -297,10 +298,7 @@ pub fn config_array_in(document: &DocumentMut, path: &[&str]) -> Option<Vec<Stri
                     .collect(),
             );
         }
-        match item {
-            Item::Table(child) => table = child,
-            _ => return None,
-        }
+        table = item.as_table_like()?;
     }
     None
 }

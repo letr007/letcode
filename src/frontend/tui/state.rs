@@ -342,6 +342,8 @@ pub struct DialogItem {
     pub description: Option<String>,
     pub section: Option<String>,
     pub right_detail: Option<String>,
+    pub(crate) config_source: Option<String>,
+    pub(crate) config_present: bool,
     pub(crate) history_detail: Option<std::sync::Arc<str>>,
     pub(crate) detail_only: bool,
     pub checked: bool,
@@ -358,6 +360,8 @@ impl DialogItem {
             section: None,
             right_detail: None,
             history_detail: None,
+            config_source: None,
+            config_present: false,
             detail_only: false,
             checked: false,
             modified: false,
@@ -390,9 +394,31 @@ impl DialogItem {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigAction {
+    Model,
+    Reasoning,
+    Fast,
+    Permission,
+    Theme,
+    Language,
+    Display,
+    Sidebar,
+    Scrollbar,
+    Import,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigPanel {
+    Changes,
+    Remove(Vec<String>),
+    Import(String),
+}
+
 /// How a configuration row maps back to the document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigFieldRef {
+    Action(ConfigAction),
     /// A scalar addressed by its table path.
     Field(Vec<String>),
     /// A scalar whose value comes from a fixed or derived set.
@@ -409,6 +435,67 @@ pub enum ConfigFieldRef {
 }
 
 impl ConfigFieldRef {
+    pub fn sensitive(&self) -> bool {
+        self.path()
+            .is_some_and(crate::configuration::sensitive_field)
+    }
+
+    pub fn default_target(path: &[String]) -> Option<Vec<String>> {
+        match path {
+            [root, _] if root == "providers" => Some(vec!["active_provider".into()]),
+            [root, provider, models, _] if root == "providers" && models == "models" => {
+                Some(vec![root.clone(), provider.clone(), "model".into()])
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_named_entry(path: &[String]) -> bool {
+        matches!(path, [root, _] if root == "providers" || root == "mcp")
+            || matches!(path, [root, _, models, _] if root == "providers" && models == "models")
+    }
+
+    pub fn label(&self, state: &TuiState, item: &DialogItem) -> String {
+        if let Self::NewEntry(table) = self {
+            if table == "providers" {
+                return format!("＋ {}", state.t("config.add_provider"));
+            }
+            let key = table.rsplit('/').next().unwrap_or(table);
+            let name = state
+                .t_opt(&format!("config.field.{key}"))
+                .unwrap_or_else(|| key.into());
+            return state.t_fmt("config.new_entry", &[("table", &name)]);
+        }
+        let Some(path) = self.path() else {
+            return item.label.clone();
+        };
+        if let [root, _, section, key] = path
+            && root == "providers"
+            && section == "auth"
+            && key == "type"
+        {
+            return state.t("config.auth_type");
+        }
+        if let [root, _, key] = path
+            && root == "providers"
+            && key == "models"
+        {
+            return state.t("config.manage_models");
+        }
+        if Self::is_named_entry(path)
+            || matches!(path, [root, _] if root == "agents")
+            || matches!(
+                path.iter().rev().nth(1).map(String::as_str),
+                Some("headers" | "query" | "environment")
+            )
+        {
+            return item.label.clone();
+        }
+        state
+            .t_opt(&format!("config.field.{}", item.label))
+            .unwrap_or_else(|| item.label.replace('_', " "))
+    }
+
     pub fn path(&self) -> Option<&[String]> {
         match self {
             Self::Field(path)
@@ -417,7 +504,7 @@ impl ConfigFieldRef {
             | Self::ListItem(path, _)
             | Self::NewField(path)
             | Self::Table(path) => Some(path),
-            Self::NewEntry(_) => None,
+            Self::NewEntry(_) | Self::Action(_) => None,
         }
     }
 }
@@ -428,16 +515,20 @@ pub enum ConfigTab {
     Overview,
     Providers,
     Agents,
+    Safety,
     Mcp,
+    General,
     Advanced,
 }
 
 impl ConfigTab {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Overview,
         Self::Providers,
         Self::Agents,
+        Self::Safety,
         Self::Mcp,
+        Self::General,
         Self::Advanced,
     ];
 
@@ -447,23 +538,19 @@ impl ConfigTab {
             Self::Providers => "config.tab_providers",
             Self::Agents => "config.tab_agents",
             Self::Mcp => "config.tab_mcp",
+            Self::General => "config.tab_general",
+            Self::Safety => "config.tab_safety",
             Self::Advanced => "config.tab_advanced",
         }
     }
 
     pub fn index(self) -> usize {
-        match self {
-            Self::Overview => 0,
-            Self::Providers => 1,
-            Self::Agents => 2,
-            Self::Mcp => 3,
-            Self::Advanced => 4,
-        }
+        self as usize
     }
 
     pub fn root_path(self) -> &'static [&'static str] {
         match self {
-            Self::Overview | Self::Advanced => &[],
+            Self::Overview | Self::Advanced | Self::Safety | Self::General => &[],
             Self::Providers => &["providers"],
             Self::Agents => &["agents"],
             Self::Mcp => &["mcp"],
@@ -471,12 +558,12 @@ impl ConfigTab {
     }
 
     pub fn next(self) -> Self {
-        let index = Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0);
+        let index = self.index();
         Self::ALL[(index + 1) % Self::ALL.len()]
     }
 
     pub fn previous(self) -> Self {
-        let index = Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0);
+        let index = self.index();
         Self::ALL[(index + Self::ALL.len() - 1) % Self::ALL.len()]
     }
 
@@ -484,8 +571,10 @@ impl ConfigTab {
         match path.first().map(String::as_str)? {
             "providers" => Some(Self::Providers),
             "agents" => Some(Self::Agents),
-            "mcp" => Some(Self::Mcp),
-            "global" | "permissions" | "subagents" | "tools" | "fake" => Some(Self::Advanced),
+            "mcp" | "tools" => Some(Self::Mcp),
+            "permissions" | "fake" => Some(Self::Safety),
+            "subagents" => Some(Self::Agents),
+            "global" | "memory" | "server" => Some(Self::Advanced),
             _ => None,
         }
     }
@@ -720,11 +809,15 @@ pub struct DialogState {
     pub expert_primary_selected_agent: Option<String>,
     pub config_fields: Vec<ConfigFieldRef>,
     pub config_tab: ConfigTab,
-    pub config_tab_paths: [Vec<String>; 5],
-    pub config_tab_selected: [usize; 5],
+    pub config_tab_paths: [Vec<String>; ConfigTab::ALL.len()],
+    pub config_tab_selected: [usize; ConfigTab::ALL.len()],
+    pub config_nav: bool,
+    pub config_changes: Vec<DialogItem>,
+    pub config_panel: Option<ConfigPanel>,
+    pub config_search_return: Option<usize>,
     pub config_searching: bool,
     pub config_path: Vec<String>,
-    pub config_selected: Vec<usize>,
+    pub config_selected: [Vec<(Vec<String>, usize)>; ConfigTab::ALL.len()],
     pub config_expanded: Option<usize>,
     pub config_detail_items: Vec<DialogItem>,
     pub config_detail_selected: usize,
@@ -1268,6 +1361,18 @@ pub enum QuestionAdvance {
 }
 
 impl DialogState {
+    pub fn config_entry(&self) -> Option<&[String]> {
+        let field = self.config_fields.get(self.selected)?;
+        let path = field.path()?;
+        if !self.items.get(self.selected)?.config_present {
+            return None;
+        }
+        match field {
+            ConfigFieldRef::Table(_) if path.len() == 1 && path[0] == "providers" => None,
+            _ => Some(path),
+        }
+    }
+
     pub fn new(
         kind: DialogKind,
         title: impl Into<String>,
@@ -1292,10 +1397,14 @@ impl DialogState {
             config_fields: Vec::new(),
             config_tab: ConfigTab::default(),
             config_tab_paths: std::array::from_fn(|_| Vec::new()),
-            config_tab_selected: [0; 5],
+            config_tab_selected: [0; ConfigTab::ALL.len()],
+            config_nav: false,
+            config_changes: Vec::new(),
+            config_panel: None,
+            config_search_return: None,
             config_searching: false,
             config_path: Vec::new(),
-            config_selected: Vec::new(),
+            config_selected: std::array::from_fn(|_| Vec::new()),
             config_expanded: None,
             config_detail_items: Vec::new(),
             config_detail_selected: 0,
@@ -1432,6 +1541,9 @@ impl DialogState {
     }
 
     fn item_matches_query(&self, item: &DialogItem) -> bool {
+        if self.kind == DialogKind::ConfigEditor {
+            return true;
+        }
         let query = self.query.trim();
         if query.is_empty() {
             return true;

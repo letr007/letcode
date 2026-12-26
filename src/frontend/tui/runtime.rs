@@ -32,9 +32,9 @@ use super::preferences::TuiPreferences;
 use super::render;
 use super::slash::{SlashCommandEntry, matching_completion_commands};
 use super::state::{
-    ConfigFieldRef, ConfigTab, ContextDetailTarget, DialogItem, DialogKind, DialogState,
-    PendingQuestionState, PermissionChoice, QuestionAdvance, SavedComposer, SessionPickerScope,
-    ToastKind, TranscriptClickTarget, TuiState,
+    ConfigAction, ConfigFieldRef, ConfigPanel, ConfigTab, ContextDetailTarget, DialogItem,
+    DialogKind, DialogState, PendingQuestionState, PermissionChoice, QuestionAdvance,
+    SavedComposer, SessionPickerScope, ToastKind, TranscriptClickTarget, TuiState,
 };
 use super::terminal::{OwnedTerminal, TerminalStatus};
 use super::theme::{Theme, ThemeName};
@@ -255,6 +255,8 @@ pub struct TuiRuntime {
     config_path: Option<PathBuf>,
     config_draft: Option<toml_edit::DocumentMut>,
     config_draft_baseline: Option<crate::configuration::ConfigDocument>,
+    config_import:
+        Option<tokio::task::JoinHandle<Result<Vec<crate::model::provider_models::RemoteModel>>>>,
 }
 
 impl TuiRuntime {
@@ -313,6 +315,7 @@ impl TuiRuntime {
             config_path: None,
             config_draft: None,
             config_draft_baseline: None,
+            config_import: None,
         }
     }
 
@@ -552,6 +555,7 @@ impl TuiRuntime {
         self.poll_session_list();
         self.poll_session_delete();
         self.poll_usage_stats();
+        self.poll_config_import();
         self.poll_update_check();
         self.poll_session_archive_pass();
         self.poll_git_branch();
@@ -953,6 +957,15 @@ impl TuiRuntime {
     }
 
     pub fn apply_session_transport_event(&mut self, event: SessionTransportEvent) {
+        let refresh_settings = matches!(
+            &event,
+            SessionTransportEvent::ModelChanged { .. }
+                | SessionTransportEvent::PermissionModeChanged { .. }
+                | SessionTransportEvent::ReasoningEffortChanged { .. }
+                | SessionTransportEvent::FastModeTierChanged { .. }
+                | SessionTransportEvent::ModelCatalogUpdated(_)
+                | SessionTransportEvent::QueueChanged(_)
+        );
         let event = self.localized_notice(event);
         let mut suppress_session_event = false;
 
@@ -1628,6 +1641,17 @@ impl TuiRuntime {
             _ => {}
         }
 
+        if refresh_settings
+            && self.state.dialog().is_some_and(|dialog| {
+                dialog.kind == DialogKind::ConfigEditor
+                    && dialog.config_expanded.is_none()
+                    && dialog.config_path.is_empty()
+                    && dialog.query.is_empty()
+            })
+            && self.state.config_edit.is_none()
+        {
+            self.refresh_config_dialog();
+        }
         if !suppress_session_event && let Some(session_event) = event.into_session_event() {
             self.state.apply_event(session_event);
         }
@@ -2040,6 +2064,12 @@ impl TuiRuntime {
             InputAction::DialogAccept => self.handle_dialog_accept(),
             InputAction::DialogDelete => self.show_session_delete_confirm(),
             InputAction::DialogToggle => {
+                if self.state.dialog().is_some_and(|dialog| {
+                    matches!(dialog.config_panel, Some(ConfigPanel::Import(_)))
+                }) {
+                    self.toggle_import_model();
+                    return Ok(None);
+                }
                 if let Some(dialog) = self
                     .state
                     .dialog_mut()
@@ -2154,7 +2184,27 @@ impl TuiRuntime {
                 Ok(None)
             }
             InputAction::ConfigSave => {
-                self.save_config_draft();
+                if self.state.dialog().is_some_and(|d| d.config_dirty) {
+                    self.save_config_draft();
+                }
+                Ok(None)
+            }
+            InputAction::ConfigFocus => {
+                if let Some(dialog) = self.state.dialog_mut() {
+                    dialog.config_nav = !dialog.config_nav;
+                }
+                Ok(None)
+            }
+            InputAction::ConfigSetDefault => {
+                if let Some(ConfigFieldRef::Table(path)) = self.selected_config_field()
+                    && let Some(target) = ConfigFieldRef::default_target(&path)
+                {
+                    self.apply_config_choice(&target, path.last().expect("provider or model"));
+                }
+                Ok(None)
+            }
+            InputAction::ConfigReview => {
+                self.review_config_changes();
                 Ok(None)
             }
             InputAction::ConfigNextTab => {
@@ -2182,13 +2232,22 @@ impl TuiRuntime {
                 Ok(None)
             }
             InputAction::ConfigListRemove => {
-                match self.selected_config_field() {
-                    Some(ConfigFieldRef::Table(path)) => self.remove_config_table(path),
-                    _ => self.remove_config_list_item(),
+                if self.expanded_index().is_some() {
+                    self.remove_config_list_item();
+                } else if let Some(path) = self.state.dialog().and_then(DialogState::config_entry) {
+                    self.confirm_remove_config_entry(path.to_vec());
                 }
                 Ok(None)
             }
             InputAction::DialogCancel => {
+                if self
+                    .state
+                    .dialog()
+                    .is_some_and(|d| d.config_panel.is_some())
+                {
+                    self.collapse_config_field();
+                    return Ok(None);
+                }
                 if let Some(dialog) = self.state.dialog_mut()
                     && dialog.config_close_selected.take().is_some()
                 {
@@ -2209,6 +2268,13 @@ impl TuiRuntime {
                         dialog.config_close_selected = Some(0);
                     }
                     return Ok(None);
+                }
+                if self
+                    .state
+                    .dialog()
+                    .is_some_and(|d| d.kind == DialogKind::ConfigEditor)
+                {
+                    self.set_config_draft(None);
                 }
                 if self.cancel_theme_preview() {
                     return Ok(None);
@@ -3182,7 +3248,7 @@ impl TuiRuntime {
             .unwrap_or_default()
     }
 
-    fn show_fast_dialog(&mut self) {
+    pub(super) fn fast_picker(&self) -> DialogState {
         let current = self
             .queued_settings()
             .find_map(|command| match command {
@@ -3224,6 +3290,11 @@ impl TuiRuntime {
             .iter()
             .position(|item| item.id == current)
             .unwrap_or_default();
+        dialog
+    }
+
+    fn show_fast_dialog(&mut self) {
+        let dialog = self.fast_picker();
         self.state.open_dialog(dialog);
     }
 
@@ -3280,8 +3351,7 @@ impl TuiRuntime {
         SubmittedCommand::Runtime(SessionCommand::SetFakeClient(client))
     }
 
-    fn show_theme_dialog(&mut self) {
-        self.theme_preview_original = Some((self.state.theme_id.clone(), self.state.custom_theme));
+    fn theme_items(&self) -> Vec<DialogItem> {
         ensure_bundled_themes(&self.preferences_dir);
         let mut items = vec![
             DialogItem::new("dark", "Letcode Dark", None),
@@ -3294,6 +3364,12 @@ impl TuiRuntime {
         for custom in discover_custom_themes(&self.preferences_dir) {
             items.push(DialogItem::new(custom.id, custom.label, None));
         }
+        items
+    }
+
+    fn show_theme_dialog(&mut self) {
+        self.theme_preview_original = Some((self.state.theme_id.clone(), self.state.custom_theme));
+        let items = self.theme_items();
         let mut dialog = DialogState::new(
             DialogKind::ThemePicker,
             self.state.t("runtime.select_theme"),
@@ -3383,7 +3459,7 @@ impl TuiRuntime {
 
 // ── 对话框分派、模型与选择 ─────────────────────
 impl TuiRuntime {
-    fn show_permission_dialog(&mut self) -> Result<Option<SubmittedCommand>> {
+    pub(super) fn permission_picker(&self) -> DialogState {
         let items = vec![
             DialogItem::new(
                 "safe",
@@ -3422,6 +3498,11 @@ impl TuiRuntime {
             "yolo" => 3,
             _ => 1,
         };
+        dialog
+    }
+
+    fn show_permission_dialog(&mut self) -> Result<Option<SubmittedCommand>> {
+        let dialog = self.permission_picker();
         self.state.open_dialog(dialog);
         Ok(Some(SubmittedCommand::LocalOnly))
     }
@@ -3524,6 +3605,13 @@ impl TuiRuntime {
     }
 
     fn handle_dialog_accept(&mut self) -> Result<Option<SessionCommand>> {
+        if self
+            .state
+            .dialog()
+            .is_some_and(|dialog| dialog.kind == DialogKind::ConfigEditor)
+        {
+            return self.accept_config_selection();
+        }
         if let Some(dialog) = self.state.dialog()
             && dialog.kind == DialogKind::SessionRename
         {
@@ -3596,10 +3684,7 @@ impl TuiRuntime {
                     fallback_to_main,
                 }))
             }
-            DialogKind::ConfigEditor => {
-                self.handle_config_editor_accept();
-                Ok(None)
-            }
+            DialogKind::ConfigEditor => unreachable!(),
             DialogKind::PermissionPicker => {
                 self.state.close_dialog();
                 let mode = match selected.id.as_str() {
