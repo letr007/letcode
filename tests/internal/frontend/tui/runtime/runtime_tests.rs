@@ -612,6 +612,57 @@ fn sidebar_usage_ignores_prepared_estimate_until_provider_response() {
 }
 
 #[test]
+fn footer_tracks_reported_cache_across_tool_output_and_request_preparation() {
+    let mut runtime = runtime();
+    let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
+    let mut footer = |runtime: &TuiRuntime| {
+        terminal
+            .draw(|frame| {
+                crate::frontend::tui::components::footer::render_footer(
+                    frame,
+                    runtime.state(),
+                    frame.area(),
+                    Theme::dark(),
+                )
+            })
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    let response = |cached: Option<u64>| {
+        SessionTransportEvent::TokenUsage(
+            TokenUsageEvent::with_breakdown(140, 1_000, 120, 20, cached.unwrap_or_default())
+                .with_cache_report(Some(cache_report(cached))),
+        )
+    };
+    for (cached, expected) in [
+        (Some(60), "↑400 ↓0 50.00% ~40%"),
+        (Some(0), "↑400 ↓0 0.00% ~40%"),
+        (None, "↑400 ↓0 ~40%"),
+    ] {
+        runtime.apply_session_transport_event(response(cached));
+        runtime.apply_session_transport_event(SessionTransportEvent::TokenUsage(
+            TokenUsageEvent::with_breakdown(320, 1_000, 300, 0, cached.unwrap_or_default()),
+        ));
+        runtime.apply_session_transport_event(SessionTransportEvent::PreparedTokenUsage(
+            TokenUsageEvent::with_breakdown(400, 1_000, 400, 0, 0).with_prepared(true),
+        ));
+        let line = footer(&runtime);
+        assert!(line.contains(expected), "{line}");
+    }
+    runtime.apply_session_transport_event(response(Some(60)));
+    runtime.apply_session_transport_event(SessionTransportEvent::SessionTokenUsage(
+        TokenUsageEvent::new(80, 1_000),
+    ));
+    assert!(!footer(&runtime).contains("50.00%"));
+}
+
+#[test]
 fn prepared_usage_does_not_regress_the_current_context_snapshot() {
     let mut runtime = runtime();
     runtime.apply_session_transport_event(SessionTransportEvent::TokenUsage(

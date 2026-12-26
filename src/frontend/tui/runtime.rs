@@ -1328,6 +1328,7 @@ impl TuiRuntime {
                 // A committed manual compaction or model switch replaces the request
                 // snapshot. Its local estimate has no provider response/cache accounting.
                 self.current_turn_output_tokens = 0;
+                self.state.last_cache = None;
                 self.state
                     .apply_event(SessionEvent::TokenUsage(token_usage.clone()));
                 self.state.commit_sidebar_token_usage();

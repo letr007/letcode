@@ -11,6 +11,7 @@ pub(super) struct EventProjection<'a> {
     pub(super) phase: &'a mut AppPhase,
     pub(super) active_tool_call_id: &'a mut Option<String>,
     pub(super) model_token_usage: &'a mut Option<ModelTokenUsage>,
+    pub(super) last_cache: &'a mut Option<CacheSample>,
     pub(super) compaction_active: &'a mut bool,
     pub(super) compaction_animation_start_frame: &'a mut usize,
     pub(super) ignore_late_tool_events: &'a mut bool,
@@ -84,7 +85,11 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
         }
         SessionEvent::TokenUsage(usage) => {
             *projection.compaction_active = false;
-            *projection.model_token_usage = Some(ModelTokenUsage::from(usage));
+            let usage = ModelTokenUsage::from(usage);
+            if usage.cache_report.is_some() {
+                *projection.last_cache = usage.cache_sample();
+            }
+            *projection.model_token_usage = Some(usage);
         }
         SessionEvent::ToolPending(tool) => {
             // Close any open assistant stream before tool cards so later
@@ -415,6 +420,7 @@ pub(super) fn project_child_timeline_state(
         active_tool_call_id: None,
         pending_permission: None,
         model_token_usage: None,
+        last_cache: None,
         output_token_rate: None,
         compaction_active: false,
         compaction_animation_start_frame: 0,

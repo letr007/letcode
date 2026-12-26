@@ -8,7 +8,7 @@ use ratatui::{
 
 use crate::frontend::tui::{
     measure::display_width,
-    state::{AppPhase, OUTPUT_RATE_GRAPH_COLUMNS, OutputRateGraph, TuiState},
+    state::{AppPhase, CacheSample, OUTPUT_RATE_GRAPH_COLUMNS, OutputRateGraph, TuiState},
     surface,
     theme::{MeterStyle, SpinnerStyle, Theme},
 };
@@ -88,8 +88,7 @@ fn footer_hint_spans(state: &TuiState, theme: Theme, max_width: usize) -> Vec<Sp
         let mut spans = state
             .active_model_token_usage()
             .map(|usage| {
-                let cache_usage = state.active_sidebar_model_token_usage().unwrap_or(usage);
-                token_budget_spans_with_cache_usage(usage, cache_usage, theme)
+                token_budget_spans_with_cache_usage(usage, state.active_cache_sample(), theme)
             })
             .unwrap_or_default();
         let graph = state.output_rate_graph();
@@ -278,12 +277,12 @@ fn token_budget_spans(
     usage: &crate::frontend::tui::state::ModelTokenUsage,
     theme: Theme,
 ) -> Vec<Span<'static>> {
-    token_budget_spans_with_cache_usage(usage, usage, theme)
+    token_budget_spans_with_cache_usage(usage, usage.cache_sample(), theme)
 }
 
 fn token_budget_spans_with_cache_usage(
     usage: &crate::frontend::tui::state::ModelTokenUsage,
-    cache_usage: &crate::frontend::tui::state::ModelTokenUsage,
+    cache_sample: Option<CacheSample>,
     theme: Theme,
 ) -> Vec<Span<'static>> {
     const BAR_WIDTH: usize = 10;
@@ -292,10 +291,6 @@ fn token_budget_spans_with_cache_usage(
     let uncached_input_tokens = usage.input_tokens.saturating_sub(cached_input_tokens);
     let used_tokens = usage.used_tokens;
     let current_output_tokens = used_tokens.saturating_sub(usage.input_tokens);
-    let cache_hit_percent = token_budget_cache_hit_percent(
-        cache_usage.input_tokens,
-        cache_usage.cached_tokens.min(cache_usage.input_tokens),
-    );
     let used_percent = token_budget_used_percent(usage.context_window_tokens, used_tokens);
 
     let [cache_units, input_units, output_units] = token_budget_segment_units(
@@ -330,10 +325,13 @@ fn token_budget_spans_with_cache_usage(
         format!("↓{}", format_compact_count(usage.output_tokens)),
         token_budget_output_text_style(theme),
     ));
-    if let Some(cache_hit_percent) = cache_hit_percent {
+    if let Some(sample) = cache_sample.or_else(|| usage.cache_sample())
+        && let Some(rate) =
+            token_budget_cache_hit_percent(sample.input_tokens, sample.cached_tokens)
+    {
         spans.push(Span::styled(" ", footer_dim_style(theme)));
         spans.push(Span::styled(
-            format!("{cache_hit_percent:.2}%"),
+            format!("{rate:.2}%"),
             token_budget_cache_text_style(theme),
         ));
     }
@@ -382,7 +380,7 @@ fn output_token_rate_style(rate: u64, theme: Theme) -> Style {
 }
 
 fn token_budget_cache_hit_percent(input_tokens: u64, cached_input_tokens: u64) -> Option<f64> {
-    if input_tokens == 0 || cached_input_tokens == 0 {
+    if input_tokens == 0 {
         return None;
     }
 

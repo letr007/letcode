@@ -334,6 +334,25 @@ pub struct ModelTokenUsage {
     pub prompt_composition: Vec<crate::agent::PromptCompositionEntry>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CacheSample {
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+}
+
+impl ModelTokenUsage {
+    pub(crate) fn cache_sample(&self) -> Option<CacheSample> {
+        let cached_tokens = match &self.cache_report {
+            Some(report) => report.actual_cached_tokens?,
+            None => (self.cached_tokens > 0).then_some(self.cached_tokens)?,
+        };
+        Some(CacheSample {
+            input_tokens: self.input_tokens,
+            cached_tokens,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DialogItem {
     pub id: String,
@@ -739,6 +758,7 @@ struct ChildTranscriptState {
     active_tool_call_id: Option<String>,
     pending_permission: Option<PermissionView>,
     model_token_usage: Option<ModelTokenUsage>,
+    last_cache: Option<CacheSample>,
     output_token_rate: Option<u64>,
     compaction_active: bool,
     compaction_animation_start_frame: usize,
@@ -760,6 +780,7 @@ impl ChildTranscriptState {
             active_tool_call_id: None,
             pending_permission: None,
             model_token_usage: None,
+            last_cache: None,
             output_token_rate: None,
             compaction_active: false,
             compaction_animation_start_frame: 0,
@@ -1660,6 +1681,7 @@ pub struct TuiState {
     pub language: Option<crate::frontend::tui::i18n::Language>,
     pub model_token_usage: Option<ModelTokenUsage>,
     pub sidebar_model_token_usage: Option<ModelTokenUsage>,
+    pub(super) last_cache: Option<CacheSample>,
     pub output_token_rate: Option<u64>,
     output_rate_graph: OutputRateGraph,
     /// 上下文压缩进行中：footer 指示条改用开火车式往返扫描，隐藏过期的 token 数字。
@@ -1779,6 +1801,7 @@ impl Default for TuiState {
             fast_mode_tier: None,
             language: None,
             model_token_usage: None,
+            last_cache: None,
             sidebar_model_token_usage: None,
             output_token_rate: None,
             output_rate_graph: OutputRateGraph::default(),
@@ -1993,6 +2016,7 @@ impl TuiState {
             }
         });
         self.sidebar_model_token_usage = self.model_token_usage.clone();
+        self.last_cache = None;
     }
 
     pub fn set_reasoning_effort_label(&mut self, label: Option<String>) {
@@ -2206,6 +2230,7 @@ impl TuiState {
     }
 
     pub fn set_token_usage(&mut self, usage: ModelTokenUsage) {
+        self.last_cache = usage.cache_sample();
         self.sidebar_model_token_usage = Some(usage.clone());
         self.model_token_usage = Some(usage);
     }
@@ -2259,6 +2284,14 @@ impl TuiState {
             return;
         }
         self.timeline.seal_active_reasoning(observed_at);
+    }
+
+    pub(crate) fn active_cache_sample(&self) -> Option<CacheSample> {
+        if self.is_read_only_child_view() {
+            self.child_timeline.as_ref()?.last_cache
+        } else {
+            self.last_cache
+        }
     }
 
     pub fn active_sidebar_model_token_usage(&self) -> Option<&ModelTokenUsage> {
@@ -3381,6 +3414,7 @@ impl TuiState {
             active_tool_call_id: None,
             pending_permission: None,
             model_token_usage: None,
+            last_cache: None,
             output_token_rate: None,
             compaction_active: false,
             compaction_animation_start_frame: 0,
@@ -3600,6 +3634,7 @@ impl TuiState {
         };
         self.model_token_usage = None;
         self.sidebar_model_token_usage = None;
+        self.last_cache = None;
         self.output_token_rate = None;
         self.output_rate_graph.clear();
         self.reasoning_display_overrides.clear();
@@ -3880,6 +3915,7 @@ impl TuiState {
                 phase: &mut self.phase,
                 active_tool_call_id: &mut self.active_tool_call_id,
                 model_token_usage: &mut self.model_token_usage,
+                last_cache: &mut self.last_cache,
                 compaction_active: &mut self.compaction_active,
                 compaction_animation_start_frame: &mut self.compaction_animation_start_frame,
                 ignore_late_tool_events: &mut self.ignore_late_tool_events,
@@ -4535,6 +4571,7 @@ fn apply_event_to_child_transcript(
                     phase: &mut child.phase,
                     active_tool_call_id: &mut child.active_tool_call_id,
                     model_token_usage: &mut child.model_token_usage,
+                    last_cache: &mut child.last_cache,
                     compaction_active: &mut child.compaction_active,
                     compaction_animation_start_frame: &mut child.compaction_animation_start_frame,
                     ignore_late_tool_events: &mut child.ignore_late_tool_events,

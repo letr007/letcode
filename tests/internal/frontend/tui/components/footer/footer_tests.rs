@@ -438,8 +438,8 @@ fn scanner_trail_fades_without_a_painted_panel() {
 }
 
 #[test]
-fn token_budget_cache_hit_percent_is_hidden_without_cached_tokens() {
-    assert_eq!(token_budget_cache_hit_percent(40_000, 0), None);
+fn token_budget_cache_hit_percent_distinguishes_zero_hits_from_empty_input() {
+    assert_eq!(token_budget_cache_hit_percent(40_000, 0), Some(0.0));
     assert_eq!(token_budget_cache_hit_percent(0, 20_000), None);
 }
 
