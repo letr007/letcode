@@ -439,6 +439,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
               placeholder={t("sidebar.searchPlaceholder")}
+              aria-label={t("sidebar.searchPlaceholder")}
               class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] py-1.5 pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
             />
             <Show when={query().length > 0}>
@@ -529,7 +530,8 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                 suppressClickUntil = performance.now() + 700;
                               }}
                               onTouchCancel={clearLongPress}
-                              class={`relative rounded-lg px-2.5 py-2 transition ${
+                              data-active={isActive()}
+                              class={`terminal-session-row relative rounded-lg px-2.5 py-2 transition ${
                                 isEditing()
                                   ? "bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--border-strong)]"
                                   : isActive() || isTargetPending()

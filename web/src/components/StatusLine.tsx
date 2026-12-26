@@ -14,10 +14,10 @@ interface StatusLineProps {
 
 function formatCompact(n: number): string {
   if (n >= 1_000_000) {
-    return `${(n / 1_000_000).toFixed(1)}m`;
+    return `${(n / 1_000_000).toFixed(1)}M`;
   }
   if (n >= 1_000) {
-    return `${(n / 1_000).toFixed(1)}k`;
+    return `${(n / 1_000).toFixed(1)}K`;
   }
   return String(n);
 }
@@ -819,7 +819,7 @@ export function StatusLine(props: StatusLineProps) {
         </Show>
 
         <span data-status-priority="10" style={{ display: "none" }} class="inline-flex items-center gap-2.5">
-          <span class="opacity-35">·</span>
+          <span aria-hidden="true" class="opacity-35">·</span>
           <button
             type="button"
             onClick={() => props.onOpenHelp?.()}

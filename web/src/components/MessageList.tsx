@@ -467,15 +467,15 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
   };
 
   return (
-    <div class="relative flex-1 overflow-hidden">
+    <div class="terminal-transcript relative flex-1 overflow-hidden">
       <div
         ref={containerRef}
         onScroll={handleScroll}
         onWheel={stopProgrammaticScroll}
         onTouchStart={stopProgrammaticScroll}
-        class="h-full overflow-y-auto overscroll-y-contain px-4 py-6 sm:px-6"
+        class="terminal-transcript-scroll h-full overflow-y-auto overscroll-y-contain px-4 py-6 sm:px-6"
       >
-        <div class="mx-auto max-w-[780px] space-y-6" data-tool-flip-scope>
+        <div class="terminal-transcript-content mx-auto max-w-[780px] space-y-6" data-tool-flip-scope>
           <Show when={showSkeleton()}>
             <div class="space-y-5" aria-hidden="true">
               <div class="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]" />
