@@ -633,7 +633,7 @@ pub(crate) fn index_context_blocks(
                     None,
                 );
             }
-            TranscriptEvent::Error { message } => {
+            TranscriptEvent::Error { message, .. } => {
                 insert_block(
                     &mut blocks,
                     block_id(record.sequence, "error"),

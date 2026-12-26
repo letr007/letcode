@@ -28,7 +28,7 @@ impl TuiRuntime {
             Ok(result) => result,
             Err(mpsc::error::TryRecvError::Empty) => return,
             Err(mpsc::error::TryRecvError::Disconnected) => {
-                Err(anyhow!("usage statistics worker stopped"))
+                Err(anyhow::anyhow!(self.state.t("usage.worker_stopped")))
             }
         };
         self.usage_stats_rx = None;

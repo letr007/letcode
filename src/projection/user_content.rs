@@ -3,7 +3,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 mod attachment_media;
 
-pub use attachment_media::{AttachmentMedia, MAX_BINARY_ATTACHMENT_BYTES};
+pub use attachment_media::{AttachmentMedia, AttachmentRejection, MAX_BINARY_ATTACHMENT_BYTES};
 
 const IMAGE_PATCH_SIZE_PIXELS: u64 = 32;
 /// A bounded charge for attachments whose dimensions cannot be inspected. This

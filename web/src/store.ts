@@ -8,7 +8,7 @@ import { SessionStream, type SessionStreamEvent } from "./session/stream";
 import { WorkspaceSelection } from "./workspace/selection";
 import { setWorkspaceScope } from "./workspace/scope";
 import { composerDraftKey, composerDrafts, type ComposerAttachment } from "./composerDrafts";
-import { t } from "./i18n";
+import { lookup, t } from "./i18n";
 import { ingestStreamText, resetStreamText } from "./components/streamText";
 import { recordedReplies } from "./components/timelineRows";
 import type {
@@ -21,6 +21,7 @@ import type {
   HistoryAttachmentView,
   HistoryMessageView,
   HistorySkills,
+  ModelFailureSummary,
   PendingPermissionView,
   PendingQuestionView,
   PermissionDecisionKind,
@@ -259,6 +260,18 @@ function clearPendingSessionRequests(): void {
 
 function setError(message: string, code?: string): void {
   setStore("errorBanner", { message, code });
+}
+
+function modelErrorMessage(failure: ModelFailureSummary): string | undefined {
+  let message = lookup(`modelError.${failure.reason}`);
+  if (!message) return;
+  if (failure.status != null) {
+    message = t("modelError.status", { message, status: failure.status });
+  }
+  if (failure.retry_exhausted_attempts != null) {
+    message += " " + t("modelError.exhausted", { attempts: failure.retry_exhausted_attempts });
+  }
+  return message;
 }
 
 function clearRetryAfterRecovery(state: { retryBanner: RetryState | null }): void {
@@ -995,8 +1008,10 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         attempt: number;
         max_attempts: number;
         delay_secs: number;
+        model_failure?: ModelFailureSummary;
       };
       setStore("retryBanner", {
+        reason: p.model_failure && modelErrorMessage(p.model_failure),
         phase: p.phase,
         attempt: p.attempt,
         maxAttempts: p.max_attempts,
@@ -1041,8 +1056,8 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
                 tools: [],
               });
             } else if (p.phase === "no_progress") {
-              const detail = p.blockers?.length ? ` (${p.blockers.join("; ")})` : "";
-              s.noticeBanner = { message: `${t("store.compactionNoProgress")}${detail}` };
+              const reasons = p.blockers?.map((key) => lookup(`compaction.${key}`) ?? key);
+              s.noticeBanner = { message: reasons?.join(" ") || t("store.compactionNoProgress") };
             }
           }),
         );
@@ -1130,14 +1145,26 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "notice": {
-      const p = envelope.payload as { message: string; kind?: string };
-      setStore("noticeBanner", { message: p.message, code: p.kind });
+      const p = envelope.payload as { message: string; kind?: string; message_id?: string; args?: [string, string][] };
+      const message = p.message_id && lookup(p.message_id, Object.fromEntries(p.args ?? []));
+      setStore("noticeBanner", { message: message ?? p.message, code: p.kind });
       break;
     }
 
     case "error": {
-      const p = envelope.payload as { message: string; code?: string };
-      setStore("errorBanner", { message: p.message, code: p.code });
+      const p = envelope.payload as {
+        message: string;
+        code?: string;
+        message_id?: string;
+        args?: [string, string][];
+        model_failure?: ModelFailureSummary;
+      };
+      const message = p.model_failure
+        ? modelErrorMessage(p.model_failure)
+        : p.message_id
+          ? lookup(p.message_id, Object.fromEntries(p.args ?? []))
+          : p.code === "setting_change_failed" ? t("error.setting_change_failed") : undefined;
+      setStore("errorBanner", { message: message ?? p.message, code: p.code });
       setStore("retryBanner", null);
       setStore("messageActionPending", null);
       break;

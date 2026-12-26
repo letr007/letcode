@@ -339,6 +339,7 @@ pub struct NoticeEvent {
 pub enum NoticeId {
     ChangeQueued,
     SavedReasoningEffortUnavailable,
+    ReasoningChangeFailed,
     SavedFastModeUnavailable,
     FastModeAutoDisabled,
     FastModeUnavailable,
@@ -368,6 +369,7 @@ impl NoticeId {
     pub const ALL: &'static [Self] = &[
         Self::ChangeQueued,
         Self::SavedReasoningEffortUnavailable,
+        Self::ReasoningChangeFailed,
         Self::SavedFastModeUnavailable,
         Self::FastModeAutoDisabled,
         Self::FastModeUnavailable,
@@ -396,6 +398,7 @@ impl NoticeId {
         match self {
             Self::ChangeQueued => "notice.change_queued",
             Self::SavedReasoningEffortUnavailable => "notice.saved_reasoning_effort_unavailable",
+            Self::ReasoningChangeFailed => "notice.reasoning_change_failed",
             Self::SavedFastModeUnavailable => "notice.saved_fast_mode_unavailable",
             Self::FastModeAutoDisabled => "notice.fast_mode_auto_disabled",
             Self::FastModeUnavailable => "notice.fast_mode_unavailable",
@@ -656,13 +659,20 @@ pub struct ErrorEvent {
     pub details: Option<String>,
     pub message_id: Option<ErrorId>,
     pub args: Vec<(String, String)>,
-    pub model_failure: Option<crate::model::ModelFailure>,
+    pub model_failure: Option<crate::model::ModelFailureSummary>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorId {
     MissingApiKey,
     ManualCompactionFailed,
+    ConfigReloadFailed,
+    UnknownModel,
+    UnknownExpert,
+    DuplicateModel,
+    ModelSwitchFailed,
+    ExpertModelsInvalid,
+    ExpertModelsSaveFailed,
 }
 
 impl ErrorId {
@@ -670,11 +680,38 @@ impl ErrorId {
         match self {
             Self::MissingApiKey => "error.missing_api_key",
             Self::ManualCompactionFailed => "error.manual_compaction_failed",
+            Self::ConfigReloadFailed => "error.config_reload_failed",
+            Self::UnknownModel => "error.unknown_model",
+            Self::UnknownExpert => "error.unknown_expert",
+            Self::DuplicateModel => "error.duplicate_model",
+            Self::ModelSwitchFailed => "error.model_switch_failed",
+            Self::ExpertModelsInvalid => "error.expert_models_invalid",
+            Self::ExpertModelsSaveFailed => "error.expert_models_save_failed",
         }
     }
 }
 
 impl ErrorEvent {
+    pub(super) fn from_error(error: &anyhow::Error) -> Self {
+        let mut event = ErrorEvent::new(format!("{error:#}"));
+        if let Some(failure) = error.downcast_ref::<crate::model::ModelFailure>() {
+            event.model_failure = Some(failure.summary());
+            if !failure.detail().is_empty() {
+                event = event.with_details(failure.detail());
+            }
+        }
+        event
+    }
+
+    pub(super) fn recorded_message(&self) -> String {
+        match self.details.as_deref() {
+            Some(details) if !details.is_empty() => {
+                format!("{}\n\nProvider response:\n{}", self.message, details)
+            }
+            _ => self.message.clone(),
+        }
+    }
+
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),

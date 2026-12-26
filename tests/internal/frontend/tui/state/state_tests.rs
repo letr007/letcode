@@ -1442,13 +1442,14 @@ fn compaction_non_success_and_terminal_events_clear_pending() {
     }
 
     let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::ZhCn));
     state.apply_event(SessionEvent::CompactionStarted);
     state.apply_event(SessionEvent::CompactionNoProgress {
         blockers: vec!["no_safe_boundary".into()],
     });
     assert_eq!(
         state.toast().map(|toast| toast.message.as_str()),
-        Some("Context limit reached; earlier context cannot be compacted safely yet.")
+        Some("较早的消息仍与当前任务相关，暂时无法单独压缩。")
     );
 }
 
@@ -1462,7 +1463,7 @@ fn model_errors_show_localized_state_and_preserve_diagnostics() {
     failure.retry_exhausted_attempts = Some(3);
     let mut error =
         crate::session::ErrorEvent::new(failure.to_string()).with_details(failure.detail());
-    error.model_failure = Some(failure.clone());
+    error.model_failure = Some(failure.summary());
     let mut state = TuiState::default();
     state.set_language(Some(crate::frontend::tui::i18n::Language::ZhCn));
     let localized = state.localized_error(error.clone());
@@ -1495,14 +1496,14 @@ fn model_errors_show_localized_state_and_preserve_diagnostics() {
     assert!(
         state
             .translator()
-            .model_failure_message(&failure)
+            .model_failure_message(failure.summary())
             .contains("This request has stopped.")
     );
     let rejected = ModelFailure::new(FailurePhase::Transport, FailureKind::Http).with_status(400);
     assert!(
         state
             .translator()
-            .model_failure_message(&rejected)
+            .model_failure_message(rejected.summary())
             .contains("Check the model configuration and error details.")
     );
 }

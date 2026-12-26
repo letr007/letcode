@@ -326,7 +326,7 @@ impl Branch {
                 entry.details.push(detail);
                 self.push(entries, entry);
             }
-            Event::Error { message }
+            Event::Error { message, .. }
             | Event::ContextExperimentReturned {
                 summary: message, ..
             } => {

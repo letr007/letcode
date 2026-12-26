@@ -69,7 +69,7 @@ impl Progress<'_> {
             } else {
                 record_error(
                     self.transcript,
-                    format!("failed to refresh compacted {subject}: {error}"),
+                    ErrorEvent::new(format!("failed to refresh compacted {subject}: {error}")),
                 )
             };
             let _ = self.events.send(SessionTransportEvent::Error(event));
@@ -176,7 +176,11 @@ pub(super) async fn run(
             TurnOutcome::Completed
         }
         ManualCompactionOperation::Completed(Err(error)) => {
-            let event = record_failure(transcript, error.to_string());
+            let error_text = error.to_string();
+            let event = ErrorEvent::from_error(&error.context("failed to compact context"))
+                .with_message_id(ErrorId::ManualCompactionFailed)
+                .with_args([("error", error_text)]);
+            let event = record_error(transcript, event);
             let _ = events.send(SessionTransportEvent::Error(event));
             TurnOutcome::Failed
         }
@@ -216,29 +220,19 @@ fn current_runtime_context(
     )
 }
 
-fn record_error(transcript: &Arc<Mutex<TranscriptRecorder>>, message: String) -> ErrorEvent {
-    let message = match transcript
+fn record_error(transcript: &Arc<Mutex<TranscriptRecorder>>, mut event: ErrorEvent) -> ErrorEvent {
+    if let Err(error) = transcript
         .lock()
         .map_err(|_| anyhow!("transcript recorder poisoned"))
-        .and_then(|mut recorder| recorder.record_error(message.clone()))
+        .and_then(|mut recorder| recorder.record_error_event(&event))
     {
-        Ok(()) => message,
-        Err(error) => {
-            format!("{message} (additionally failed to record transcript error: {error})")
-        }
-    };
-    ErrorEvent::new(message)
-}
-
-fn record_failure(transcript: &Arc<Mutex<TranscriptRecorder>>, error: String) -> ErrorEvent {
-    let message = format!("failed to compact context: {error}");
-    let mut event = record_error(transcript, message.clone());
-    if event.message != message {
-        event.details = Some(std::mem::replace(&mut event.message, message));
+        let diagnostic = format!("additionally failed to record transcript error: {error}");
+        event.details = Some(match event.details {
+            Some(details) => format!("{details}\n{diagnostic}"),
+            None => diagnostic,
+        });
     }
     event
-        .with_message_id(ErrorId::ManualCompactionFailed)
-        .with_args([("error", error)])
 }
 
 fn token_usage(agent: &Agent) -> Result<TokenUsageEvent> {

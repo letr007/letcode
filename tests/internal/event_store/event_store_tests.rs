@@ -2110,6 +2110,7 @@ fn restore_latest_workflow_todos_persist_across_turns_and_errors() {
             timestamp_ms: 2,
             context_branch_id: None,
             event: TranscriptEvent::Error {
+                model_failure: None,
                 message: "tool event failed".into(),
             },
         },

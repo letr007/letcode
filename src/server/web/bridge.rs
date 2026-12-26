@@ -1644,6 +1644,7 @@ impl ServerBridge {
                     "retry_lifecycle",
                     json!({
                         "phase": "scheduled",
+                        "model_failure": ev.failure.summary(),
                         "attempt": ev.attempt,
                         "max_attempts": ev.max_attempts,
                         "delay_secs": ev.delay_secs,
@@ -2021,6 +2022,7 @@ impl ServerBridge {
                         "message": ev.message,
                         "kind": format!("{:?}", ev.kind).to_ascii_lowercase(),
                         "message_id": ev.message_id.map(|id| id.key()),
+                        "args": ev.args,
                     }),
                 );
             }
@@ -2077,6 +2079,9 @@ impl ServerBridge {
                     json!({
                         "message": ev.message,
                         "code": "session_error",
+                        "model_failure": ev.model_failure,
+                        "message_id": ev.message_id.map(|id| id.key()),
+                        "args": ev.args,
                     }),
                 );
             }

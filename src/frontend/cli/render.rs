@@ -314,16 +314,16 @@ impl CliRenderer {
 
     pub(super) fn retry_scheduled(
         &mut self,
-        attempt: usize,
-        max_attempts: usize,
-        delay_secs: u64,
+        retry: &crate::session::RetryLifecycleEvent,
     ) -> io::Result<()> {
-        self.warning(&self.translator().t_fmt(
-            "cli.retry_scheduled",
+        let t = self.translator();
+        self.warning(&t.t_fmt(
+            "runtime.retry_scheduled",
             &[
-                ("seconds", &delay_secs.to_string()),
-                ("attempt", &attempt.to_string()),
-                ("max_attempts", &max_attempts.to_string()),
+                ("reason", &t.model_failure_summary(retry.failure.summary())),
+                ("seconds", &retry.delay_secs.to_string()),
+                ("attempt", &retry.attempt.to_string()),
+                ("max_attempts", &retry.max_attempts.to_string()),
             ],
         ))
     }

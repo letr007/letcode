@@ -314,7 +314,10 @@ impl RetryNoticeState {
                 ("seconds", &self.secs_remaining_at(now).to_string()),
                 ("attempt", &self.attempt.to_string()),
                 ("max_attempts", &self.max_attempts.to_string()),
-                ("reason", &translator.model_failure_summary(&self.failure)),
+                (
+                    "reason",
+                    &translator.model_failure_summary(self.failure.summary()),
+                ),
             ],
         )
     }
@@ -1793,7 +1796,7 @@ impl TuiState {
         &self,
         mut error: crate::session::ErrorEvent,
     ) -> crate::session::ErrorEvent {
-        if let Some(failure) = &error.model_failure {
+        if let Some(failure) = error.model_failure {
             let diagnostic = error.message.clone();
             error.message = self.translator().model_failure_message(failure);
             error.details = Some(match error.details {
@@ -3681,7 +3684,13 @@ impl TuiState {
                     .expect("child timeline cache entry exists")
             };
             let mut child_toast = None;
-            apply_event_to_child_transcript(child, event, status_spinner_frame, &mut child_toast);
+            apply_event_to_child_transcript(
+                child,
+                event,
+                status_spinner_frame,
+                &mut child_toast,
+                self.language,
+            );
             child_toast
         };
 
@@ -3735,6 +3744,7 @@ impl TuiState {
             );
         apply_projected_session_event(
             EventProjection {
+                language: self.language,
                 active_session: &mut self.active_session,
                 latest_todo: &mut self.latest_todo,
                 retry: &mut self.retry,
@@ -4357,6 +4367,7 @@ fn apply_event_to_child_transcript(
     event: SessionEvent,
     status_spinner_frame: &mut usize,
     toast: &mut Option<ToastState>,
+    language: Option<super::i18n::Language>,
 ) {
     match event {
         SessionEvent::PermissionRequested(request) => {
@@ -4388,6 +4399,7 @@ fn apply_event_to_child_transcript(
             let mut child_quit_requested = false;
             apply_projected_session_event(
                 EventProjection {
+                    language,
                     active_session: &mut child.active_session,
                     latest_todo: &mut child.latest_todo,
                     retry: &mut child.retry,

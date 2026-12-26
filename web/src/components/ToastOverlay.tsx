@@ -198,6 +198,7 @@ export function ToastOverlay() {
       <For each={retryToasts()}>
         {(retry) => (
           <ToastItem tone="warning" role="status" leaving={retryToasts.isLeaving(retry)}>
+            <Show when={retry.reason}>{retry.reason} · </Show>
             {retry.phase === "started"
               ? t("store.retryStarted", {
                   attempt: retry.attempt,

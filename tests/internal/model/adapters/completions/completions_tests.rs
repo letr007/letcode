@@ -1220,6 +1220,10 @@ fn completions_dialects_do_not_retry_unavailable_quota_codes() {
             .decode_http_error(429, body.as_bytes(), RetryHint::Retryable)
             .unwrap();
         assert_eq!(failure.retry_hint, RetryHint::Never, "{code}");
+        assert_eq!(
+            failure.summary().reason,
+            crate::model::FailureReason::QuotaExceeded
+        );
     }
     for code in ["1302", "1305"] {
         let body = format!(r#"{{"error":{{"code":"{code}","message":"transient"}}}}"#);

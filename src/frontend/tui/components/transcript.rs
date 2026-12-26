@@ -1261,7 +1261,7 @@ impl Component<Style> for TimelineItemComponent<'_> {
                 self.expanded_output,
             ),
             TimelineItem::Error(error) => {
-                build_error_lines(&mut out, error, self.theme, self.width)
+                build_error_lines(&mut out, error, self.theme, self.width, self.translator)
             }
             TimelineItem::UserShell(shell) => {
                 build_user_shell_lines(&mut out, shell, self.theme, self.width)
@@ -1270,6 +1270,7 @@ impl Component<Style> for TimelineItemComponent<'_> {
                 &mut out,
                 &view.summary,
                 view.streaming,
+                self.translator,
                 self.theme,
                 self.width,
             ),
@@ -1407,6 +1408,7 @@ fn build_compaction_block_lines(
     out: &mut TimelineDocument,
     summary: &str,
     streaming: bool,
+    translator: &Translator,
     theme: Theme,
     width: usize,
 ) {
@@ -1428,11 +1430,11 @@ fn build_compaction_block_lines(
             render_markdown_document(summary, theme, MarkdownRenderOptions::new(inner_width))
         };
         let label = vec![RenderSpan::decoration(
-            if streaming {
-                "Compacting…"
+            translator.t(if streaming {
+                "runtime.compacting"
             } else {
-                "Compaction"
-            },
+                "runtime.compaction"
+            }),
             Style::default()
                 .fg(theme.notice)
                 .bg(theme.root_bg)
@@ -3035,7 +3037,22 @@ fn push_auto_review_text(
     }
 }
 
-fn build_error_lines(out: &mut TimelineDocument, error: &ErrorView, theme: Theme, width: usize) {
+fn build_error_lines(
+    out: &mut TimelineDocument,
+    error: &ErrorView,
+    theme: Theme,
+    width: usize,
+    translator: &Translator,
+) {
+    let localized = error
+        .model_failure
+        .map(|failure| translator.model_failure_message(failure));
+    let message = localized.as_deref().unwrap_or(&error.message);
+    let details = error
+        .details
+        .as_deref()
+        .or_else(|| localized.as_ref().map(|_| error.message.as_str()))
+        .filter(|text| !text.is_empty());
     if theme.transcript_style.is_cards() && width >= 8 {
         let inner_width = width.saturating_sub(4).max(1);
         let mut inner = TimelineDocument {
@@ -3046,12 +3063,8 @@ fn build_error_lines(out: &mut TimelineDocument, error: &ErrorView, theme: Theme
             .bg(theme.root_bg)
             .add_modifier(Modifier::BOLD);
         let detail_style = Style::default().fg(theme.muted_text).bg(theme.root_bg);
-        push_card_text(&mut inner, &error.message, msg_style, inner_width);
-        if let Some(details) = error
-            .details
-            .as_deref()
-            .filter(|details| !details.is_empty())
-        {
+        push_card_text(&mut inner, message, msg_style, inner_width);
+        if let Some(details) = details {
             inner.push_line(
                 RenderLine {
                     spans: vec![RenderSpan::decoration("", theme.app_style())],
@@ -3062,7 +3075,7 @@ fn build_error_lines(out: &mut TimelineDocument, error: &ErrorView, theme: Theme
         }
         let label = vec![
             RenderSpan::decoration("✕ ", msg_style),
-            RenderSpan::decoration("Error", msg_style),
+            RenderSpan::decoration(translator.t("error.title"), msg_style),
         ];
         wrap_document_in_labeled_frame(&mut inner.document, width, theme.error, Some(label), theme);
         out.document.append(inner.document);
@@ -3079,16 +3092,12 @@ fn build_error_lines(out: &mut TimelineDocument, error: &ErrorView, theme: Theme
     push_error_decoration(out, width, bar, fill);
     push_error_content(
         out,
-        &error.message,
+        message,
         elevated_error_message_style(theme),
         bar,
         width,
     );
-    if let Some(details) = error
-        .details
-        .as_deref()
-        .filter(|details| !details.is_empty())
-    {
+    if let Some(details) = details {
         push_error_decoration(out, width, bar, fill);
         push_error_content(out, details, elevated_error_detail_style(theme), bar, width);
     }

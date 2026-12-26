@@ -1411,7 +1411,7 @@ fn present_transport_event(
         SessionTransportEvent::Error(mut err) => {
             marker.error = true;
             if streaming {
-                if let Some(failure) = &err.model_failure {
+                if let Some(failure) = err.model_failure {
                     let diagnostic = err.message;
                     err.message = t.model_failure_message(failure);
                     err.details = Some(match err.details {
@@ -1452,7 +1452,7 @@ fn present_transport_event(
             );
         }
         SessionTransportEvent::RetryScheduled(retry) if streaming => {
-            renderer.retry_scheduled(retry.attempt, retry.max_attempts, retry.delay_secs)?;
+            renderer.retry_scheduled(&retry)?;
         }
         SessionTransportEvent::RetryStarted(_) if streaming => {
             renderer.retry_started()?;
@@ -1664,10 +1664,7 @@ fn cli_compaction_lifecycle_message(
         }
         CompactionSignal::NoProgress { blockers } => {
             *pending = false;
-            Some(t.t_fmt(
-                "cli.compaction_no_progress",
-                &[("blockers", &blockers.join(","))],
-            ))
+            Some(t.compaction_no_progress(&blockers))
         }
         CompactionSignal::Failed => {
             *pending = false;

@@ -280,8 +280,13 @@ impl TranscriptTimelineProjection {
                     reviewer_child_session_id,
                 );
             }
-            TranscriptEvent::Error { message } => {
-                self.timeline.push_error(ErrorEvent::new(message.clone()));
+            TranscriptEvent::Error {
+                message,
+                model_failure,
+            } => {
+                let mut event = ErrorEvent::new(message.clone());
+                event.model_failure = *model_failure;
+                self.timeline.push_error(event);
             }
             TranscriptEvent::TurnInterrupted { .. } => {
                 self.timeline.cancel_foreground_subagent_waits();

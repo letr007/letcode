@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use crossterm::event::{Event, KeyEventKind};
 use tokio::sync::mpsc;
 
@@ -24,6 +24,7 @@ use crate::frontend::command::{ThoughtsDisplayMode, ToolsDisplayMode};
 
 use super::catalog::{mcp_dialog_items, mcp_tool_dialog_items, skill_dialog_items};
 use super::help::HelpState;
+use super::i18n::Language;
 use super::input::{
     InputAction, apply_edit_action, map_key_event, map_mouse_event, map_paste_event,
 };
@@ -2861,7 +2862,7 @@ impl TuiRuntime {
         }
 
         match intent {
-            CommandIntent::Language(value) => self.handle_language_command(value),
+            CommandIntent::Language(value) => Ok(Some(self.handle_language_command(value))),
             CommandIntent::Prompt(_) => Ok(None),
             CommandIntent::Exit => {
                 self.state.apply_event(SessionEvent::Quit);
@@ -3019,22 +3020,13 @@ impl TuiRuntime {
         }
     }
 
-    fn handle_language_command(
-        &mut self,
-        value: Option<String>,
-    ) -> Result<Option<SubmittedCommand>> {
-        let language = match value.as_deref() {
-            Some(value) => crate::frontend::tui::i18n::Language::parse(value)
-                .ok_or_else(|| anyhow!("Unsupported language"))
-                .map(Some)?,
-            None => None,
-        };
-        if let Some(language) = language {
-            self.state.set_language(Some(language));
-            TuiPreferences::update_in_dir(&self.preferences_dir, |prefs| {
-                prefs.language = Some(language.id().to_string());
-            })
-            .map_err(|error| anyhow!("failed to save language preference: {error}"))?;
+    fn handle_language_command(&mut self, value: Option<String>) -> SubmittedCommand {
+        if let Some(value) = value {
+            if let Some(language) = Language::parse(&value) {
+                self.apply_language_selection(language);
+            } else {
+                self.push_command_notice(self.state.t("parse.unsupported_language"));
+            }
         } else {
             let items = [
                 DialogItem::new("en", "English", None),
@@ -3047,12 +3039,23 @@ impl TuiRuntime {
                 items.into_iter().collect(),
             );
             dialog.selected = match self.state.language() {
-                crate::frontend::tui::i18n::Language::En => 0,
-                crate::frontend::tui::i18n::Language::ZhCn => 1,
+                Language::En => 0,
+                Language::ZhCn => 1,
             };
             self.state.open_dialog(dialog);
         }
-        Ok(Some(SubmittedCommand::LocalOnly))
+        SubmittedCommand::LocalOnly
+    }
+
+    fn apply_language_selection(&mut self, language: Language) {
+        self.state.set_language(Some(language));
+        if let Err(error) = TuiPreferences::update_in_dir(&self.preferences_dir, |prefs| {
+            prefs.language = Some(language.id().to_string());
+        }) {
+            tracing::warn!(%error, "failed to save language preference");
+            self.state
+                .show_toast(self.state.t("runtime.language_not_saved"), ToastKind::Error);
+        }
     }
 
     fn handle_display_command(&mut self, mode: DisplayMode) -> Result<Option<SubmittedCommand>> {
@@ -3611,13 +3614,10 @@ impl TuiRuntime {
                 self.state.close_dialog();
                 let effort = parse_reasoning_effort(&selected.id)
                     .expect("reasoning picker items should use valid effort ids");
-                if !self.active_reasoning_efforts().contains(&effort) {
-                    self.push_command_notice(
-                        "That reasoning effort is not supported by the selected model",
-                    );
-                    return Ok(None);
+                match self.set_reasoning_effort_command(effort) {
+                    SubmittedCommand::LocalOnly => Ok(None),
+                    SubmittedCommand::Runtime(command) => Ok(Some(command)),
                 }
-                Ok(Some(SessionCommand::SetReasoningEffort(effort)))
             }
             DialogKind::DisplayPicker => {
                 self.state.close_dialog();
@@ -3714,13 +3714,10 @@ impl TuiRuntime {
             }
             DialogKind::LanguagePicker => {
                 let language = match selected.id.as_str() {
-                    "zh-CN" => crate::frontend::tui::i18n::Language::ZhCn,
-                    _ => crate::frontend::tui::i18n::Language::En,
+                    "zh-CN" => Language::ZhCn,
+                    _ => Language::En,
                 };
-                self.state.set_language(Some(language));
-                TuiPreferences::update_in_dir(&self.preferences_dir, |prefs| {
-                    prefs.language = Some(language.id().to_string());
-                })?;
+                self.apply_language_selection(language);
                 self.state.close_dialog();
                 Ok(None)
             }
@@ -3788,10 +3785,19 @@ impl TuiRuntime {
     }
 
     fn set_reasoning_effort_command(&mut self, effort: ModelReasoningEffort) -> SubmittedCommand {
-        if !self.active_reasoning_efforts().contains(&effort) {
-            self.push_command_notice(
-                "That reasoning effort is not supported by the selected model",
-            );
+        let efforts = self.active_reasoning_efforts();
+        if efforts.is_empty() {
+            self.push_command_notice(self.state.t("runtime.no_configurable_reasoning"));
+            return SubmittedCommand::LocalOnly;
+        }
+        if !efforts.contains(&effort) {
+            self.push_command_notice(self.state.t_fmt(
+                "runtime.reasoning_unsupported",
+                &[
+                    ("model", self.selected_model_id()),
+                    ("effort", reasoning_effort_config_label(&effort)),
+                ],
+            ));
             return SubmittedCommand::LocalOnly;
         }
         SubmittedCommand::Runtime(SessionCommand::SetReasoningEffort(effort))
@@ -4088,16 +4094,17 @@ impl TuiRuntime {
 
     fn attach_files(&mut self, paths: &[PathBuf]) -> bool {
         let mut attached = false;
+        let translator = self.state.translator();
         for path in paths {
-            match file_attachment(path) {
+            match file_attachment(path, &translator) {
                 Ok(attachment) => {
                     self.state.add_composer_attachment(attachment);
                     attached = true;
                 }
-                Err(error) => {
-                    let message = self.state.t_fmt(
+                Err(reason) => {
+                    let message = translator.t_fmt(
                         "runtime.attachment_rejected",
-                        &[("label", &file_label(path)), ("reason", &error.to_string())],
+                        &[("label", &file_label(path)), ("reason", &reason)],
                     );
                     self.show_toast(message, ToastKind::Error);
                 }
@@ -4163,7 +4170,11 @@ impl TuiRuntime {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
         use image::{ColorType, ImageEncoder, codecs::png::PngEncoder};
 
-        if image.is_none() && self.accepts_file_attachments() && self.attach_files(files) {
+        if image.is_none()
+            && !files.is_empty()
+            && self.accepts_file_attachments()
+            && (self.attach_files(files) || text.is_none())
+        {
             return Ok(());
         }
 

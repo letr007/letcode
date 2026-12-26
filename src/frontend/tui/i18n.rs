@@ -1,3 +1,4 @@
+use crate::model::{FailureReason, ModelFailureSummary};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -90,29 +91,43 @@ impl Translator {
         substitute(self.t(key), args)
     }
 
-    pub fn model_failure_summary(&self, failure: &crate::model::ModelFailure) -> String {
-        use crate::model::{FailureKind, FailurePhase};
-        let key = match failure.code.as_deref() {
-            Some("max_iterations") => "error.model_iteration_limit",
-            Some("max_tool_calls") => "error.model_tool_limit",
-            _ => match failure.kind {
-                FailureKind::InvalidRequest => "error.model_invalid_request",
-                FailureKind::UnsupportedProtocol => "error.model_unsupported_protocol",
-                FailureKind::Authentication => "error.model_authentication",
-                FailureKind::RateLimited => "error.model_rate_limited",
-                FailureKind::Timeout => "error.model_timeout",
-                FailureKind::Http if failure.status.is_some_and(|status| status >= 500) => {
-                    "error.model_unavailable"
-                }
-                FailureKind::Http
-                    if failure.status.is_none() && failure.phase == FailurePhase::Transport =>
-                {
-                    "error.model_connection"
-                }
-                FailureKind::Http => "error.model_http",
-                FailureKind::MalformedResponse => "error.model_malformed_response",
-                FailureKind::Internal => "error.model_internal",
-            },
+    pub fn compaction_no_progress(&self, blockers: &[String]) -> String {
+        if blockers.is_empty() {
+            return self.t("compaction.no_progress");
+        }
+        blockers
+            .iter()
+            .map(|blocker| {
+                self.lookup(&format!("compaction.{blocker}"))
+                    .unwrap_or_else(|| blocker.clone())
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub fn model_failure_summary(&self, failure: ModelFailureSummary) -> String {
+        let key = match failure.reason {
+            FailureReason::IterationLimit => "error.model_iteration_limit",
+            FailureReason::ToolLimit => "error.model_tool_limit",
+            FailureReason::QuotaExceeded => "error.model_quota",
+            FailureReason::BillingLimit => "error.model_billing_limit",
+            FailureReason::PolicyViolation => "error.model_policy",
+            FailureReason::Overloaded => "error.model_overloaded",
+            FailureReason::UnsupportedField => "error.model_unsupported_field",
+            FailureReason::MalformedToolArguments => "error.model_tool_arguments",
+            FailureReason::RequestTooLarge => "error.model_request_too_large",
+            FailureReason::ContextLimit => "error.model_context_limit",
+            FailureReason::ModelNotFound => "error.model_not_found",
+            FailureReason::InvalidRequest => "error.model_invalid_request",
+            FailureReason::UnsupportedProtocol => "error.model_unsupported_protocol",
+            FailureReason::Authentication => "error.model_authentication",
+            FailureReason::RateLimited => "error.model_rate_limited",
+            FailureReason::Timeout => "error.model_timeout",
+            FailureReason::Unavailable => "error.model_unavailable",
+            FailureReason::Connection => "error.model_connection",
+            FailureReason::Rejected => "error.model_http",
+            FailureReason::MalformedResponse => "error.model_malformed_response",
+            FailureReason::Internal => "error.model_internal",
         };
         let reason = self.t(key);
         match failure.status {
@@ -124,8 +139,7 @@ impl Translator {
         }
     }
 
-    pub fn model_failure_message(&self, failure: &crate::model::ModelFailure) -> String {
-        use crate::model::FailureKind;
+    pub fn model_failure_message(&self, failure: ModelFailureSummary) -> String {
         let reason = self.model_failure_summary(failure);
         let stopped = match failure.retry_exhausted_attempts {
             Some(attempts) => self.t_fmt(
@@ -134,24 +148,25 @@ impl Translator {
             ),
             None => self.t("error.request_stopped"),
         };
-        let action_key = match failure.code.as_deref() {
-            Some("max_iterations" | "max_tool_calls") => "error.action_continue",
-            _ => match failure.kind {
-                FailureKind::Authentication => "error.action_authentication",
-                FailureKind::RateLimited => "error.action_rate_limited",
-                FailureKind::Http
-                    if failure
-                        .status
-                        .is_some_and(|status| (400..500).contains(&status) && status != 408) =>
-                {
-                    "error.action_configuration"
-                }
-                FailureKind::Timeout | FailureKind::Http => "error.action_connection",
-                FailureKind::InvalidRequest | FailureKind::UnsupportedProtocol => {
-                    "error.action_configuration"
-                }
-                FailureKind::MalformedResponse | FailureKind::Internal => "error.action_details",
-            },
+        let action_key = match failure.reason {
+            FailureReason::IterationLimit | FailureReason::ToolLimit => "error.action_continue",
+            FailureReason::QuotaExceeded | FailureReason::BillingLimit => "error.action_billing",
+            FailureReason::PolicyViolation => "error.action_policy",
+            FailureReason::Overloaded => "error.action_overloaded",
+            FailureReason::UnsupportedField => "error.action_field",
+            FailureReason::MalformedToolArguments => "error.action_tool_arguments",
+            FailureReason::RequestTooLarge => "error.action_reduce_input",
+            FailureReason::ContextLimit => "error.action_context_limit",
+            FailureReason::ModelNotFound => "error.action_model",
+            FailureReason::InvalidRequest
+            | FailureReason::UnsupportedProtocol
+            | FailureReason::Rejected => "error.action_configuration",
+            FailureReason::Authentication => "error.action_authentication",
+            FailureReason::RateLimited => "error.action_rate_limited",
+            FailureReason::Timeout | FailureReason::Unavailable | FailureReason::Connection => {
+                "error.action_connection"
+            }
+            FailureReason::MalformedResponse | FailureReason::Internal => "error.action_details",
         };
         format!("{reason}\n{stopped}\n{}", self.t(action_key))
     }

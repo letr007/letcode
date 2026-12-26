@@ -889,7 +889,7 @@ mod integration_tests {
                 .unwrap()
         );
         let timeout_records = crate::event_store::read_records(&timed_path).unwrap();
-        assert!(timeout_records.iter().any(|record| matches!(&record.event, TranscriptEvent::Error { message } if message.contains("queued message") && message.contains("timed_out"))));
+        assert!(timeout_records.iter().any(|record| matches!(&record.event, TranscriptEvent::Error { message, .. } if message.contains("queued message") && message.contains("timed_out"))));
         assert!(!timeout_records.iter().any(|record| matches!(&record.event, TranscriptEvent::UserMessage { content } if content.text == "pending old message")));
         assert!(
             runtime.state.lock().unwrap().active_by_run[&pending.run_id].cancellation_requested

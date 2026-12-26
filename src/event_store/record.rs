@@ -932,6 +932,8 @@ pub enum TranscriptEvent {
     },
     Error {
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_failure: Option<crate::model::ModelFailureSummary>,
     },
     #[serde(other)]
     Unknown,

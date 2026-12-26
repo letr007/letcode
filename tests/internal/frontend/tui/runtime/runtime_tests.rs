@@ -1208,6 +1208,20 @@ fn clipboard_files_become_attachments() {
 }
 
 #[test]
+fn clipboard_rejection_identifies_the_file_and_supported_formats() {
+    let mut runtime = runtime();
+    runtime.state_mut().set_language(Some(Language::ZhCn));
+    runtime
+        .apply_clipboard_content(None, None, &[PathBuf::from("bundle.zip")])
+        .unwrap();
+    let message = &runtime.state().toast().unwrap().message;
+    assert!(
+        message.contains("bundle.zip") && message.contains("图片、PDF"),
+        "{message}"
+    );
+}
+
+#[test]
 fn dropped_file_paths_become_attachments() {
     let directory = temp_clipboard_dir();
     let notes_path = directory.join("my notes.txt");
@@ -1883,6 +1897,46 @@ fn error_and_process_issue_messages_follow_the_active_language() {
         runtime.localized_notice(SessionTransportEvent::Error(ErrorEvent::new("raw error"))),
     );
     assert_eq!(plain.message, "raw error");
+}
+
+#[test]
+fn invalid_settings_show_localized_choices_and_keep_the_session_open() {
+    let mut runtime = runtime();
+    runtime.state_mut().set_language(Some(Language::ZhCn));
+    for (command, expected) in [
+        ("/lang fr", "请输入 /lang zh-CN 或 /lang en"),
+        ("/reasoning max", "模型 gpt-5.5 不支持推理强度 max"),
+    ] {
+        runtime.state_mut().set_input(command);
+        assert_eq!(
+            runtime.handle_input_action(InputAction::Submit).unwrap(),
+            None
+        );
+        let message = &runtime.state().toast().unwrap().message;
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
+#[test]
+fn language_change_survives_a_preference_save_error() {
+    let mut runtime = runtime();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    runtime.preferences_dir = file.path().to_owned();
+    runtime.state_mut().set_language(Some(Language::En));
+    runtime.state_mut().set_input("/lang zh-CN");
+    assert_eq!(
+        runtime.handle_input_action(InputAction::Submit).unwrap(),
+        None
+    );
+    assert_eq!(runtime.state().language(), Language::ZhCn);
+    assert!(
+        runtime
+            .state()
+            .toast()
+            .unwrap()
+            .message
+            .contains("语言已切换，但无法保存")
+    );
 }
 
 #[test]
@@ -3678,7 +3732,7 @@ fn parent_view_navigation_projection_failure_restores_pending_question() {
     );
     assert!(matches!(
         runtime.state().toast(),
-        Some(toast) if (toast.message.contains("Context projection failed") || toast.message.contains("上下文投影失败")) && toast.kind == ToastKind::Error
+        Some(toast) if toast.message.starts_with(&runtime.state().t_fmt("runtime.context_projection_failed", &[("error", "")])) && toast.kind == ToastKind::Error
     ));
 }
 
@@ -4035,8 +4089,11 @@ fn session_resume_projection_failure_clears_pending_and_reports_error() {
     assert_eq!(runtime.state().input_buffer, "keep this draft");
     assert!(runtime.state().toast.as_ref().is_some_and(|toast| {
         toast.kind == ToastKind::Error
-            && (toast.message.starts_with("Context projection failed:")
-                || toast.message.starts_with("上下文投影失败："))
+            && toast.message.starts_with(
+                &runtime
+                    .state()
+                    .t_fmt("runtime.context_projection_failed", &[("error", "")]),
+            )
     }));
 }
 

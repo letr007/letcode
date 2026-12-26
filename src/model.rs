@@ -38,7 +38,9 @@ pub use crate::projection::protocol_frames::{
 pub use auth::{AuthScheme, RuntimeAuthConfig};
 pub use endpoint::{RuntimeEndpointOverride, RuntimeEndpoints};
 pub use event::{ModelEvent, ModelTokenUsage, TerminalStatus};
-pub use failure::{FailureKind, FailurePhase, ModelFailure, RetryHint};
+pub use failure::{
+    FailureKind, FailurePhase, FailureReason, ModelFailure, ModelFailureSummary, RetryHint,
+};
 pub use fingerprint::*;
 pub use metadata::*;
 pub use protocol::{

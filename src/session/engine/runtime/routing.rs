@@ -4,19 +4,21 @@ use crate::session::engine::{
     apply_config_reload, missing_api_key_error, reviewer_policy_changed, route_api_key_hint,
     route_has_api_key, send_setting_change_failed,
 };
-use crate::session::{ErrorEvent, SessionCommand, SessionTransportEvent, TokenUsageEvent};
+use crate::session::{ErrorEvent, ErrorId, SessionCommand, SessionTransportEvent, TokenUsageEvent};
 use std::sync::Arc;
+
+fn unknown_model(model: &str) -> ErrorEvent {
+    ErrorEvent::new(format!("unknown model: {model}"))
+        .with_message_id(ErrorId::UnknownModel)
+        .with_args([("model", model)])
+}
 
 impl Runtime {
     pub(super) fn apply_config(&mut self, update: ConfigUpdate) {
         let snapshot = match update {
             ConfigUpdate::Snapshot(snapshot) => snapshot,
             ConfigUpdate::Failed(error) => {
-                let _ = self
-                    .events
-                    .send(SessionTransportEvent::Error(ErrorEvent::new(format!(
-                        "failed to reload configuration: {error}"
-                    ))));
+                self.report_config_reload_failure(error);
                 return;
             }
         };
@@ -45,11 +47,7 @@ impl Runtime {
             )
         };
         if let Err(error) = result {
-            let _ = self
-                .events
-                .send(SessionTransportEvent::Error(ErrorEvent::new(format!(
-                    "failed to reload configuration: {error}"
-                ))));
+            self.report_config_reload_failure(error.to_string());
         } else {
             self.mcp.reload_parallelism(&mut self.agent, &self.events);
             self.user_shells.set_redactor(self.agent.redactor());
@@ -63,6 +61,13 @@ impl Runtime {
                 self.reviewer.clear_sticky();
             }
         }
+    }
+
+    fn report_config_reload_failure(&self, error: String) {
+        let event = ErrorEvent::new(format!("failed to reload configuration: {error}"))
+            .with_message_id(ErrorId::ConfigReloadFailed)
+            .with_args([("error", error)]);
+        let _ = self.events.send(SessionTransportEvent::Error(event));
     }
 
     pub(super) fn set_expert_models(
@@ -80,27 +85,32 @@ impl Runtime {
             send_setting_change_failed(
                 &self.events,
                 attempted(),
-                format!("unknown expert: {agent_name}"),
+                ErrorEvent::new(format!("unknown expert: {agent_name}"))
+                    .with_message_id(ErrorId::UnknownExpert)
+                    .with_args([("agent", agent_name)]),
             );
             return;
         }
         let mut routes = Vec::with_capacity(model_ids.len());
         let mut seen = std::collections::HashSet::new();
-        let mut invalid = None;
+
         for model_id in model_ids {
             let Some(route) = self.config.model_routes.get(model_id).cloned() else {
-                invalid = Some(format!("unknown model: {model_id}"));
-                break;
+                send_setting_change_failed(&self.events, attempted(), unknown_model(model_id));
+                return;
             };
             if !seen.insert(route.display_name()) {
-                invalid = Some(format!("duplicate model: {}", route.display_name()));
-                break;
+                let model = route.display_name();
+                send_setting_change_failed(
+                    &self.events,
+                    attempted(),
+                    ErrorEvent::new(format!("duplicate model: {model}"))
+                        .with_message_id(ErrorId::DuplicateModel)
+                        .with_args([("model", model)]),
+                );
+                return;
             }
             routes.push(route);
-        }
-        if let Some(error) = invalid {
-            send_setting_change_failed(&self.events, attempted(), error);
-            return;
         }
         let mut updated_allowed_models = self.config.expert_allowed_models.clone();
         updated_allowed_models.insert(agent_name.to_owned(), routes.clone());
@@ -124,7 +134,9 @@ impl Runtime {
                 send_setting_change_failed(
                     &self.events,
                     attempted(),
-                    format!("failed to rebuild expert route factory: {error}"),
+                    ErrorEvent::new(format!("failed to rebuild expert route factory: {error}"))
+                        .with_message_id(ErrorId::ExpertModelsInvalid)
+                        .with_args([("agent", agent_name), ("error", &error.to_string())]),
                 );
                 return;
             }
@@ -138,7 +150,9 @@ impl Runtime {
             send_setting_change_failed(
                 &self.events,
                 attempted(),
-                format!("failed to persist expert allowed models: {error}"),
+                ErrorEvent::new(format!("failed to persist expert allowed models: {error}"))
+                    .with_message_id(ErrorId::ExpertModelsSaveFailed)
+                    .with_args([("agent", agent_name), ("error", &error.to_string())]),
             );
             return;
         }
@@ -169,19 +183,25 @@ impl Runtime {
             send_setting_change_failed(
                 &self.events,
                 SessionCommand::SetModel(model.clone()),
-                format!("unknown model: {model}"),
+                unknown_model(&model),
             );
             return;
         };
         let model_id = route.display_name();
+        let report_failure = |error: anyhow::Error| {
+            let event = ErrorEvent::new(format!("failed to set model: {error}"))
+                .with_message_id(ErrorId::ModelSwitchFailed)
+                .with_args([("model", model.clone()), ("error", error.to_string())]);
+            send_setting_change_failed(
+                &self.events,
+                SessionCommand::SetModel(model.clone()),
+                event,
+            );
+        };
         let prepared_route = match self.agent.prepare_primary_route(route) {
             Ok(prepared_route) => prepared_route,
             Err(error) => {
-                send_setting_change_failed(
-                    &self.events,
-                    SessionCommand::SetModel(model.clone()),
-                    format!("failed to set model: {error}"),
-                );
+                report_failure(error);
                 return;
             }
         };
@@ -244,11 +264,7 @@ impl Runtime {
                 }
             }
             Err(error) => {
-                send_setting_change_failed(
-                    &self.events,
-                    SessionCommand::SetModel(model.clone()),
-                    format!("failed to set model: {error}"),
-                );
+                report_failure(error);
             }
         }
     }

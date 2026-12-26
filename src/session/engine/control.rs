@@ -102,11 +102,10 @@ pub(crate) enum SessionEngineControl {
 pub(crate) fn send_setting_change_failed(
     session_transport_tx: &SessionTransportEventSender,
     command: crate::session::SessionCommand,
-    message: impl Into<String>,
+    error: ErrorEvent,
 ) {
-    let message = message.into();
     let _ = session_transport_tx.send(SessionTransportEvent::SettingChangeFailed { command });
-    let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(message)));
+    let _ = session_transport_tx.send(SessionTransportEvent::Error(error));
 }
 
 pub(super) enum ActiveSessionOperation<T> {

@@ -37,6 +37,46 @@ export function initLocale(): void {
 }
 
 const EN = {
+  "notice.reasoning_change_failed": "Could not set reasoning effort to {effort} for {model}. {error}",
+  "modelError.iteration_limit": "The turn reached its model request limit. Send a message to continue.",
+  "modelError.tool_limit": "The turn reached its tool call limit. Send a message to continue.",
+  "modelError.quota_exceeded": "Insufficient quota. Check your provider balance and quota.",
+  "modelError.billing_limit": "Spending limit reached. Check your provider billing settings.",
+  "modelError.policy_violation": "The provider blocked this request. Review the content policy and your message.",
+  "modelError.overloaded": "The provider is overloaded. Try later or switch models.",
+  "modelError.unsupported_field": "The model or protocol does not support a request parameter. Check the model settings.",
+  "modelError.malformed_tool_arguments": "The model returned invalid tool arguments. Ask it to retry the tool call.",
+  "modelError.request_too_large": "Request too large. Shorten the message or reduce the size of attachments.",
+  "modelError.context_limit": "The input exceeds the context window. Compact the conversation or shorten the message.",
+  "modelError.model_not_found": "Model unavailable. Check the model ID and access permissions.",
+  "modelError.invalid_request": "Invalid request. Check the model settings.",
+  "modelError.unsupported_protocol": "Unsupported protocol. Check the provider and model settings.",
+  "modelError.authentication": "Access denied. Check the API key and model permissions.",
+  "modelError.rate_limited": "The provider is limiting requests. Try again later.",
+  "modelError.timeout": "The model request timed out. Check the connection and provider status.",
+  "modelError.unavailable": "The provider returned a server error. Check its service status.",
+  "modelError.connection": "Connection failed. Check your network and the provider endpoint.",
+  "modelError.rejected": "The provider rejected the request. Check the model settings.",
+  "modelError.malformed_response": "The model returned an incomplete or invalid response. Try again or switch models.",
+  "modelError.internal": "The model request could not be completed. Check the session logs.",
+  "compaction.no_historical_items": "There are no earlier messages to compact.",
+  "compaction.no_safe_boundary": "Earlier messages cannot be separated from the current work yet.",
+  "compaction.protected_context": "The remaining context must be retained.",
+  "compaction.incomplete_tool_group": "Wait for the pending tool calls to finish.",
+  "compaction.missing_source_provenance": "Some messages lack the source information needed for compaction.",
+  "error.unknown_model": "Model “{model}” is not in the configured model list. Check the model ID.",
+  "error.unknown_expert": "Expert “{agent}” is unavailable. Check the expert name.",
+  "error.duplicate_model": "Model “{model}” appears more than once. Select it only once.",
+  "error.model_switch_failed": "Could not switch to {model}. {error}",
+  "error.expert_models_invalid": "Could not apply the model settings for {agent}. {error}",
+  "error.expert_models_save_failed": "Could not save the model settings for {agent}. {error}",
+  "modelError.status": "{message} (HTTP {status})",
+  "modelError.exhausted": "All {attempts} attempts failed. Automatic retry has stopped.",
+  "error.setting_change_failed": "Could not apply the setting.",
+  "error.missing_api_key": "The provider has no API key. {hint}",
+  "error.manual_compaction_failed": "Could not compact the conversation. {error}",
+  "error.config_reload_failed": "Could not reload the configuration. {error}",
+
   "app.connecting": "Connecting to letcode…",
   "app.toggleSidebar": "Toggle sidebar",
   "app.openSessions": "Open sessions",
@@ -910,6 +950,46 @@ const EN = {
 export type I18nKey = keyof typeof EN;
 
 const ZH_CN: Record<I18nKey, string> = {
+  "notice.reasoning_change_failed": "无法将模型 {model} 的推理强度设为 {effort}。{error}",
+  "modelError.iteration_limit": "本轮模型请求次数已达上限。发送消息可继续任务。",
+  "modelError.tool_limit": "本轮工具调用次数已达上限。发送消息可继续任务。",
+  "modelError.quota_exceeded": "服务商账号额度不足。请检查余额和可用额度。",
+  "modelError.billing_limit": "已达到消费上限。请检查服务商的计费设置。",
+  "modelError.policy_violation": "服务商根据内容政策拒绝了请求。请核对提交的内容。",
+  "modelError.overloaded": "服务商负载过高。请稍后重试，或切换模型。",
+  "modelError.unsupported_field": "当前模型或协议不支持某个请求参数。请检查模型设置。",
+  "modelError.malformed_tool_arguments": "模型返回的工具参数格式有误。请让模型修正参数后再调用工具。",
+  "modelError.request_too_large": "请求过大。请缩短消息或减小附件大小。",
+  "modelError.context_limit": "输入超出上下文窗口。请压缩对话或缩短消息。",
+  "modelError.model_not_found": "找不到可用的模型。请检查模型 ID 和访问权限。",
+  "modelError.invalid_request": "请求参数无效。请检查模型设置。",
+  "modelError.unsupported_protocol": "当前协议不受支持。请检查服务商和模型设置。",
+  "modelError.authentication": "服务商拒绝访问。请检查 API 密钥和模型访问权限。",
+  "modelError.rate_limited": "服务商正在限制请求。请稍后再试。",
+  "modelError.timeout": "模型请求超时。请检查网络和服务商状态。",
+  "modelError.unavailable": "服务商返回服务器错误。请检查服务状态。",
+  "modelError.connection": "连接失败。请检查网络和服务商地址。",
+  "modelError.rejected": "服务商拒绝了请求。请检查模型设置。",
+  "modelError.malformed_response": "模型响应不完整或格式有误。请重试或切换模型。",
+  "modelError.internal": "模型请求未能完成。请查看会话日志。",
+  "compaction.no_historical_items": "没有可压缩的历史消息。",
+  "compaction.no_safe_boundary": "较早的消息仍与当前任务相关，暂时无法单独压缩。",
+  "compaction.protected_context": "剩余上下文需要保留。",
+  "compaction.incomplete_tool_group": "请等工具调用结束后再试。",
+  "compaction.missing_source_provenance": "部分消息缺少来源信息，无法压缩。",
+  "error.unknown_model": "配置中找不到模型“{model}”。请检查模型 ID。",
+  "error.unknown_expert": "找不到专家“{agent}”。请检查专家名称。",
+  "error.duplicate_model": "模型“{model}”重复了。请只保留一项。",
+  "error.model_switch_failed": "无法切换到模型 {model}。{error}",
+  "error.expert_models_invalid": "无法应用专家 {agent} 的模型设置。{error}",
+  "error.expert_models_save_failed": "无法保存专家 {agent} 的模型设置。{error}",
+  "modelError.status": "{message}（HTTP {status}）",
+  "modelError.exhausted": "已尝试 {attempts} 次，均未成功。自动重试已停止。",
+  "error.setting_change_failed": "设置未能生效。",
+  "error.missing_api_key": "当前服务商缺少 API 密钥。{hint}",
+  "error.manual_compaction_failed": "无法压缩对话。{error}",
+  "error.config_reload_failed": "无法重新加载配置。{error}",
+
   "app.connecting": "正在连接 letcode…",
   "app.toggleSidebar": "切换侧边栏",
   "app.openSessions": "打开会话列表",
@@ -1797,6 +1877,10 @@ export function t(
     }
   }
   return text;
+}
+
+export function lookup(key: string, params?: Record<string, string | number>): string | undefined {
+  return Object.hasOwn(EN, key) ? t(key as I18nKey, params) : undefined;
 }
 
 export function formatRelativeTime(ms?: number | null): string {

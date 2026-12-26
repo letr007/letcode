@@ -62,6 +62,7 @@ fn resolve_marks_unresolved_error_without_mutating_raw_block() {
         record_at(
             1,
             TranscriptEvent::Error {
+                model_failure: None,
                 message: "context view projection unavailable".into(),
             },
         ),

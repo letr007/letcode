@@ -258,6 +258,28 @@ test("a lost stream with expired authentication does not reconnect", async () =>
   assert.equal(source.closed, true);
 });
 
+test("model errors distinguish quota from temporary rate limits in the active locale", async () => {
+  const { locale, setLocale } = await import("../src/i18n.ts");
+  const previous = locale();
+  try {
+    let seq = 100;
+    for (const [language, reason, text] of [
+      ["zh-CN", "quota_exceeded", "额度不足"],
+      ["en", "rate_limited", "limiting requests"],
+    ]) {
+      setLocale(language);
+      latestSource().emit("error", {
+        seq: ++seq, session_id: "A", type: "error",
+        payload: { code: "session_error", message: "diagnostic", model_failure: { reason, status: 429 } },
+      });
+      assert.ok(app.store.errorBanner.message.includes(text));
+      assert.match(app.store.errorBanner.message, /HTTP 429/);
+    }
+  } finally {
+    setLocale(previous);
+  }
+});
+
 test("compaction returns to the current turn or idle state", () => {
   let seq = 100;
   const emit = (type, payload = {}) =>

@@ -808,6 +808,7 @@ mod integration_tests {
             transcript_record(
                 8,
                 TranscriptEvent::Error {
+                    model_failure: None,
                     message: "invariant violation: raw event missing".into(),
                 },
             ),

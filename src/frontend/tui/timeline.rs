@@ -492,6 +492,7 @@ impl PermissionPromptStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ErrorView {
+    pub model_failure: Option<crate::model::ModelFailureSummary>,
     pub message: String,
     pub details: Option<String>,
 }
@@ -1786,6 +1787,7 @@ impl Timeline {
 
     pub fn push_error(&mut self, event: ErrorEvent) {
         self.push_item(TimelineItem::Error(ErrorView {
+            model_failure: event.model_failure,
             message: event.message,
             details: event.details,
         }));

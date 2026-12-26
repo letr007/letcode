@@ -4,6 +4,7 @@
 use super::*;
 
 pub(super) struct EventProjection<'a> {
+    pub(super) language: Option<super::super::i18n::Language>,
     pub(super) active_session: &'a mut bool,
     pub(super) latest_todo: &'a mut Option<TodoView>,
     pub(super) retry: &'a mut Option<RetryNoticeState>,
@@ -21,6 +22,13 @@ pub(super) struct EventProjection<'a> {
 }
 
 impl<'a> EventProjection<'a> {
+    fn translator(&self) -> super::super::i18n::Translator {
+        super::super::i18n::Translator::new(
+            self.language
+                .unwrap_or_else(super::super::i18n::system_language),
+        )
+    }
+
     pub(super) fn with_tool_event_acceptance(mut self, accepts_tool_events: bool) -> Self {
         self.accepts_tool_events = accepts_tool_events;
         self
@@ -179,9 +187,8 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
         SessionEvent::CompactionNoProgress { blockers } => {
             *projection.compaction_active = false;
             projection.timeline.finish_compaction(false);
-            let _ = blockers;
             *projection.toast = Some(ToastState::new(
-                "Context limit reached; earlier context cannot be compacted safely yet.",
+                projection.translator().compaction_no_progress(&blockers),
                 ToastKind::Error,
                 ToastState::DEFAULT_TICKS,
             ));
@@ -190,7 +197,7 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             *projection.compaction_active = false;
             projection.timeline.finish_compaction(false);
             *projection.toast = Some(ToastState::new(
-                "Context compaction failed",
+                projection.translator().t("error.compaction_failed"),
                 ToastKind::Error,
                 ToastState::DEFAULT_TICKS,
             ));

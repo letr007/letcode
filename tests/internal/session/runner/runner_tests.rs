@@ -51,7 +51,7 @@ fn model_failure_detail_reaches_error_event_and_recorded_message() {
         .with_status(400)
         .with_detail("provider says the request field is invalid"),
     );
-    let event = error_event(&error);
+    let event = ErrorEvent::from_error(&error);
     assert!(event.message.contains("status 400"));
     assert_eq!(
         event
@@ -64,7 +64,7 @@ fn model_failure_detail_reaches_error_event_and_recorded_message() {
         event.details.as_deref(),
         Some("provider says the request field is invalid")
     );
-    assert!(recorded_error_message(&event).contains("Provider response:"));
+    assert!(event.recorded_message().contains("Provider response:"));
 }
 
 #[test]

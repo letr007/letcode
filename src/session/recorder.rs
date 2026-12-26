@@ -802,8 +802,16 @@ impl TranscriptRecorder {
         self.append(TranscriptEvent::TurnInterrupted { turn_id })
     }
 
+    pub(super) fn record_error_event(&mut self, event: &super::ErrorEvent) -> Result<()> {
+        self.append(TranscriptEvent::Error {
+            model_failure: event.model_failure,
+            message: event.recorded_message(),
+        })
+    }
+
     pub fn record_error(&mut self, message: impl Into<String>) -> Result<()> {
         self.append(TranscriptEvent::Error {
+            model_failure: None,
             message: message.into(),
         })
     }

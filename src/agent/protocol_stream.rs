@@ -189,6 +189,7 @@ fn failure_error_class(failure: &ModelFailure) -> LlmRequestErrorClass {
                 failure.kind,
                 crate::model::FailureKind::Authentication
                     | crate::model::FailureKind::RateLimited
+                    | crate::model::FailureKind::QuotaExceeded
                     | crate::model::FailureKind::Http
             ) {
                 LlmRequestErrorClass::ProviderTerminal

@@ -2057,18 +2057,26 @@ impl TuiRuntime {
         }
     }
     pub(super) fn show_config_dialog(&mut self) -> Result<Option<SubmittedCommand>> {
-        match self
-            .config_path
-            .as_deref()
-            .map(crate::configuration::read_config_document)
-            .transpose()
-        {
-            Ok(baseline) => self.set_config_draft(baseline),
-            Err(error) => {
-                self.state.show_toast(error.to_string(), ToastKind::Error);
-                return Ok(Some(SubmittedCommand::LocalOnly));
+        let baseline = if let Some(path) = self.config_path.as_deref() {
+            match crate::configuration::read_config_document(path) {
+                Ok(document) => Some(document),
+                Err(error) => {
+                    let (key, reason) = match error.downcast_ref::<toml_edit::TomlError>() {
+                        Some(error) => ("config.parse_failed", error.message().to_owned()),
+                        None => ("config.read_failed", error.root_cause().to_string()),
+                    };
+                    let message = self.state.t_fmt(
+                        key,
+                        &[("path", &path.display().to_string()), ("error", &reason)],
+                    );
+                    self.state.show_toast(message, ToastKind::Error);
+                    return Ok(Some(SubmittedCommand::LocalOnly));
+                }
             }
-        }
+        } else {
+            None
+        };
+        self.set_config_draft(baseline);
         let (items, fields) = self.config_dialog_items();
         let mut dialog = DialogState::new(
             DialogKind::ConfigEditor,

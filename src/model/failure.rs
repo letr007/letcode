@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fmt;
 
@@ -108,10 +109,46 @@ pub enum FailureKind {
     UnsupportedProtocol,
     Authentication,
     RateLimited,
+    QuotaExceeded,
     Timeout,
     Http,
     MalformedResponse,
     Internal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureReason {
+    IterationLimit,
+    ToolLimit,
+    QuotaExceeded,
+    BillingLimit,
+    PolicyViolation,
+    Overloaded,
+    UnsupportedField,
+    MalformedToolArguments,
+    RequestTooLarge,
+    ContextLimit,
+    ModelNotFound,
+    InvalidRequest,
+    UnsupportedProtocol,
+    Authentication,
+    RateLimited,
+    Timeout,
+    Unavailable,
+    Connection,
+    Rejected,
+    MalformedResponse,
+    Internal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelFailureSummary {
+    pub reason: FailureReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_exhausted_attempts: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,6 +172,51 @@ pub struct ModelFailure {
 }
 
 impl ModelFailure {
+    pub fn summary(&self) -> ModelFailureSummary {
+        use FailureReason as Reason;
+        let reason = match self.code.as_deref() {
+            Some("max_iterations") => Reason::IterationLimit,
+            Some("max_tool_calls") => Reason::ToolLimit,
+            Some("insufficient_quota") => Reason::QuotaExceeded,
+            Some("billing_hard_limit_reached") => Reason::BillingLimit,
+            Some("misalignment_policy_violation") => Reason::PolicyViolation,
+            Some(
+                "overloaded_error"
+                | "overloaded"
+                | "server_is_overloaded"
+                | "insufficient_system_resource",
+            ) => Reason::Overloaded,
+            Some("unsupported_request_field") => Reason::UnsupportedField,
+            Some("malformed_tool_arguments") => Reason::MalformedToolArguments,
+            Some("request_too_large" | "request_too_large_error") => Reason::RequestTooLarge,
+            Some("context_length_exceeded") => Reason::ContextLimit,
+            Some("model_not_found") => Reason::ModelNotFound,
+            Some("network_error") => Reason::Connection,
+            _ => match self.kind {
+                FailureKind::InvalidRequest => Reason::InvalidRequest,
+                FailureKind::UnsupportedProtocol => Reason::UnsupportedProtocol,
+                FailureKind::Authentication => Reason::Authentication,
+                FailureKind::RateLimited => Reason::RateLimited,
+                FailureKind::QuotaExceeded => Reason::QuotaExceeded,
+                FailureKind::Timeout => Reason::Timeout,
+                FailureKind::Http => match self.status {
+                    Some(408 | 504) => Reason::Timeout,
+                    Some(413) => Reason::RequestTooLarge,
+                    Some(500..=599) => Reason::Unavailable,
+                    None if self.phase == FailurePhase::Transport => Reason::Connection,
+                    _ => Reason::Rejected,
+                },
+                FailureKind::MalformedResponse => Reason::MalformedResponse,
+                FailureKind::Internal => Reason::Internal,
+            },
+        };
+        ModelFailureSummary {
+            reason,
+            status: self.status,
+            retry_exhausted_attempts: self.retry_exhausted_attempts,
+        }
+    }
+
     pub fn new(phase: FailurePhase, kind: FailureKind) -> Self {
         Self {
             phase,

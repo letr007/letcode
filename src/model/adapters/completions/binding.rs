@@ -332,6 +332,7 @@ impl ProtocolBinding for CompletionsBinding {
             .flavor
             .quota_unavailable(failure.code.as_deref().unwrap_or_default())
         {
+            failure.kind = FailureKind::QuotaExceeded;
             failure.retry_hint = RetryHint::Never;
         }
         Some(failure)

@@ -136,10 +136,14 @@ impl CompletionsState {
             return Ok(());
         }
         if let Some(error) = chunk.error {
-            output.push(ModelEvent::Failure(error_failure(
-                FailurePhase::Decode,
-                Some(error),
-            )));
+            let mut failure = error_failure(FailurePhase::Decode, Some(error));
+            if self
+                .flavor
+                .quota_unavailable(failure.code.as_deref().unwrap_or_default())
+            {
+                failure.kind = FailureKind::QuotaExceeded;
+            }
+            output.push(ModelEvent::Failure(failure));
             self.failed = true;
             return Ok(());
         }

@@ -19,9 +19,16 @@ export interface SessionTransition {
 
 export interface RetryState {
   phase: "scheduled" | "started";
+  reason?: string;
   attempt: number;
   maxAttempts: number;
   deadline: number;
+}
+
+export interface ModelFailureSummary {
+  reason: string;
+  status?: number;
+  retry_exhausted_attempts?: number;
 }
 
 export interface ModelOptionView {

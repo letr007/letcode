@@ -236,12 +236,17 @@ impl SessionCoordinator {
             }
             SessionCommand::SetReasoningEffort(effort) => {
                 if let Err(error) = apply_reasoning_effort(agent, transcript, effort.clone()) {
-                    let message = error.to_string();
+                    let notice = NoticeEvent::info(error.to_string())
+                        .with_message_id(NoticeId::ReasoningChangeFailed)
+                        .with_args([
+                            ("model", agent.route_display_name()),
+                            ("effort", effort.as_str().to_owned()),
+                            ("error", error.to_string()),
+                        ]);
                     let _ = event_tx.send(SessionTransportEvent::SettingChangeFailed {
                         command: SessionCommand::SetReasoningEffort(effort),
                     });
-                    let _ =
-                        event_tx.send(SessionTransportEvent::Notice(NoticeEvent::info(message)));
+                    let _ = event_tx.send(SessionTransportEvent::Notice(notice));
                 } else {
                     let _ = event_tx.send(SessionTransportEvent::ReasoningEffortChanged { effort });
                 }

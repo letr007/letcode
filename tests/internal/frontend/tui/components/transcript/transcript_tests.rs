@@ -429,6 +429,7 @@ fn transcript_cards_use_right_pad_without_narrowing_ordinary_assistant() {
             resolution_reason: Some("approved".into()),
         }),
         TimelineItem::Error(ErrorView {
+            model_failure: None,
             message: long_text.clone(),
             details: Some("details".into()),
         }),
@@ -3150,10 +3151,43 @@ fn transcript_cards_render_italic_reasoning_cards_and_preserve_toggle() {
 }
 
 #[test]
+fn restored_model_errors_follow_the_language_and_keep_the_provider_diagnostic() {
+    use crate::frontend::tui::i18n::Language;
+    use crate::model::{FailureKind, FailurePhase, ModelFailure};
+    let failure = ModelFailure::new(FailurePhase::Transport, FailureKind::RateLimited)
+        .with_status(429)
+        .with_code("insufficient_quota");
+    let event = TranscriptEvent::Error {
+        message: "provider diagnostic".into(),
+        model_failure: Some(failure.summary()),
+    };
+    let saved = serde_json::to_string(&event).unwrap();
+    let mut state = TuiState::default();
+    state.replace_session_timeline_from_records(&[
+        record(
+            1,
+            serde_json::from_str(r#"{"kind":"error","message":"older error"}"#).unwrap(),
+        ),
+        record(2, serde_json::from_str(&saved).unwrap()),
+    ]);
+    for (language, expected) in [
+        (Language::ZhCn, "可用额度不足"),
+        (Language::En, "insufficient quota"),
+    ] {
+        state.set_language(Some(language));
+        let text = draw_transcript_for_test(&mut state, Theme::glass(), 96, 24);
+        for value in [expected, "HTTP 429", "provider diagnostic", "older error"] {
+            assert!(text.contains(value), "{text}");
+        }
+    }
+}
+
+#[test]
 fn transcript_cards_render_error_shell_compaction_and_degrade_at_narrow_width() {
     use crate::frontend::tui::theme::{FrameStyle, TranscriptStyle};
 
     let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
     let mut err = ErrorEvent::new("request failed");
     err.details = Some("timeout after 30s".into());
     state.apply_event(SessionEvent::Error(err));

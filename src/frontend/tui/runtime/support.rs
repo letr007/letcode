@@ -5,8 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::frontend::tui::i18n::Translator;
 use crate::frontend::tui::state::McpDiscoveryState;
-use crate::projection::user_content::{AttachmentMedia, UserAttachment};
+use crate::projection::user_content::{AttachmentMedia, AttachmentRejection, UserAttachment};
 
 pub(crate) const TERMINAL_TITLE_TICKS_PER_FRAME: usize = 3;
 const TERMINAL_TITLE_APP_NAME: &str = "LetCode";
@@ -71,13 +72,33 @@ pub(crate) fn file_label(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-pub(crate) fn file_attachment(path: &Path) -> anyhow::Result<UserAttachment> {
-    let media = AttachmentMedia::classify(file_label(path), "application/octet-stream")?;
-    let metadata = std::fs::metadata(path)?;
-    anyhow::ensure!(metadata.is_file(), "not a regular file");
-    media.check_size(metadata.len())?;
-    let bytes = std::fs::read(path)?;
-    Ok(media.into_attachment(&bytes)?)
+pub(crate) fn file_attachment(path: &Path, t: &Translator) -> Result<UserAttachment, String> {
+    let rejection = |error| {
+        t.t(match error {
+            AttachmentRejection::UnsupportedType { .. }
+            | AttachmentRejection::BinaryContent { .. } => "runtime.attachment_unsupported",
+            AttachmentRejection::Empty => "runtime.attachment_empty",
+            AttachmentRejection::BinaryTooLarge => "runtime.attachment_binary_limit",
+            AttachmentRejection::TextTooLarge => "runtime.attachment_text_limit",
+        })
+    };
+    let read_error = |error: std::io::Error| match error.kind() {
+        std::io::ErrorKind::NotFound => t.t("runtime.attachment_missing"),
+        std::io::ErrorKind::PermissionDenied => t.t("runtime.attachment_denied"),
+        _ => t.t_fmt(
+            "runtime.attachment_read_failed",
+            &[("error", &error.to_string())],
+        ),
+    };
+    let media = AttachmentMedia::classify(file_label(path), "application/octet-stream")
+        .map_err(rejection)?;
+    let metadata = std::fs::metadata(path).map_err(read_error)?;
+    if !metadata.is_file() {
+        return Err(t.t("runtime.attachment_not_file"));
+    }
+    media.check_size(metadata.len()).map_err(rejection)?;
+    let bytes = std::fs::read(path).map_err(read_error)?;
+    media.into_attachment(&bytes).map_err(rejection)
 }
 
 /// Terminals deliver a file drop as a bracketed paste of shell-quoted absolute paths.

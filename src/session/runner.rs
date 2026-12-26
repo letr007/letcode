@@ -691,21 +691,21 @@ impl AgentRunner {
                 Ok(message)
             }
             Err(error) => {
-                let event = error_event(&error);
-                let error_message = recorded_error_message(&event);
+                let event = ErrorEvent::from_error(&error);
                 if let Err(record_error) =
-                    self.record(|recorder| recorder.record_error(error_message.clone()))
+                    self.record(|recorder| recorder.record_error_event(&event))
                 {
                     let composite_message = format!(
                         "{} (additionally failed to record transcript error: {})",
-                        error_message, record_error
+                        event.recorded_message(),
+                        record_error
                     );
                     return self.finish_with_error(anyhow!(composite_message));
                 }
                 if let Err(projection_error) = self.advance_context() {
                     let composite = anyhow!(
                         "{} (additionally failed context projection: {})",
-                        error_message,
+                        event.recorded_message(),
                         projection_error
                     );
                     return self.finish_with_error(composite);
@@ -895,7 +895,7 @@ impl AgentRunner {
     }
 
     fn finish_with_error<T>(&self, error: anyhow::Error) -> Result<T> {
-        self.emit(SessionTransportEvent::Error(error_event(&error)))?;
+        self.emit(SessionTransportEvent::Error(ErrorEvent::from_error(&error)))?;
         self.emit(SessionTransportEvent::Done)?;
         Err(error)
     }
@@ -929,17 +929,6 @@ where {
     }
 }
 
-fn error_event(error: &anyhow::Error) -> ErrorEvent {
-    let mut event = ErrorEvent::new(format!("{error:#}"));
-    if let Some(failure) = error.downcast_ref::<crate::model::ModelFailure>() {
-        event.model_failure = Some(failure.clone());
-        if !failure.detail().is_empty() {
-            event = event.with_details(failure.detail());
-        }
-    }
-    event
-}
-
 /// A child's streaming tail is only meaningful while its turn is live; drop it
 /// when the producer emits a terminal event so no partial text outlives the turn.
 pub(crate) fn clear_live_text_at_child_terminal(
@@ -954,15 +943,6 @@ pub(crate) fn clear_live_text_at_child_terminal(
             | SessionTransportEvent::Done
     ) {
         live_text.clear(child_session_id);
-    }
-}
-
-fn recorded_error_message(event: &ErrorEvent) -> String {
-    match event.details.as_deref() {
-        Some(details) if !details.is_empty() => {
-            format!("{}\n\nProvider response:\n{}", event.message, details)
-        }
-        _ => event.message.clone(),
     }
 }
 
