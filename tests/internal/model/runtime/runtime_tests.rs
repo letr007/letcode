@@ -1994,3 +1994,62 @@ async fn interrupted_streams_preserve_the_text_already_received() {
         }
     }
 }
+
+#[test]
+fn chatgpt_web_search_replays_in_order_without_local_dispatch() {
+    use crate::configuration::{AppConfig, initialize_chatgpt};
+    use crate::model::{ResponseMode, ToolDefinition};
+    use serde_json::{Value, json};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("letcode.toml");
+    initialize_chatgpt(&path, "account", "gpt-5.5").unwrap();
+    let config = AppConfig::load_from_path(&path).unwrap();
+    let chat = config.runtime_catalog.route("chatgpt", "gpt-5.5").unwrap();
+    let mut decoder = chat.binding.new_decoder(ResponseMode::Sse);
+    let mut accumulator = AttemptAccumulator::default();
+    let search = json!({"type":"web_search_call", "id":"ws1", "status":"completed",
+        "action":{"type":"search", "queries":["Rust website"], "query":"Rust website"}});
+    let citation = "[Rust](https://rust-lang.org/)";
+    let events = [
+        json!({"type":"response.output_item.added","item":{"type":"web_search_call","id":"ws1","status":"in_progress"}}),
+        json!({"type":"response.web_search_call.searching","item_id":"ws1"}),
+        json!({"type":"response.web_search_call.completed","item_id":"ws1"}),
+        json!({"type":"response.output_item.done","item":search}),
+        json!({"type":"response.output_text.delta","item_id":"msg1","delta":citation}),
+        json!({"type":"response.output_text.annotation.added","item_id":"msg1","annotation":{"type":"url_citation","url":"https://rust-lang.org/"}}),
+        json!({"type":"response.output_item.added","item":{"type":"function_call","id":"fc1","call_id":"call1","name":"lookup","namespace":"letcode"}}),
+        json!({"type":"response.output_item.done","item":{"type":"function_call","id":"fc1","call_id":"call1","name":"lookup","namespace":"letcode","arguments":"{}"}}),
+        json!({"type":"response.completed","response":{"status":"completed"}}),
+    ];
+    for event in events {
+        for decoded in decoder
+            .push(format!("data: {event}\n\n").as_bytes())
+            .unwrap()
+        {
+            accumulator.consume_observed(decoded).unwrap();
+        }
+    }
+    decoder.finish().unwrap();
+    let snapshot = accumulator.snapshot();
+    assert_eq!(snapshot.tools.len(), 1);
+    assert_eq!(snapshot.tools[0].name, "lookup");
+    let mut input = ModelRequestInput::new("gpt-5.5", vec![snapshot.assistant]);
+    input.tools.push(ToolDefinition::new(
+        "lookup",
+        "lookup",
+        json!({"type":"object"}),
+    ));
+    let prepare = |r: &ResolvedModelRoute| -> Value {
+        serde_json::from_slice(&r.binding.prepare_request(&input).unwrap().body).unwrap()
+    };
+    let body = prepare(chat);
+    assert_eq!(body["input"][0], search);
+    assert_eq!(body["input"][1]["content"][0]["text"], citation);
+    assert_eq!(body["input"][2]["type"], "function_call");
+    assert_eq!(body["input"][2]["namespace"], "letcode");
+    let standard = prepare(&route("responses"));
+    assert_eq!(standard["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(standard["tools"][0]["type"], "function");
+    assert_eq!(standard["input"][0]["role"], "assistant");
+}

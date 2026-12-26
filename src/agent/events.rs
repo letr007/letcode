@@ -257,6 +257,7 @@ pub enum AgentEvent {
         text: String,
         source: crate::event_store::InternalContinuationSource,
     },
+    HostedToolDone(Box<crate::model::HostedToolCall>),
     ToolCallPending {
         call_id: String,
         name: String,

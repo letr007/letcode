@@ -98,6 +98,9 @@ fn chatgpt_setup_uses_the_plan_wire_format_and_rejects_endpoint_overrides() {
         "gpt-5.5",
         vec![ModelMessage::text(MessageRole::User, "hello")],
     );
+    let helper = route.binding.prepare_request(&input).unwrap();
+    let helper: serde_json::Value = serde_json::from_slice(&helper.body).unwrap();
+    assert!(helper.get("tools").is_none());
     input.tools.push(ToolDefinition::new(
         "lookup",
         "lookup",
@@ -111,6 +114,10 @@ fn chatgpt_setup_uses_the_plan_wire_format_and_rejects_endpoint_overrides() {
     assert_eq!(body["stream"], true);
     assert_eq!(body["tools"][0]["type"], "namespace");
     assert_eq!(body["tools"][0]["tools"][0]["name"], "lookup");
+    assert_eq!(
+        body["tools"][1],
+        serde_json::json!({"type":"web_search", "external_web_access":true})
+    );
     assert!(route.generation_defaults.max_output_tokens.is_none());
     let source = std::fs::read_to_string(&path).unwrap();
     for text in [

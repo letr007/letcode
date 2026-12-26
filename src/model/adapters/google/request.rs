@@ -135,7 +135,7 @@ pub(super) fn prepare(
         let mut parts = Vec::new();
         for (part_index, part) in message.content.iter().enumerate() {
             match part {
-                ContentPart::MessageBoundary { .. } => {}
+                ContentPart::MessageBoundary { .. } | ContentPart::HostedTool(_) => {}
                 ContentPart::Text(text) => {
                     if text.is_empty() {
                         continue;

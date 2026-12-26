@@ -180,7 +180,7 @@ impl CompletionsRequest {
             let pending_tool_result_images_before = pending_tool_result_images.len();
             for part in &message.content {
                 match part {
-                    ContentPart::MessageBoundary { .. } => {}
+                    ContentPart::MessageBoundary { .. } | ContentPart::HostedTool(_) => {}
                     ContentPart::Text(text) => {
                         content.push(CompletionsContent::Text { text: text.clone() })
                     }

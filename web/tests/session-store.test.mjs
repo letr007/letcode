@@ -1412,6 +1412,32 @@ test("shell events update an independent shell list without user or tool message
   assert.equal(restarted.exit_code, null);
 });
 
+test("a hosted web search promotes the assistant reply while preserving the tool in history", () => {
+  const source = latestSource();
+  let seq = 100;
+  const emit = (type, payload = {}) => source.emit(type, { seq: ++seq, session_id: "A", type, payload });
+  const tool = { call_id: "ws-1", name: "web_search" };
+  const args = JSON.stringify({ type: "search", queries: ["release notes", "references"] });
+  const answer = "[Source](https://example.com/reference)";
+
+  emit("turn_started");
+  emit("tool_pending", tool);
+  assert.equal(app.store.snapshot.active_turn.steps[0].tools[0].status, "pending");
+  emit("tool_started", { ...tool, summary: "Web search", arguments: args });
+  assert.equal(app.store.snapshot.active_turn.steps[0].tools[0].arguments, args);
+  emit("tool_finished", { ...tool, summary: "Web search", outcome: "success" });
+  emit("assistant_delta", { delta: answer });
+  emit("assistant_persisted", { message_id: "seq-2" });
+  emit("turn_finished", { outcome: "completed" });
+
+  assert.equal(app.store.messages.at(-1).turn_row.kind, "answer");
+  assert.equal(app.store.messages.at(-1).text, answer);
+  const calls = app.store.messages.flatMap((message) => message.tools);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].status, "success");
+  assert.equal(calls[0].arguments, args);
+});
+
 test("shell stays between the same model steps through output and turn completion", () => {
   const source = latestSource();
   let seq = 100;

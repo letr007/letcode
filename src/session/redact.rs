@@ -554,6 +554,9 @@ pub(crate) fn mask_item(
                     } => {
                         *text = masker.mask_tracked(text, &cancel)?;
                     }
+                    crate::projection::protocol_frames::AssistantPart::HostedTool(call) => {
+                        masker.mask_value(&mut call.arguments, &cancel)?;
+                    }
                     crate::projection::protocol_frames::AssistantPart::ToolCall(call) => {
                         let mut arguments = serde_json::from_str(&call.arguments_json)?;
                         masker.mask_value(&mut arguments, &cancel)?;

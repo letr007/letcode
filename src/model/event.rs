@@ -42,6 +42,11 @@ pub enum ModelEvent {
     TextDelta {
         text: String,
     },
+    HostedToolStarted {
+        id: String,
+        name: String,
+    },
+    HostedToolDone(Box<super::HostedToolCall>),
     ToolStarted {
         id: String,
         name: String,

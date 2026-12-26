@@ -194,6 +194,7 @@ pub fn persist_agent_event(
         | AgentEvent::LlmRetryScheduled(_)
         | AgentEvent::LlmRetryStarted(_)
         | AgentEvent::ModelStreamIssue { .. }
+        | AgentEvent::HostedToolDone(_)
         | AgentEvent::ToolCallPending { .. }
         | AgentEvent::ToolOutputDelta { .. }
         | AgentEvent::ToolCallBatchFinished => JournalEffect::IGNORED,

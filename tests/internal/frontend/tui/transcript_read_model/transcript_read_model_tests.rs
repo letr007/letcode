@@ -57,6 +57,57 @@ fn restored_v2_assistant_turn_projects_text_without_tool_metadata_noise() {
 }
 
 #[test]
+fn restored_hosted_search_recovers_display_arguments_and_keeps_the_reply() {
+    use crate::model::{ProtocolId, ReplayProducer, ReplayScope};
+    use crate::projection::protocol_frames::{AssistantPart, HostedToolCall};
+
+    let producer = ReplayProducer {
+        scope: ReplayScope::Profile,
+        protocol_id: ProtocolId::new("replay-producer").unwrap(),
+        profile_identity: None,
+        route_identity: None,
+    };
+    let answer = "[Reference](https://example.com/source)";
+    let mut event = TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
+        parts: vec![
+            AssistantPart::HostedTool(Box::new(HostedToolCall {
+                call_id: "ws-1".into(),
+                name: "web_search".into(),
+                arguments: json!({"type":"search","queries":["{|>EMAIL:abcd1234<|}","release notes"]}),
+                status: "completed".into(),
+                producer: producer.clone(),
+            })),
+            AssistantPart::Text {
+                text: answer.into(),
+            },
+        ],
+    });
+    restore_event(
+        &crate::session::redact::RestoreMap::from([(
+            "EMAIL:abcd1234".into(),
+            "user@example.com".into(),
+        )]),
+        &mut event,
+    );
+    assert!(matches!(
+        &event,
+        TranscriptEvent::AssistantTurn(turn)
+            if matches!(&turn.parts[0], AssistantPart::HostedTool(call) if call.producer == producer)
+    ));
+    let timeline = timeline_from_transcript_records(&[record(1, event)]);
+    let [TimelineItem::Tool(tool), TimelineItem::Assistant(message)] = timeline.items() else {
+        panic!("expected a tool followed by the answer");
+    };
+    assert_eq!(tool.status, ToolExecutionStatus::Succeeded);
+    let args: serde_json::Value = serde_json::from_str(tool.arguments.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        args["queries"],
+        json!(["user@example.com", "release notes"])
+    );
+    assert_eq!(message.text, answer);
+}
+
+#[test]
 fn restored_progress_update_is_assistant_text_and_empty_reasoning_is_hidden() {
     let timeline = timeline_from_transcript_records(&[
         record(

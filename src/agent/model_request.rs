@@ -148,6 +148,9 @@ pub(crate) fn model_request_from_prompt_plan(
                 let mut content = Vec::new();
                 for part in parts {
                     match part {
+                        crate::projection::protocol_frames::AssistantPart::HostedTool(call) => {
+                            content.push(ContentPart::HostedTool(call.clone()));
+                        }
                         crate::projection::protocol_frames::AssistantPart::MessageBoundary {
                             item_id,
                             phase,

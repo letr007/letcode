@@ -28,6 +28,15 @@ impl ToolOutputStream {
 }
 
 impl ToolResult {
+    pub(crate) fn hosted(name: &str, status: &str) -> Self {
+        let data = serde_json::json!({ "status": status });
+        if status == "completed" {
+            Self::ok(name, data)
+        } else {
+            Self::err_with_data(name, status, data)
+        }
+    }
+
     pub fn ok(tool: impl Into<String>, data: Value) -> Self {
         Self {
             ok: true,

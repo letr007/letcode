@@ -60,6 +60,9 @@ pub(crate) fn history_input(
                             text,
                             ..
                         } => json!({"kind":"reasoning","item_id":item_id,"text":text}),
+                        crate::projection::protocol_frames::AssistantPart::HostedTool(call) => {
+                            json!({"kind":"hosted_tool","name":call.name,"arguments":call.arguments,"status":call.status})
+                        }
                         crate::projection::protocol_frames::AssistantPart::ToolCall(call) => {
                             json!({"kind":"tool_call","call":call})
                         }

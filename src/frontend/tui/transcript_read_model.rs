@@ -109,6 +109,9 @@ fn restore_event(values: &crate::session::redact::RestoreMap, event: &mut Transc
                     crate::projection::protocol_frames::AssistantPart::ToolCall(call) => {
                         call.arguments_json = restore_text(values, &call.arguments_json);
                     }
+                    crate::projection::protocol_frames::AssistantPart::HostedTool(call) => {
+                        crate::session::redact::restore_value(values, &mut call.arguments);
+                    }
                 }
             }
         }
@@ -150,6 +153,30 @@ impl TranscriptTimelineProjection {
                 self.timeline.assistant_persisted(
                     crate::projection::protocol_frames::assistant_result_override(&turn.parts),
                 );
+                for part in &turn.parts {
+                    if let crate::projection::protocol_frames::AssistantPart::HostedTool(call) =
+                        part
+                    {
+                        let output = crate::tool::ToolResult::hosted(&call.name, &call.status);
+                        self.timeline.push_tool_started(ToolStartedEvent {
+                            call_id: call.call_id.clone(),
+                            name: call.name.clone(),
+                            summary: format_tool_call(&call.name, &call.arguments),
+                            arguments: Some(call.arguments.to_string()),
+                        });
+                        self.timeline.push_tool_finished(ToolFinishedEvent {
+                            call_id: call.call_id.clone(),
+                            name: call.name.clone(),
+                            summary: restored_tool_summary(&call.name, output.ok),
+                            outcome: if output.ok {
+                                ToolOutcome::Success
+                            } else {
+                                ToolOutcome::Failure
+                            },
+                            output: serde_json::to_string(&output).ok(),
+                        });
+                    }
+                }
                 if let Some(content) = turn.display_text() {
                     self.timeline
                         .push_restored_message(MessageRole::Assistant, content);

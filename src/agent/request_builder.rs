@@ -753,6 +753,12 @@ pub(crate) fn estimate_history_item_tokens(item: &HistoryItem) -> u64 {
                     crate::projection::protocol_frames::AssistantPart::Reasoning {
                         text, ..
                     } => text.len() as u64,
+                    crate::projection::protocol_frames::AssistantPart::HostedTool(call) => {
+                        (call.call_id.len()
+                            + call.name.len()
+                            + call.arguments.to_string().len()
+                            + call.status.len()) as u64
+                    }
                     crate::projection::protocol_frames::AssistantPart::ToolCall(call) => {
                         (call.call_id.len() + call.name.len() + call.arguments_json.len()) as u64
                     }

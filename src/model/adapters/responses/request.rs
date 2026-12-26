@@ -111,6 +111,11 @@ pub(super) enum ResponsesFunctionCallOutputContent {
 #[serde(untagged)]
 pub(super) enum ToolDefinition {
     Function(ResponsesTool),
+    WebSearch {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        external_web_access: bool,
+    },
     Namespace {
         #[serde(rename = "type")]
         kind: &'static str,
@@ -219,12 +224,18 @@ impl ResponsesRequest {
 
         let plan = binding.profile == ResponsesFlavor::ChatGpt;
         let tools = if plan && !tools.is_empty() {
-            vec![ToolDefinition::Namespace {
-                kind: "namespace",
-                name: "letcode",
-                description: "Local Letcode tools",
-                tools,
-            }]
+            vec![
+                ToolDefinition::Namespace {
+                    kind: "namespace",
+                    name: "letcode",
+                    description: "Local Letcode tools",
+                    tools,
+                },
+                ToolDefinition::WebSearch {
+                    kind: "web_search",
+                    external_web_access: true,
+                },
+            ]
         } else {
             tools.into_iter().map(ToolDefinition::Function).collect()
         };
@@ -508,6 +519,24 @@ fn message_pieces(
                     visible.push(ResponsesContentBlock::InputText {
                         text: omitted_file_notice(filename, media_type),
                     });
+                }
+            }
+            ContentPart::HostedTool(call) => {
+                if binding.profile == ResponsesFlavor::ChatGpt
+                    && call.name == "web_search"
+                    && crate::model::ReplayScope::Profile
+                        .is_compatible_with(&call.producer, &binding.identity)
+                {
+                    flush_visible(&mut visible, &mut pieces);
+                    let mut item = serde_json::json!({
+                        "type": "web_search_call",
+                        "id": call.call_id,
+                        "status": call.status,
+                    });
+                    if !call.arguments.is_null() {
+                        item["action"] = call.arguments.clone();
+                    }
+                    pieces.push(MessagePiece::Replay(item));
                 }
             }
             ContentPart::Reasoning {

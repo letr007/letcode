@@ -47,6 +47,10 @@ pub(super) struct ResponsesStreamEvent {
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub(super) struct ResponsesStreamItem {
+    #[serde(default, skip_serializing)]
+    status: Option<String>,
+    #[serde(default, skip_serializing)]
+    action: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) phase: Option<String>,
     #[serde(rename = "type", default)]
@@ -248,6 +252,15 @@ impl ResponsesDecoder {
                             self.reasoning.entry(id.clone()).or_default();
                             output.push(ModelEvent::ReasoningStarted { item_id: id });
                         }
+                        "web_search_call" if self.flavor == ResponsesFlavor::ChatGpt => {
+                            let id = item
+                                .id
+                                .ok_or_else(|| decode_invalid("web search id is required"))?;
+                            output.push(ModelEvent::HostedToolStarted {
+                                id,
+                                name: "web_search".into(),
+                            });
+                        }
                         "function_call" => {
                             let item_id = item.id.ok_or_else(|| {
                                 decode_invalid("function call item id is required")
@@ -393,6 +406,23 @@ impl ResponsesDecoder {
                                 phase: item.phase,
                             });
                         }
+                    }
+                    "web_search_call" if self.flavor == ResponsesFlavor::ChatGpt => {
+                        let call_id = item
+                            .id
+                            .ok_or_else(|| decode_invalid("web search id is required"))?;
+                        let status = item
+                            .status
+                            .ok_or_else(|| decode_invalid("web search status is required"))?;
+                        output.push(ModelEvent::HostedToolDone(Box::new(
+                            crate::model::HostedToolCall {
+                                call_id,
+                                name: "web_search".into(),
+                                arguments: item.action.unwrap_or(Value::Null),
+                                status,
+                                producer: ReplayProducer::new(self.replay_scope, &self.identity),
+                            },
+                        )));
                     }
                     "function_call" => {
                         let id = item
@@ -776,7 +806,7 @@ fn json_output_item_events(item: &Value) -> Result<Vec<ResponsesStreamEvent>, Mo
             .with_detail(error.to_string())
     })?;
     match item.item_type.as_str() {
-        "reasoning" | "function_call" => {}
+        "reasoning" | "function_call" | "web_search_call" => {}
         "message" => {
             let mut events = vec![ResponsesStreamEvent {
                 event_type: "response.output_item.added".into(),

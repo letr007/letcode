@@ -135,6 +135,20 @@ impl<'a> Feedback<'a> {
                     message_id: Some(message_id),
                 }))?;
             }
+            AgentEvent::HostedToolDone(call) => {
+                runner.emit(SessionTransportEvent::ToolStarted(tool_started_event(
+                    call.call_id.clone(),
+                    call.name.clone(),
+                    call.arguments,
+                )))?;
+                let output = crate::tool::ToolResult::hosted(&call.name, &call.status);
+                runner.emit(SessionTransportEvent::ToolFinished(tool_finished_event(
+                    call.call_id,
+                    call.name,
+                    output.ok,
+                    output,
+                )))?;
+            }
             AgentEvent::ToolCallPending { call_id, name } => {
                 runner.emit(SessionTransportEvent::ToolPending(ToolPendingEvent::new(
                     call_id, name,

@@ -365,7 +365,7 @@ impl AnthropicRequest {
             let mut content = Vec::new();
             for part in &message.content {
                 match part {
-                    ContentPart::MessageBoundary { .. } => {}
+                    ContentPart::MessageBoundary { .. } | ContentPart::HostedTool(_) => {}
                     ContentPart::Text(text) => {
                         if !text.is_empty() {
                             content.push(AnthropicBlock::Text {

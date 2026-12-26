@@ -1317,6 +1317,20 @@ fn history_projection_combines_assistant_turns_and_tools() {
                 AssistantPart::Text {
                     text: "Reading.".into(),
                 },
+                AssistantPart::HostedTool(Box::new(
+                    crate::projection::protocol_frames::HostedToolCall {
+                        call_id: "ws-1".into(),
+                        name: "web_search".into(),
+                        arguments: json!({"type":"open_page","url":"https://example.com/source"}),
+                        status: "failed".into(),
+                        producer: crate::model::ReplayProducer {
+                            scope: crate::model::ReplayScope::Profile,
+                            protocol_id: crate::model::ProtocolId::new("replay-producer").unwrap(),
+                            profile_identity: None,
+                            route_identity: None,
+                        },
+                    },
+                )),
                 AssistantPart::MessageBoundary {
                     item_id: "m2".into(),
                     phase: Some("final_answer".into()),
@@ -1346,6 +1360,14 @@ fn history_projection_combines_assistant_turns_and_tools() {
     assert_eq!(history[1]["turn_row"]["kind"], "process");
     assert_eq!(history[2]["turn_row"]["text"], "Done.");
     assert_eq!(history[2]["text"], "Reading.Done.");
+    let tool = &history[2]["tools"][0];
+    assert_eq!(tool["call_id"], "ws-1");
+    assert_eq!(tool["status"], "failure");
+    let args: Value = serde_json::from_str(tool["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(args["url"], "https://example.com/source");
+    let output: Value = serde_json::from_str(tool["output"].as_str().unwrap()).unwrap();
+    assert_eq!(output["data"]["status"], "failed");
+    assert!(!history.to_string().contains("replay-producer"));
 }
 
 #[cfg(letcode_embedded_web)]

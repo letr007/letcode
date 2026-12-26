@@ -5,6 +5,7 @@ import { FieldsList, TodosList, ToolOutput } from "./ToolOutput";
 import {
   type ParsedToolArgs,
   formatGitCommand,
+  hostedWebAction,
   looksLikeDiff,
   parseToolArgs,
 } from "./toolFormat";
@@ -55,6 +56,7 @@ const TOOL_NAME_KEYS: Record<string, I18nKey> = {
   "code__ast_search": "tool.name.code_ast_search",
   "code__ast_replace_preview": "tool.name.code_ast_replace_preview",
   "web__fetch": "tool.name.web_fetch",
+  web_search: "tool.name.web_search",
   skill: "tool.name.skill",
   "skill__resource_list": "tool.name.skill_resource_list",
   "skill__resource_read": "tool.name.skill_resource_read",
@@ -73,7 +75,11 @@ const TOOL_NAME_KEYS: Record<string, I18nKey> = {
   "agent__cancel": "tool.name.agent_cancel",
 };
 
-export function toolDisplayName(name: string): string {
+export function toolDisplayName(name: string, args?: Record<string, unknown> | null): string {
+  if (name === "web_search") {
+    if (args?.type === "open_page") return t("tool.name.web_open_page");
+    if (args?.type === "find_in_page") return t("tool.name.web_find_in_page");
+  }
   const key = TOOL_NAME_KEYS[name];
   if (key) return t(key);
   if (name.startsWith("agent__")) return t("tool.name.agent");
@@ -131,6 +137,7 @@ export function extractHeadline(
   category: ToolCategory,
   args: Record<string, unknown> | null,
 ): string | null {
+  if (tool.name === "web_search") return hostedWebAction(args)?.detail || null;
   if (isSendTool(tool.name)) {
     const message = sendMessage(args);
     const line = message.split("\n").find((entry) => entry.trim().length > 0)?.trim();
@@ -994,7 +1001,8 @@ export function ToolCard(props: {
 
   const category = createMemo(() => classifyTool(props.tool.name));
   const argsObj = createMemo(() => parseArgsObject(props.tool.arguments));
-  const title = createMemo(() => extractTitle(argsObj()));
+  const title = createMemo(() => props.tool.name === "web_search" ? null : extractTitle(argsObj()));
+  const displayName = () => toolDisplayName(props.tool.name, argsObj());
   const headline = createMemo(() =>
     extractHeadline(props.tool, category(), argsObj()),
   );
@@ -1082,7 +1090,7 @@ export function ToolCard(props: {
                   class="shrink-0 font-mono text-[11.5px] font-semibold text-[var(--text-primary)]"
                   title={props.tool.name}
                 >
-                  {toolDisplayName(props.tool.name)}
+                  {displayName()}
                 </span>
                 <Show when={headline()}>
                   {(line) => (
@@ -1106,7 +1114,7 @@ export function ToolCard(props: {
                       class="hidden shrink-0 text-[11px] text-[var(--text-muted)] sm:inline"
                       title={props.tool.name}
                     >
-                      {toolDisplayName(props.tool.name)}
+                      {displayName()}
                     </span>
                   }
                 >
@@ -1305,7 +1313,7 @@ export function ToolGroup(props: {
           <Show when={latest()}>
             {(tool) => (
               <span class="min-w-0 truncate text-[11px] text-[var(--text-muted)]">
-                {toolDisplayName(tool().name)}
+                {toolDisplayName(tool().name, parseArgsObject(tool().arguments))}
                 <Show when={latestHeadline()}>{(line) => <> {line()}</>}</Show>
               </span>
             )}

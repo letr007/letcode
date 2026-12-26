@@ -908,6 +908,7 @@ async fn fail_attempt<E: Send>(
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum AssistantPartKey {
     Message(String),
+    HostedTool(String),
     Reasoning(String),
     Text(usize),
     Tool(String),
@@ -927,6 +928,7 @@ struct AttemptAccumulator {
     usage: ModelAttemptUsage,
     order: Vec<AssistantPartKey>,
     messages: HashMap<String, Option<String>>,
+    hosted_tools: HashMap<String, Box<super::HostedToolCall>>,
     text: Vec<String>,
     active_text: Option<usize>,
     reasoning: HashMap<String, (String, Option<super::OpaqueReplayState>)>,
@@ -967,6 +969,7 @@ impl AttemptAccumulator {
             | ModelEvent::ReasoningSummaryDone { text, .. } => {
                 *text = values.restore_text(text);
             }
+            ModelEvent::HostedToolDone(call) => values.restore_value(&mut call.arguments),
             ModelEvent::ToolDone { arguments, .. } => {
                 values.restore_value(arguments);
             }
@@ -1044,6 +1047,8 @@ impl AttemptAccumulator {
                 | ModelEvent::ReasoningSummaryDelta { .. }
                 | ModelEvent::ReasoningSummaryDone { .. }
                 | ModelEvent::ReasoningDone { .. }
+                | ModelEvent::HostedToolStarted { .. }
+                | ModelEvent::HostedToolDone(_)
                 | ModelEvent::ToolStarted { .. }
                 | ModelEvent::ToolArgumentsDelta { .. }
                 | ModelEvent::ToolDone { .. }
@@ -1124,6 +1129,15 @@ impl AttemptAccumulator {
                     self.progress_updates.insert(item_id);
                 }
                 self.side_effects.reasoning = true;
+            }
+            ModelEvent::HostedToolStarted { id, .. } => {
+                self.push_order(AssistantPartKey::HostedTool(id));
+                self.side_effects.pending_tool = true;
+            }
+            ModelEvent::HostedToolDone(call) => {
+                self.push_order(AssistantPartKey::HostedTool(call.call_id.clone()));
+                self.hosted_tools.insert(call.call_id.clone(), call);
+                self.side_effects.completed_tool = true;
             }
             ModelEvent::ToolStarted { id, name } => {
                 self.push_order(AssistantPartKey::Tool(id.clone()));
@@ -1240,6 +1254,11 @@ impl AttemptAccumulator {
                     let text = std::mem::take(&mut self.text[index]);
                     if !text.is_empty() {
                         content.push(ContentPart::Text(text));
+                    }
+                }
+                AssistantPartKey::HostedTool(id) => {
+                    if let Some(call) = self.hosted_tools.remove(&id) {
+                        content.push(ContentPart::HostedTool(call));
                     }
                 }
                 AssistantPartKey::Tool(id) => {

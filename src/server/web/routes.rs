@@ -4166,6 +4166,9 @@ fn restore_transcript_event(
                     crate::projection::protocol_frames::AssistantPart::ToolCall(call) => {
                         call.arguments_json = restore_text(values, &call.arguments_json);
                     }
+                    crate::projection::protocol_frames::AssistantPart::HostedTool(call) => {
+                        restore_value(values, &mut call.arguments);
+                    }
                 }
             }
         }
@@ -4230,7 +4233,7 @@ fn mark_turn_result(messages: &mut [HistoryMessageView], last_message: Option<St
         return;
     };
     let reply = &messages[answer];
-    if !reply.tools.is_empty()
+    if reply.tools.iter().any(|tool| tool.name != "web_search")
         || last_message
             .as_deref()
             .unwrap_or(&reply.text)
@@ -4313,17 +4316,33 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                 let text = turn.display_text().unwrap_or_default();
                 let mut tools = Vec::new();
                 let msg_idx = messages.len();
-                for call in turn.calls() {
-                    let tool_idx = tools.len();
-                    tool_index.insert(call.call_id.clone(), (msg_idx, tool_idx));
-                    tools.push(HistoryToolView {
-                        call_id: call.call_id.clone(),
-                        name: call.name.clone(),
-                        summary: call.name.clone(),
-                        arguments: Some(call.arguments_json.clone()),
-                        status: "pending".to_string(),
-                        output: None,
-                    });
+                for part in &turn.parts {
+                    use crate::projection::protocol_frames::AssistantPart;
+                    match part {
+                        AssistantPart::ToolCall(call) => {
+                            tool_index.insert(call.call_id.clone(), (msg_idx, tools.len()));
+                            tools.push(HistoryToolView {
+                                call_id: call.call_id.clone(),
+                                name: call.name.clone(),
+                                summary: call.name.clone(),
+                                arguments: Some(call.arguments_json.clone()),
+                                status: "pending".to_string(),
+                                output: None,
+                            });
+                        }
+                        AssistantPart::HostedTool(call) => {
+                            let output = crate::tool::ToolResult::hosted(&call.name, &call.status);
+                            tools.push(HistoryToolView {
+                                call_id: call.call_id.clone(),
+                                name: call.name.clone(),
+                                summary: call.name.clone(),
+                                arguments: Some(call.arguments.to_string()),
+                                status: if output.ok { "success" } else { "failure" }.to_string(),
+                                output: serde_json::to_string_pretty(&output).ok(),
+                            });
+                        }
+                        _ => {}
+                    }
                 }
                 if !text.is_empty() || reasoning.is_some() || !tools.is_empty() {
                     messages.push(HistoryMessageView {

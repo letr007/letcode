@@ -425,6 +425,30 @@ export function formatGitCommand(args: Record<string, unknown>): string | null {
   return parts.join(" ");
 }
 
+export function hostedWebAction(args: Record<string, unknown> | null): {
+  type: "search" | "open_page" | "find_in_page";
+  detail: string;
+} | null {
+  if (!args) return null;
+  const url = readString(args, "url")?.trim() ?? "";
+  switch (args.type) {
+    case "search": {
+      const queries = Array.isArray(args.queries)
+        ? args.queries.flatMap((query) => typeof query === "string" && query.trim() ? [query.trim()] : [])
+        : [];
+      return { type: "search", detail: queries.join(", ") || readString(args, "query")?.trim() || "" };
+    }
+    case "open_page":
+      return { type: "open_page", detail: url };
+    case "find_in_page": {
+      const pattern = readString(args, "pattern")?.trim() ?? "";
+      return { type: "find_in_page", detail: [pattern, url].filter(Boolean).join(" · ") };
+    }
+    default:
+      return null;
+  }
+}
+
 export function parseToolArgs(
   toolName: string,
   args: Record<string, unknown> | null,

@@ -33,7 +33,7 @@ mod transport;
 pub(crate) mod websocket;
 
 pub use crate::projection::protocol_frames::{
-    BindingFlavor, BindingIdentity, OpaqueReplayState, ProfileIdentity, ProtocolId,
+    BindingFlavor, BindingIdentity, HostedToolCall, OpaqueReplayState, ProfileIdentity, ProtocolId,
     ProtocolIdError, ReplayProducer, ReplayScope, RouteIdentity,
 };
 pub use auth::{AuthScheme, RuntimeAuthConfig};

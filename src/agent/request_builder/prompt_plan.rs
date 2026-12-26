@@ -1039,6 +1039,7 @@ fn history_item_content(item: &HistoryItem) -> PromptSegmentContent {
                 matches!(
                     part,
                     crate::projection::protocol_frames::AssistantPart::Reasoning { .. }
+                        | crate::projection::protocol_frames::AssistantPart::HostedTool(_)
                         | crate::projection::protocol_frames::AssistantPart::MessageBoundary { .. }
                 )
             }) =>

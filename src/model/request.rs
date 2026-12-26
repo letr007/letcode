@@ -102,6 +102,7 @@ pub enum MessageRole {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContentPart {
+    HostedTool(Box<super::HostedToolCall>),
     MessageBoundary {
         item_id: String,
         phase: Option<String>,

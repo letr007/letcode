@@ -586,6 +586,14 @@ fn tool_trace_segments(tool: &ToolView, style: Style) -> Vec<SemanticSpan<Style>
             }
             segments
         }
+        "web_search" => {
+            let (action, value) = hosted_search_label(args);
+            if value.is_empty() {
+                vec![SemanticSpan::decoration(action, style)]
+            } else {
+                trace_action_and_value(&format!("{action} "), &value, style)
+            }
+        }
         "web__fetch" => trace_action_and_value(
             "Fetch ",
             value_str(args, "url").unwrap_or_else(|| fallback_tail(&tool.summary)),
@@ -771,6 +779,14 @@ fn tool_trace_label(tool: &ToolView) -> String {
                 path
             )
         }
+        "web_search" => {
+            let (action, value) = hosted_search_label(args);
+            if value.is_empty() {
+                action.into()
+            } else {
+                format!("{action} {}", terminal_safe_text(&value))
+            }
+        }
         "web__fetch" => format!(
             "Fetch {}",
             value_str(args, "url").unwrap_or_else(|| fallback_tail(&tool.summary))
@@ -796,6 +812,42 @@ fn tool_trace_label(tool: &ToolView) -> String {
             sentence_case_tool_name(&tool.name),
             fallback_tail(&tool.summary)
         ),
+    }
+}
+
+fn hosted_search_label(args: Option<&Value>) -> (&'static str, String) {
+    let text = |key| {
+        value_str(args, key)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    match text("type") {
+        Some("search") => {
+            let queries = args
+                .and_then(|args| args.get("queries"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|query| !query.is_empty())
+                .collect::<Vec<_>>();
+            let query = if queries.is_empty() {
+                text("query").unwrap_or_default().to_owned()
+            } else {
+                queries.join(", ")
+            };
+            ("Web search", query)
+        }
+        Some("open_page") => ("Open page", text("url").unwrap_or_default().to_owned()),
+        Some("find_in_page") => (
+            "Find in page",
+            match (text("pattern"), text("url")) {
+                (Some(pattern), Some(url)) => format!("{pattern} in {url}"),
+                (pattern, url) => pattern.or(url).unwrap_or_default().to_owned(),
+            },
+        ),
+        _ => ("Web search", String::new()),
     }
 }
 

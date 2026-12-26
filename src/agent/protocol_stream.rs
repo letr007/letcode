@@ -68,6 +68,11 @@ fn assistant_history_parts_filtered(
     let mut parts = Vec::new();
     for part in &assistant.content {
         match part {
+            crate::model::ContentPart::HostedTool(call) => {
+                parts.push(
+                    crate::projection::protocol_frames::AssistantPart::HostedTool(call.clone()),
+                );
+            }
             crate::model::ContentPart::MessageBoundary { item_id, phase } => {
                 parts.push(
                     crate::projection::protocol_frames::AssistantPart::MessageBoundary {
@@ -821,6 +826,16 @@ where
                     })
                     .await?;
                 }
+            }
+            ModelEvent::HostedToolStarted { id, name } => {
+                (self.on_event)(AgentEvent::ToolCallPending {
+                    call_id: id.clone(),
+                    name: name.clone(),
+                })
+                .await?;
+            }
+            ModelEvent::HostedToolDone(call) => {
+                (self.on_event)(AgentEvent::HostedToolDone(call.clone())).await?;
             }
             ModelEvent::ToolStarted { id, name } => {
                 self.model_tool_order.push(id.clone());

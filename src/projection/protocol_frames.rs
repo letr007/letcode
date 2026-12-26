@@ -115,8 +115,18 @@ pub struct ProtocolToolCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostedToolCall {
+    pub call_id: String,
+    pub name: String,
+    pub arguments: Value,
+    pub status: String,
+    pub producer: ReplayProducer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AssistantPart {
+    HostedTool(Box<HostedToolCall>),
     MessageBoundary {
         item_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1170,6 +1180,11 @@ impl ProtocolItem {
                                 }
                                 None => out.push(0x00),
                             }
+                        }
+                        AssistantPart::HostedTool(call) => {
+                            out.push(0x05);
+                            let payload = serde_json::to_string(call).unwrap_or_default();
+                            field!(0x22, &payload);
                         }
                         AssistantPart::ToolCall(call) => {
                             out.push(0x03);

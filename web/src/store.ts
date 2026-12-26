@@ -421,7 +421,9 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, comple
     turn.push(message);
     if (message.tools.length || message.text.trim()) {
       lastMessage = step.last_message ?? undefined;
-      answer = !message.tools.length && (lastMessage ?? message.text).trim() ? message : undefined;
+      answer = message.tools.every((tool) => tool.name === "web_search") && (lastMessage ?? message.text).trim()
+        ? message
+        : undefined;
     }
   });
   if (completed && answer) {
