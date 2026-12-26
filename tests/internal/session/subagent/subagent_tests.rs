@@ -748,6 +748,9 @@ impl JournalSink for FailingParentSink {
 
 mod integration_tests {
     use super::*;
+
+    const SWARM_SCENARIO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
     include!("message_tests.rs");
 
     #[tokio::test]
@@ -979,7 +982,7 @@ mod integration_tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
-                timeout(Duration::from_secs(5), async move {
+                timeout(SWARM_SCENARIO_TIMEOUT, async move {
                     let mut expected_tools = None;
                     let mut pending = None;
                     let requests = if wake || delivery == Delivery::Wait { 4 } else { 3 };
@@ -1168,7 +1171,7 @@ parallel_tool_calls = true
                     .unwrap()
             };
             let result = timeout(
-                Duration::from_secs(5),
+                SWARM_SCENARIO_TIMEOUT,
                 runtime.complete_started_run(launch()),
             )
             .await

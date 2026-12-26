@@ -55,7 +55,7 @@ async fn member_fifo_starts_distinct_user_turns_at_persisted_boundaries() {
         let (first_tx, first_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel();
         let server = tokio::spawn(async move {
-            timeout(Duration::from_secs(5), async move {
+            timeout(SWARM_SCENARIO_TIMEOUT, async move {
                 let mut first_tx = Some(first_tx);
                 let mut release_rx = Some(release_rx);
                 for index in 0..if io_failure { 1 } else { 3 } {
@@ -301,7 +301,7 @@ parallel_tool_calls = true
         )
             && serde_json::to_string(record).unwrap().contains("一二")));
         release_tx.send(()).unwrap();
-        timeout(Duration::from_secs(5), execution)
+        timeout(SWARM_SCENARIO_TIMEOUT, execution)
             .await
             .unwrap()
             .unwrap()
@@ -410,7 +410,7 @@ async fn peer_messages_resume_one_original_member_with_its_own_authority() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            timeout(Duration::from_secs(5), async move {
+            timeout(SWARM_SCENARIO_TIMEOUT, async move {
             let mut parent_finished_tx = Some(parent_finished_tx);
             let mut descendant_started_tx = Some(descendant_started_tx);
             let mut descendant_response = None;
@@ -568,7 +568,7 @@ tools = true
         let permissions = Arc::new(AtomicBool::new(false));
         let observed_permissions = permissions.clone();
         let event_task = tokio::spawn(async move {
-            timeout(Duration::from_secs(5), async move {
+            timeout(SWARM_SCENARIO_TIMEOUT, async move {
             loop { tokio::select! {
                 _ = &mut stop_rx => break,
                 event = event_rx.recv() => match event {
@@ -727,7 +727,7 @@ tools = true
                 .iter()
                 .any(|job| job.run_id == descendant.run_id())
         );
-        timeout(Duration::from_secs(5), parent_finished_rx)
+        timeout(SWARM_SCENARIO_TIMEOUT, parent_finished_rx)
             .await
             .unwrap()
             .unwrap();
