@@ -252,16 +252,14 @@ impl Branch {
                 ok,
                 output,
                 ..
-            } => {
-                if self.reply.batch.finish(call_id, Some((*ok, output))) {
-                    self.finish_reply(entries, branch_id, Some(sequence));
-                }
+            } if self.reply.batch.finish(call_id, Some((*ok, output))) => {
+                self.finish_reply(entries, branch_id, Some(sequence));
             }
-            Event::ToolCallCancelled { call_id, .. } => {
-                if self.reply.batch.finish(call_id, None) {
-                    self.finish_reply(entries, branch_id, Some(sequence));
-                }
+            Event::ToolCallFinished { .. } => {}
+            Event::ToolCallCancelled { call_id, .. } if self.reply.batch.finish(call_id, None) => {
+                self.finish_reply(entries, branch_id, Some(sequence));
             }
+            Event::ToolCallCancelled { .. } => {}
             Event::UserShellFinished {
                 command, result, ..
             } => {
