@@ -1003,6 +1003,35 @@ fn group_16_context_picker_renders_only_canonical_surviving_detail() {
 }
 
 #[test]
+fn chatgpt_provider_keeps_its_route_key_while_displaying_its_name() {
+    use crate::frontend::tui::state::{
+        ConfigFieldRef, ConfigTab, DialogItem, DialogKind, DialogState,
+    };
+    let mut state = TuiState::new("chatgpt/gpt-6", "GPT-6", "default");
+    state.set_provider_label_from_model_route("chatgpt/gpt-6");
+    assert!(draw_to_string(&mut state, 100, 24).contains("ChatGPT"));
+    let mut dialog = DialogState::new(
+        DialogKind::ConfigEditor,
+        "Configuration",
+        None,
+        vec![DialogItem::new("providers/chatgpt", "chatgpt", None)],
+    );
+    dialog.config_tab = ConfigTab::Providers;
+    dialog.config_path = vec!["providers".into()];
+    dialog.config_fields.push(ConfigFieldRef::Table(vec![
+        "providers".into(),
+        "chatgpt".into(),
+    ]));
+    state.open_dialog(dialog);
+    let screen = draw_to_string(&mut state, 100, 24);
+    assert!(screen.contains("● ChatGPT"), "{screen}");
+    assert_eq!(
+        state.dialog().unwrap().selected_item().unwrap().id,
+        "providers/chatgpt"
+    );
+}
+
+#[test]
 fn config_tabs_keep_positions_when_the_selection_changes() {
     use crate::frontend::tui::state::{ConfigTab, DialogItem, DialogKind, DialogState};
 

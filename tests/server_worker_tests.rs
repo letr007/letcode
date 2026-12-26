@@ -1279,3 +1279,63 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     server.assert_clean();
     supervisor.terminate().await;
 }
+
+#[tokio::test]
+async fn chatgpt_callback_is_protected_and_scoped_to_the_pending_sign_in() {
+    let sandbox = Sandbox::new();
+    let server = Supervisor::start(&sandbox).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://{}/v1/config/chatgpt", server.address);
+    let start = || client.post(format!("{base}/login")).json(&json!({}));
+    assert_eq!(start().send().await.unwrap().status(), 401);
+    let pending = start()
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let ticket = pending["ticket"].as_str().unwrap();
+    let url = reqwest::Url::parse(pending["url"].as_str().unwrap()).unwrap();
+    let query = url
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    let callback = format!(
+        "{}?state={}&error=access_denied",
+        query["redirect_uri"], query["state"]
+    );
+    let poll = |body: Value| {
+        client
+            .post(format!("{base}/poll"))
+            .bearer_auth(TOKEN)
+            .json(&body)
+    };
+    let invalid =
+        poll(json!({"ticket":ticket,"callback":"http://127.0.0.1:1234/auth/callback?code=wrong"}))
+            .send()
+            .await
+            .unwrap();
+    assert_eq!(invalid.status(), 400);
+    let mut reply = poll(json!({"ticket":ticket,"callback":callback}))
+        .send()
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + IO_TIMEOUT;
+    while reply.status().is_success() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "login did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        reply = poll(json!({"ticket":ticket})).send().await.unwrap();
+    }
+    assert_eq!(
+        reply.json::<Value>().await.unwrap()["error"]["message"],
+        "chatgpt.denied"
+    );
+    assert!(!sandbox.config.exists());
+    server.terminate().await;
+}

@@ -50,7 +50,7 @@ pub(super) fn resolve_catalog(
         bail!("config must define at least one provider under [providers]");
     };
     let active = required_non_empty("active_provider", selected.unwrap_or_else(|| first.clone()))?;
-    resolve_model_catalog(active, providers, retry, &Catalog::load(dir)?)
+    resolve_model_catalog(dir, active, providers, retry, &Catalog::load(dir)?)
 }
 
 fn provider_env_var(provider_name: &str, suffix: &str) -> String {

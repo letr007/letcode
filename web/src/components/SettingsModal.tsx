@@ -4,6 +4,7 @@ import { ToggleSwitch } from "./ToggleSwitch";
 import { useCommandGrow } from "./useCommandGrow";
 import { setCommandOrigin } from "./commandOrigin";
 import * as api from "../api";
+import { providerDisplayName } from "./providerModelConfig";
 import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
 import { formatConfigError } from "./configError";
 import { rowLabel } from "../session/queue";
@@ -957,8 +958,8 @@ export function SettingsModal(props: SettingsModalProps) {
                             <For each={groupedModels()}>
                               {(group) => (
                                 <div class="mb-1.5 last:mb-0">
-                                  <div class="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                    {group.provider}
+                                  <div class="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)]">
+                                    {providerDisplayName(group.provider)}
                                   </div>
                                   <For each={group.items}>
                                     {(model) => {

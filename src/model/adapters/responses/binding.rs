@@ -19,6 +19,7 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ResponsesFlavor {
     Standard,
+    ChatGpt,
     DeepSeek,
 }
 
@@ -26,6 +27,7 @@ impl ResponsesFlavor {
     pub(super) fn parse(flavor: &BindingFlavor) -> Option<Self> {
         match flavor.as_str() {
             "standard" => Some(Self::Standard),
+            "chatgpt" => Some(Self::ChatGpt),
             "deepseek" => Some(Self::DeepSeek),
             _ => None,
         }
@@ -34,6 +36,7 @@ impl ResponsesFlavor {
     pub(super) fn namespace(self) -> &'static str {
         match self {
             Self::Standard => "responses.reasoning",
+            Self::ChatGpt => "responses.reasoning.chatgpt",
             Self::DeepSeek => "responses.reasoning.deepseek",
         }
     }
@@ -88,6 +91,11 @@ impl ProtocolAdapter for ResponsesAdapter {
         generation_support.reasoning_summary = generation_support.reasoning;
         generation_support.text_verbosity = true;
         generation_support.stop_sequences = false;
+        if flavor == ResponsesFlavor::ChatGpt {
+            generation_support.temperature = false;
+            generation_support.top_p = false;
+            generation_support.max_output_tokens = false;
+        }
         Ok(Arc::new(ResponsesBinding {
             identity: input.binding_identity,
             profile: flavor,
@@ -163,7 +171,7 @@ impl ProtocolBinding for ResponsesBinding {
                 .with_code("request_serialization")
                 .with_detail(error.to_string())
         })?;
-        let (accept, response_mode) = if input.control.stream {
+        let (accept, response_mode) = if request.stream {
             ("text/event-stream", ResponseMode::Sse)
         } else {
             ("application/json", ResponseMode::Json)

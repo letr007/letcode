@@ -112,7 +112,7 @@ fn apply_model_settings(
         .flat_map(|(provider_name, provider)| {
             provider.models.keys().map(move |model| {
                 let route = ModelRoute::new(provider_name, model);
-                (route.display_name(), !provider.api_key.trim().is_empty())
+                (route.display_name(), provider.has_credentials())
             })
         })
         .collect::<indexmap::IndexMap<_, _>>();
@@ -120,7 +120,7 @@ fn apply_model_settings(
         let configured = engine_config
             .providers
             .get(&previous_active_route.provider)
-            .is_some_and(|provider| !provider.api_key.trim().is_empty());
+            .is_some_and(|provider| provider.has_credentials());
         next_route_api_key_configured.insert(previous_active_route.display_name(), configured);
     }
     let next_expert_default_routes = crate::configuration::supported_agent_names()
@@ -350,7 +350,7 @@ fn apply_model_settings(
         let retained_credential = engine_config
             .providers
             .get(&previous_active_route.provider)
-            .is_some_and(|provider| !provider.api_key.trim().is_empty());
+            .is_some_and(|provider| provider.has_credentials());
         route_api_key_configured
             .entry(previous_active_route.display_name())
             .or_insert(retained_credential);

@@ -9,7 +9,7 @@ const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const MAX_ERROR_DETAIL: usize = 600;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct RemoteModel {
     pub id: String,
     pub display_name: Option<String>,
@@ -48,6 +48,9 @@ enum Listing {
 }
 
 pub(crate) async fn list_provider_models(provider: &ResolvedProvider) -> Result<Vec<RemoteModel>> {
+    if let Some(account) = &provider.chatgpt {
+        return account.models().await;
+    }
     let route = &provider.models[&provider.default_model];
     let listing = match route.protocol_id.as_str() {
         "anthropic" => Listing::Anthropic,

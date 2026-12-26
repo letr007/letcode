@@ -126,6 +126,7 @@ fn targets() -> Result<Vec<Target>> {
                 AuthScheme::Header,
                 AuthScheme::Query,
                 AuthScheme::None,
+                AuthScheme::OpenaiOauth,
             ])?),
         },
         Target {

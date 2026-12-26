@@ -1,4 +1,18 @@
+import type { ChatGptAccount } from "../api";
 import type { ConfigSnapshotResponse, ModelCapabilitySetting } from "../types";
+
+export function providerDisplayName(key: string): string {
+  return key.replace(/^chatgpt(?=$|-(?:[2-9]|[1-9]\d+)$)/, "ChatGPT");
+}
+
+export function chatGptStatus(id: string | undefined, accounts: ChatGptAccount[] | null | undefined) {
+  if (!id) return;
+  if (accounts === undefined) return { key: "messages.loading" } as const;
+  if (accounts === null) return { key: "chatgpt.status_unknown" } as const;
+  const account = accounts.find((a) => a.id === id);
+  if (!account?.signed_in) return { key: "chatgpt.signed_out" } as const;
+  return { key: "chatgpt.signed_in", label: account.label } as const;
+}
 
 export type TriState = "auto" | "true" | "false";
 

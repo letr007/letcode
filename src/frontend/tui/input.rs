@@ -273,6 +273,18 @@ fn config_editor_key_action(state: &TuiState, key: KeyEvent) -> InputAction {
 }
 
 pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
+    if state.chatgpt.is_some() {
+        return match key.code {
+            KeyCode::Esc | KeyCode::Left => InputAction::DialogCancel,
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                InputAction::DialogCancel
+            }
+            KeyCode::Enter | KeyCode::Right => InputAction::DialogAccept,
+            KeyCode::Up => InputAction::DialogPrev,
+            KeyCode::Down => InputAction::DialogNext,
+            _ => InputAction::NoOp,
+        };
+    }
     // Ctrl+C：有选择时复制，无选择时退出
     if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
         if state.text_selection.is_some() {
@@ -762,6 +774,9 @@ pub fn apply_edit_action(state: &mut TuiState, action: &InputAction) -> bool {
 }
 
 pub fn map_paste_event(state: &TuiState, text: String) -> InputAction {
+    if state.chatgpt.is_some() {
+        return InputAction::NoOp;
+    }
     if state.pending_question.is_none()
         && state.pending_permission.is_none()
         && state

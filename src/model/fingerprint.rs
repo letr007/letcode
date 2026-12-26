@@ -123,7 +123,11 @@ impl RuntimeFingerprint {
                         ProviderFingerprint {
                             default_model: provider.default_model.clone(),
                             auth_mode: provider.auth.scheme,
-                            auth_name: provider.auth.name.clone(),
+                            auth_name: provider
+                                .chatgpt
+                                .as_ref()
+                                .map(|a| a.id.clone())
+                                .or_else(|| provider.auth.name.clone()),
                             credential_fingerprint: sha256_hex(
                                 provider
                                     .auth

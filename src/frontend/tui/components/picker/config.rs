@@ -618,7 +618,15 @@ fn config_breadcrumb(state: &TuiState, dialog: &DialogState) -> String {
     for (i, part) in rest.iter().enumerate() {
         let depth = dialog.config_path.len() - rest.len() + i + 1;
         let path = &dialog.config_path[..depth];
-        if ConfigFieldRef::is_named_entry(path) || matches!(path, [root, _] if root == "agents") {
+        if let [root, provider] = path
+            && root == "providers"
+        {
+            parts.push(
+                crate::frontend::tui::presentation::provider_display_name(provider).into_owned(),
+            );
+        } else if ConfigFieldRef::is_named_entry(path)
+            || matches!(path, [root, _] if root == "agents")
+        {
             parts.push(part.clone())
         } else {
             parts.push(

@@ -32,6 +32,7 @@ impl ApiProtocol {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderAuthMode {
+    ChatGpt,
     ApiKey,
     Bearer,
 }
@@ -174,6 +175,10 @@ impl std::fmt::Debug for ProviderConfig {
 }
 
 impl ProviderConfig {
+    pub(crate) fn has_credentials(&self) -> bool {
+        self.auth_mode == ProviderAuthMode::ChatGpt || !self.api_key.trim().is_empty()
+    }
+
     pub fn model_label(&self, model_id: &str) -> String {
         self.models
             .get(model_id)
@@ -384,6 +389,7 @@ fn project_provider_config(provider: &ResolvedProvider) -> Result<ProviderConfig
     let protocol = models[&default_model].protocol;
     let api_key = provider.auth.credential.clone().unwrap_or_default();
     let auth_mode = match provider.auth.scheme {
+        AuthScheme::OpenaiOauth => ProviderAuthMode::ChatGpt,
         AuthScheme::Header => ProviderAuthMode::ApiKey,
         _ => ProviderAuthMode::Bearer,
     };

@@ -133,6 +133,19 @@ impl TuiRuntime {
                 self.refresh_config_dialog();
                 return;
             }
+            ConfigAction::ChatGpt => {
+                let provider = self.state.dialog().and_then(|d| d.config_path.get(1));
+                let bound = provider.and_then(|p| {
+                    Self::config_text(
+                        self.config_draft.as_ref()?,
+                        &["providers", p, "auth", "account"],
+                    )
+                });
+                if let Some(path) = self.config_path.as_deref() {
+                    self.chatgpt.start(&mut self.state, path, bound);
+                }
+                return;
+            }
             ConfigAction::Import => {
                 self.start_model_import();
                 return;

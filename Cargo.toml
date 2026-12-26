@@ -47,7 +47,7 @@ getrandom = "0.3"
 regex = "1"
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "stream", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls", "stream", "system-proxy"] }
 self_update = { version = "0.44", default-features = false, features = [
     "reqwest",
     "rustls",
@@ -73,6 +73,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "http2"
 subtle = "2.6"
 qrcode = { version = "0.14", default-features = false }
 web-push-native = "0.5"
+jwt-simple = { version = "0.12.17", default-features = false, features = ["pure-rust"] }
 
 [features]
 default = []

@@ -433,6 +433,34 @@ export interface RemoteModel {
   display_name?: string;
 }
 
+export interface ChatGptAccount {
+  id: string;
+  label: string;
+  signed_in: boolean;
+}
+
+export interface ChatGptLogin {
+  ticket: string;
+  url: string;
+}
+
+export const chatgpt = {
+  accounts: () => request<ChatGptAccount[]>("/v1/config/chatgpt/accounts"),
+  login: (account?: string) => request<ChatGptLogin>("/v1/config/chatgpt/login", {
+    method: "POST", body: JSON.stringify({ account }),
+  }),
+  poll: (ticket: string, callback?: string, cancel = false) =>
+    request<ChatGptAccount | null>("/v1/config/chatgpt/poll", {
+      method: "POST", body: JSON.stringify({ ticket, callback, cancel }),
+    }),
+  models: (account: string) => request<RemoteModel[]>("/v1/config/chatgpt/models", {
+    method: "POST", body: JSON.stringify({ account }),
+  }, 75_000),
+  logout: (account: string) => request<void>("/v1/config/chatgpt/logout", {
+    method: "POST", body: JSON.stringify({ account }),
+  }, 75_000),
+};
+
 const PROVIDER_MODELS_TIMEOUT_MS = 45_000;
 
 export async function listProviderModels(

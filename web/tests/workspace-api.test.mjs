@@ -182,3 +182,21 @@ test("runtime commands bind the captured instance without changing the session a
     ["/v1/questions/request", null, null, undefined],
   ]);
 });
+
+test("manual ChatGPT callbacks are posted to the selected server with their login ticket", async () => {
+  const calls = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push([String(input), init.method, JSON.parse(init.body)]);
+    return Response.json(null);
+  };
+  const callback = "http://127.0.0.1:54127/auth/callback?code=one-time&state=abc";
+  try {
+    setWorkspaceScope("remote-1", true);
+    await api.chatgpt.poll("ticket", callback);
+  } finally {
+    setWorkspaceScope(null);
+  }
+  assert.deepEqual(calls, [
+    ["/w/remote-1/v1/config/chatgpt/poll", "POST", { ticket: "ticket", callback, cancel: false }],
+  ]);
+});

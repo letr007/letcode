@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import * as api from "../api";
+import { providerDisplayName } from "./providerModelConfig";
 import { type I18nKey, t } from "../i18n";
 import { applyComposerInput, composerShellKeyAction } from "./shellMode";
 import {
@@ -1411,8 +1412,8 @@ export function Composer(props: ComposerProps) {
                   <For each={groupedModels()}>
                     {(group) => (
                       <div class="mb-1.5 last:mb-0">
-                        <div class="model-picker-detail px-2.5 py-1 font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                          {group.provider}
+                        <div class="model-picker-detail px-2.5 py-1 font-mono text-[10px] tracking-wider text-[var(--text-muted)]">
+                          {providerDisplayName(group.provider)}
                         </div>
                         <For each={group.items}>
                           {(model) => {

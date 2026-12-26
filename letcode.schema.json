@@ -564,9 +564,9 @@
       "additionalProperties": false,
       "properties": {
         "type": {
-          "enum": ["bearer", "header", "query", "none"],
+          "enum": ["bearer", "header", "query", "none", "openai-oauth"],
           "default": "bearer",
-          "description": "bearer sends Authorization: Bearer; header and query require `name`; none takes no credential."
+          "description": "Use bearer for an API key, header or query with name, none without credentials, or openai-oauth with account for ChatGPT plan usage over HTTP Responses at https://api.openai.com/v1."
         },
         "name": {
           "type": "string",
@@ -576,6 +576,7 @@
           "type": "string",
           "description": "Literal credential. Without credential_env, a non-empty <PROVIDER>_API_KEY environment variable takes precedence."
         },
+        "account": { "type": "string", "description": "ChatGPT registration ID for openai-oauth. Sign in from Letcode to create this reference. Tokens are stored separately." },
         "credential_env": {
           "type": "string",
           "description": "Explicit credential environment variable. When set, only this variable is used. When omitted, <PROVIDER>_API_KEY is checked before the literal credential."

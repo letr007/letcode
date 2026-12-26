@@ -9,6 +9,7 @@
 pub(crate) mod adapters;
 mod auth;
 pub(crate) mod catalog;
+pub(crate) mod chatgpt;
 pub(crate) mod decorator;
 mod endpoint;
 mod event;

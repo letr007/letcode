@@ -17,6 +17,10 @@ const DIALOG_MIN_WIDTH: u16 = 36;
 const DIALOG_MAX_WIDTH: u16 = 72;
 
 pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+    if state.chatgpt.is_some() {
+        picker::render_chatgpt(frame, state, area, theme);
+        return;
+    }
     if state
         .dialog()
         .is_some_and(|dialog| dialog.kind == DialogKind::Help)

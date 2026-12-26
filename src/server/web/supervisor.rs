@@ -27,8 +27,11 @@ use super::routes::{
 };
 use super::workspace::{OpenRemoteWorkspaceInput, WorkspaceManager};
 
+mod chatgpt;
+
 #[derive(Clone)]
 struct Supervisor {
+    logins: chatgpt::Logins,
     workspaces: Arc<WorkspaceManager>,
     client: reqwest::Client,
     push: Arc<PushManager>,
@@ -90,6 +93,7 @@ pub(crate) async fn run(
         config_write: Arc::new(tokio::sync::Mutex::new(())),
     };
     let state = Supervisor {
+        logins: Default::default(),
         workspaces: workspaces.clone(),
         client: reqwest::Client::builder()
             .no_proxy()
@@ -165,6 +169,7 @@ fn build_router(state: Supervisor, global: GlobalState, web_enabled: bool) -> Ro
         .route("/w/{id}/v1/settings", patch(workspace_settings))
         .route("/v1/settings", patch(settings))
         .route("/v1/setup", post(setup))
+        .merge(chatgpt::routes())
         .route("/v1/{*path}", any(default_proxy))
         .layer(middleware::from_fn_with_state(
             global.clone(),
@@ -197,10 +202,17 @@ async fn list(State(state): State<Supervisor>) -> Json<serde_json::Value> {
 }
 
 #[derive(Deserialize)]
-struct SetupInput {
-    base_url: String,
-    api_key: String,
-    model: String,
+#[serde(untagged)]
+enum SetupInput {
+    ChatGpt {
+        chatgpt_account: String,
+        model: String,
+    },
+    Provider {
+        base_url: String,
+        api_key: String,
+        model: String,
+    },
 }
 
 async fn setup(
@@ -209,13 +221,16 @@ async fn setup(
 ) -> Result<StatusCode, ApiError> {
     let _write = state.global.config_write.lock().await;
     let config_path = state.global.config_path.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::configuration::initialize_config(
-            &config_path,
-            &input.base_url,
-            &input.api_key,
-            &input.model,
-        )
+    tokio::task::spawn_blocking(move || match input {
+        SetupInput::ChatGpt {
+            chatgpt_account,
+            model,
+        } => crate::configuration::initialize_chatgpt(&config_path, &chatgpt_account, &model),
+        SetupInput::Provider {
+            base_url,
+            api_key,
+            model,
+        } => crate::configuration::initialize_config(&config_path, &base_url, &api_key, &model),
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))?

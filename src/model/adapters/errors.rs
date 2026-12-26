@@ -65,7 +65,11 @@ pub(super) fn decode_openai_http_error(
     failure.retry_hint = if misalignment
         || matches!(
             failure.code.as_deref(),
-            Some("insufficient_quota" | "billing_hard_limit_reached")
+            Some(
+                "insufficient_quota"
+                    | "billing_hard_limit_reached"
+                    | "subscription_sharing_usage_limit_exceeded"
+            )
         ) {
         RetryHint::Never
     } else if status == 429 || status >= 500 {
@@ -163,6 +167,7 @@ pub(super) fn error_failure(phase: FailurePhase, error: Option<ResponsesError>) 
             | "internal_error"
             | "service_unavailable"
             | "temporarily_unavailable"
+            | "subscription_sharing_usage_unavailable"
             | "overloaded"
             | "server_is_overloaded"
             | "bad_gateway"
@@ -172,7 +177,10 @@ pub(super) fn error_failure(phase: FailurePhase, error: Option<ResponsesError>) 
     let retry_hint = match kind {
         _ if matches!(
             normalized.as_str(),
-            "misalignment_policy_violation" | "insufficient_quota" | "billing_hard_limit_reached"
+            "misalignment_policy_violation"
+                | "insufficient_quota"
+                | "billing_hard_limit_reached"
+                | "subscription_sharing_usage_limit_exceeded"
         ) =>
         {
             RetryHint::Never

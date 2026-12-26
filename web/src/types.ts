@@ -534,13 +534,14 @@ export interface ProviderModelConfigView {
 }
 
 export interface ProviderConfigView {
+  chatgpt_account?: string;
   name: string;
   protocol: string | null;
   base_url: string;
   has_credential: boolean;
   credential_env?: string | null;
   has_stored_credential: boolean;
-  credential_source: "environment" | "inline" | "none";
+  credential_source: "environment" | "inline" | "none" | "chatgpt";
   default_credential_env: string;
   default_model: string;
   advanced?: Record<string, unknown>;
@@ -576,6 +577,7 @@ export interface ConfigSnapshotResponse {
 }
 
 export interface UpdateConfigRequest {
+  add_chatgpt?: { account: string; model: string };
   revision: string;
   active_provider?: string;
   subagents_mode?: string;
@@ -661,11 +663,9 @@ export interface RemoteClientView {
   name: string | null;
 }
 
-export interface SetupRequest {
-  base_url: string;
-  api_key: string;
-  model: string;
-}
+export type SetupRequest =
+  | { base_url: string; api_key: string; model: string }
+  | { chatgpt_account: string; model: string };
 
 export interface WorkspacesResponse {
   setup_required?: boolean;

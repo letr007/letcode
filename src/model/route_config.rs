@@ -236,6 +236,8 @@ pub struct RuntimeProviderConfig {
     pub protocol_settings: ProtocolSettings,
     #[serde(default)]
     pub reviewer: Option<ProviderReviewerBackend>,
+    #[serde(skip)]
+    pub(crate) chatgpt: Option<super::chatgpt::Account>,
     pub auth: RuntimeAuthConfig,
     pub endpoints: RuntimeEndpoints,
     #[serde(default)]

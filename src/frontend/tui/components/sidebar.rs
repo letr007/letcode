@@ -10,6 +10,7 @@ use crate::agent::TodoStatus;
 
 use super::super::{
     measure::display_width,
+    presentation::provider_display_name,
     state::TuiState,
     surface,
     theme::{MeterStyle, Theme},
@@ -68,7 +69,7 @@ pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, t
     compact_field(
         &mut lines,
         state.t("sidebar.provider"),
-        &state.provider_label,
+        &provider_display_name(&state.provider_label),
         inner.width as usize,
         theme.assistant,
         theme,

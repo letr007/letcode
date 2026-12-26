@@ -6,6 +6,7 @@ use std::{env, fmt};
 #[serde(rename_all = "kebab-case")]
 pub enum AuthScheme {
     Bearer,
+    OpenaiOauth,
     Header,
     Query,
     None,
@@ -67,6 +68,9 @@ impl RuntimeAuthConfig {
     }
 
     pub(super) fn snapshot(&self, provider_name: &str) -> Result<Self, RuntimeConfigError> {
+        if self.scheme == AuthScheme::OpenaiOauth {
+            return Ok(self.clone());
+        }
         let credential = self.credential_value(provider_name);
         if !matches!(self.scheme, AuthScheme::None) && credential.trim().is_empty() {
             return Err(RuntimeConfigError::Missing(format!(

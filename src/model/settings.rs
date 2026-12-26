@@ -416,6 +416,7 @@ impl RawProtocolSettings {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawAuth {
+    account: Option<String>,
     #[serde(rename = "type", default)]
     scheme: Option<crate::model::AuthScheme>,
     #[serde(default)]
@@ -526,6 +527,7 @@ pub(crate) struct ModelProviderSettings {
 }
 
 pub(crate) fn resolve_model_catalog(
+    dir: &std::path::Path,
     active_provider: String,
     settings: IndexMap<String, ModelProviderSettings>,
     retry: &RuntimeRetryConfig,
@@ -535,7 +537,7 @@ pub(crate) fn resolve_model_catalog(
     let providers = settings
         .into_iter()
         .map(|(name, settings)| {
-            let provider = resolve_provider(&name, settings, retry, catalog, &registry)?;
+            let provider = resolve_provider(dir, &name, settings, retry, catalog, &registry)?;
             Ok((name, provider))
         })
         .collect::<Result<_>>()?;
@@ -548,6 +550,7 @@ pub(crate) fn resolve_model_catalog(
 }
 
 fn resolve_provider(
+    dir: &std::path::Path,
     name: &str,
     raw: ModelProviderSettings,
     retry: &RuntimeRetryConfig,
@@ -556,8 +559,33 @@ fn resolve_provider(
 ) -> Result<RuntimeProviderConfig> {
     let path = format!("providers.{name}");
     let (default_model, models) = select_models(&path, raw.model, raw.models)?;
+    let account = raw
+        .auth
+        .as_ref()
+        .and_then(|auth| auth.account.as_deref())
+        .map(|id| super::chatgpt::Account::new(dir, id));
     let auth = resolve_auth(&path, raw.auth, raw.api_key, raw.api_key_env)?;
     let endpoints = resolve_endpoints(&path, raw.endpoints, raw.base_url)?;
+    if auth.scheme == super::AuthScheme::OpenaiOauth {
+        if account.as_ref().is_none_or(|a| a.id.trim().is_empty()) {
+            bail!("{path}.auth.account is required for ChatGPT")
+        }
+        if auth.name.is_some() || auth.credential.is_some() || auth.credential_env.is_some() {
+            bail!("{path}.auth cannot combine ChatGPT with an API key or custom authentication")
+        }
+        if endpoints.base_url.trim_end_matches('/') != super::chatgpt::API
+            || endpoints.responses != RuntimeEndpointOverride::default()
+            || !raw.query.is_empty()
+            || !raw.headers.is_empty()
+        {
+            bail!(
+                "{path} must use https://api.openai.com/v1 without custom endpoints, headers or query parameters for ChatGPT"
+            )
+        }
+    } else if account.is_some() {
+        bail!("{path}.auth.account requires openai-oauth")
+    }
+
     let defaults = RawModelDefaults {
         capabilities: raw.capabilities,
         generation: raw.generation,
@@ -567,7 +595,7 @@ fn resolve_provider(
     let models = models
         .into_iter()
         .map(|(model_key, model)| {
-            let resolved = resolve_model(
+            let mut resolved = resolve_model(
                 &path,
                 &model_key,
                 model,
@@ -576,10 +604,29 @@ fn resolve_provider(
                 catalog,
                 registry,
             )?;
+            if account.is_some() {
+                if resolved.protocol.as_deref().or(raw.protocol.as_deref()) != Some("responses")
+                    || resolved.transport.websocket
+                {
+                    bail!("{path}.models.{model_key} requires Responses over HTTP for ChatGPT")
+                }
+                if resolved.protocol_settings.value.get("store") == Some(&Value::Bool(true))
+                    || resolved.cache.retention.is_some()
+                {
+                    bail!(
+                        "{path}.models.{model_key} cannot use store or cache retention with ChatGPT"
+                    )
+                }
+                if resolved.output_auto {
+                    resolved.generation.max_output_tokens = None;
+                    resolved.output_auto = false;
+                }
+            }
             Ok((model_key, resolved))
         })
         .collect::<Result<BTreeMap<_, _>>>()?;
     Ok(RuntimeProviderConfig {
+        chatgpt: account,
         protocol: raw.protocol,
         retry: Some(raw.retry.unwrap_or_default().overlay(retry)),
         default_model: Some(default_model),

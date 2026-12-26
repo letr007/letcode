@@ -32,6 +32,78 @@ const MIN_LEFT_LABEL_WIDTH: u16 = 18;
 const AGENT_MODEL_INDENT: u16 = 4;
 const MODEL_SEPARATOR: &str = " · ";
 
+pub(in crate::frontend::tui) fn render_chatgpt(
+    frame: &mut Frame<'_>,
+    state: &TuiState,
+    area: Rect,
+    theme: Theme,
+) {
+    let Some(view) = &state.chatgpt else { return };
+    let panel = centered_picker_area(area);
+    frame.render_widget(Clear, panel);
+    frame.render_widget(Block::default().style(theme.elevated_style()), panel);
+    render_three_sided_frame(frame, panel, theme);
+    let inner = panel.inner(Margin::new(2, 1));
+    if inner.height < 3 || inner.width == 0 {
+        return;
+    }
+    let [header, body, footer] = Layout::vertical([
+        Constraint::Length(if inner.height > 8 { 2 } else { 1 }),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
+    render_header(frame, header, theme, &view.title);
+    let (message, style) = if let Some(error) = &view.error {
+        (error, theme.error_style())
+    } else {
+        (&view.hint, muted_style(theme))
+    };
+    let text = Paragraph::new(message.as_str())
+        .style(style)
+        .wrap(Wrap { trim: false });
+    let height = (text.line_count(body.width) as u16).min(
+        body.height
+            .saturating_sub(u16::from(!view.items.is_empty())),
+    );
+    let [hint, list] =
+        Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
+    frame.render_widget(text, hint);
+    let start = view
+        .selected
+        .saturating_add(1)
+        .saturating_sub(list.height as usize);
+    for (i, label) in view
+        .items
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(list.height as usize)
+    {
+        render_navigation_row(
+            frame,
+            Rect::new(list.x, list.y + (i - start) as u16, list.width, 1),
+            theme,
+            label,
+            i == view.selected,
+            true,
+        )
+    }
+    let mut hints = Vec::new();
+    if !view.items.is_empty() {
+        hints.extend([
+            Span::styled("Enter", accent_style(theme)),
+            Span::styled(format!(" {}", state.t("ui.select")), muted_style(theme)),
+            Span::styled(theme.separator_style.wide(), muted_style(theme)),
+        ]);
+    }
+    hints.extend([
+        Span::styled("Esc", accent_style(theme)),
+        Span::styled(format!(" {}", state.t("ui.back")), muted_style(theme)),
+    ]);
+    frame.render_widget(Paragraph::new(Line::from(hints)), footer);
+}
+
 pub fn render_picker(
     frame: &mut Frame<'_>,
     state: &mut TuiState,

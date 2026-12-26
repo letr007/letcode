@@ -55,7 +55,7 @@ impl TuiRuntime {
             .iter()
             .map(|model| {
                 DialogItem::new(model.id.clone(), model.label.clone(), None)
-                    .with_section(model.provider.clone())
+                    .with_section(provider_display_name(&model.provider))
             })
             .collect()
     }

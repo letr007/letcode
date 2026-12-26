@@ -396,6 +396,7 @@ impl DialogItem {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigAction {
+    ChatGpt,
     Model,
     Reasoning,
     Fast,
@@ -469,6 +470,11 @@ impl ConfigFieldRef {
         let Some(path) = self.path() else {
             return item.label.clone();
         };
+        if let [root, provider] = path
+            && root == "providers"
+        {
+            return super::presentation::provider_display_name(provider).into_owned();
+        }
         if let [root, _, section, key] = path
             && root == "providers"
             && section == "auth"
@@ -1609,7 +1615,17 @@ pub(super) struct SavedComposer {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChatGptView {
+    pub title: String,
+    pub hint: String,
+    pub items: Vec<String>,
+    pub selected: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TuiState {
+    pub(crate) chatgpt: Option<ChatGptView>,
     pub input_buffer: String,
     pub input_cursor: usize,
     pub shell_mode: bool,
@@ -1802,6 +1818,7 @@ impl Default for TuiState {
             last_sidebar_todos_header: ratatui::layout::Rect::default(),
             last_sidebar_session_id: ratatui::layout::Rect::default(),
             config_edit: None,
+            chatgpt: None,
             last_terminal_width: 0,
             child_navigation_prefix: false,
             child_navigation_prefix_ticks_remaining: 0,

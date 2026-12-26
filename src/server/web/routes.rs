@@ -2785,7 +2785,10 @@ fn build_config_snapshot(
             let has_stored_credential = config_table_string(auth_table, "credential")
                 .or_else(|| config_table_string(provider_table, "api_key"))
                 .is_some_and(|value| !value.trim().is_empty());
-            let credential_source = if let Some(env_name) = credential_env.as_deref() {
+            let chatgpt_account = config_table_string(auth_table, "account");
+            let credential_source = if chatgpt_account.is_some() {
+                "chatgpt"
+            } else if let Some(env_name) = credential_env.as_deref() {
                 if env_var_present(env_name) {
                     "environment"
                 } else {
@@ -2881,10 +2884,11 @@ fn build_config_snapshot(
                 })
                 .collect();
             ProviderConfigView {
+                chatgpt_account,
                 name: name.clone(),
                 protocol: config_table_string(provider_table, "protocol"),
                 base_url: provider.base_url.clone(),
-                has_credential: !provider.api_key.trim().is_empty(),
+                has_credential: provider.has_credentials(),
                 credential_env,
                 has_stored_credential,
                 credential_source: credential_source.to_string(),
@@ -3160,6 +3164,10 @@ fn edit_config_document(
         changed = true;
     }
 
+    if let Some(input) = payload.add_chatgpt {
+        crate::configuration::add_chatgpt_provider(&mut document, &input.account, &input.model)?;
+        changed = true;
+    }
     if let Some(prov) = payload.upsert_provider {
         let name = prov.name.trim();
         let base_url = prov.base_url.trim();
@@ -3397,20 +3405,39 @@ fn edit_config_document(
                 &["providers", name, "model"],
                 ConfigScalar::String(default_model.to_string()),
             )?;
-            for id in std::iter::once(default_model).chain(imports) {
-                let exists = document
-                    .get("providers")
-                    .and_then(|item| item.get(name))
-                    .and_then(|item| item.get("models"))
-                    .and_then(|item| item.get(id))
-                    .is_some();
-                if !exists {
-                    crate::configuration::set_config_item(
-                        &mut document,
-                        &["providers", name, "models", id],
-                        toml_edit::Item::Table(toml_edit::Table::new()),
-                    )?;
+            let mut existing = std::collections::HashSet::new();
+            if let Some(models) = document["providers"][name]
+                .get("models")
+                .and_then(toml_edit::Item::as_table_like)
+            {
+                for (key, model) in models.iter() {
+                    existing.insert(key.to_owned());
+                    if let Some(wire) = config_table_string(Some(model), "model_override") {
+                        existing.insert(wire);
+                    }
                 }
+            }
+            let mut reserved = existing.clone();
+            reserved.insert(default_model.to_owned());
+            reserved.extend(imports.iter().map(|id| id.to_string()));
+            for id in std::iter::once(default_model).chain(imports) {
+                if !existing.insert(id.to_owned()) {
+                    continue;
+                }
+                let remote = crate::model::provider_models::RemoteModel {
+                    id: id.into(),
+                    display_name: None,
+                };
+                let key = remote.config_key(&mut reserved);
+                let mut table = toml_edit::Table::new();
+                if key != id {
+                    table["model_override"] = toml_edit::value(id);
+                }
+                crate::configuration::set_config_item(
+                    &mut document,
+                    &["providers", name, "models", &key],
+                    toml_edit::Item::Table(table),
+                )?;
             }
         }
         changed = true;

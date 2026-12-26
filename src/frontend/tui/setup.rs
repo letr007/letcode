@@ -172,10 +172,12 @@ impl SetupState {
 pub(crate) fn run(config_path: &Path) -> Result<bool> {
     let mut terminal = OwnedTerminal::new()?;
     let mut input = TerminalInput::new()?;
-    let state = TuiState::new("pending-runtime-model", "pending runtime model", "default");
+    let mut flow = super::chatgpt::Flow::default();
+    let mut state = TuiState::new("pending-runtime-model", "pending runtime model", "default");
     let mut setup = SetupState::default();
 
     loop {
+        flow.poll(&mut state);
         terminal
             .terminal_mut()
             .draw(|frame| render_setup(frame, &state, &setup))?;
@@ -183,7 +185,22 @@ pub(crate) fn run(config_path: &Path) -> Result<bool> {
         let Some(event) = input.read(Duration::from_millis(100))? else {
             continue;
         };
+        if state.chatgpt.is_some() {
+            if let Event::Key(key) = event {
+                let action = super::input::map_key_event(&state, key);
+                if let Some((account, model)) = flow.handle(&mut state, action) {
+                    match crate::configuration::initialize_chatgpt(config_path, &account, &model) {
+                        Ok(()) => return Ok(true),
+                        Err(error) => setup.error = Some(error.to_string()),
+                    }
+                }
+            }
+            continue;
+        }
         match event {
+            Event::Key(key) if key.code == KeyCode::F(2) => {
+                flow.start(&mut state, config_path, None)
+            }
             Event::Key(key) if is_cancel_key(key) => return Ok(false),
             Event::Key(key) if handle_key(&mut setup, key) => {
                 if setup.active_field == SetupField::Model {
@@ -245,6 +262,10 @@ pub(crate) fn render_setup(frame: &mut Frame<'_>, state: &TuiState, setup: &Setu
     let theme = state.theme();
     frame.render_widget(Block::new().style(theme.app_style()), area);
 
+    if state.chatgpt.is_some() {
+        super::components::picker::render_chatgpt(frame, state, area, theme);
+        return;
+    }
     let panel = centered_panel(area);
     if panel.width < 40 || panel.height < 12 {
         render_compact(frame, panel, state, setup, theme);
@@ -286,6 +307,7 @@ pub(crate) fn render_setup(frame: &mut Frame<'_>, state: &TuiState, setup: &Setu
             state.t("setup.description"),
             Style::default().fg(theme.muted_text),
         )),
+        Line::styled(state.t("chatgpt.shortcut"), key_style(theme)),
     ];
     frame.render_widget(
         Paragraph::new(heading)
@@ -458,7 +480,7 @@ fn render_compact(
             state.t("setup.resize"),
             Style::default().fg(theme.muted_text),
         )),
-        Line::default(),
+        Line::styled(state.t("chatgpt.shortcut"), key_style(theme)),
         Line::from(Span::styled(
             format!("{}: {active_value}", setup.active_field.label(state)),
             Style::default().fg(theme.text),

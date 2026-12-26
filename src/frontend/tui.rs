@@ -14,6 +14,7 @@
 
 pub(crate) mod assistant_fade;
 pub mod catalog;
+mod chatgpt;
 pub mod components;
 pub mod help;
 pub mod i18n;

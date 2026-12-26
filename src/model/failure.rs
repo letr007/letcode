@@ -119,6 +119,8 @@ pub enum FailureKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureReason {
+    ChatgptLogin,
+    ChatgptLimit,
     IterationLimit,
     ToolLimit,
     QuotaExceeded,
@@ -178,6 +180,9 @@ impl ModelFailure {
             Some("max_iterations") => Reason::IterationLimit,
             Some("max_tool_calls") => Reason::ToolLimit,
             Some("insufficient_quota") => Reason::QuotaExceeded,
+            Some("subscription_sharing_usage_limit_exceeded") => Reason::ChatgptLimit,
+            Some("subscription_sharing_invalid_user" | "chatgpt_auth") => Reason::ChatgptLogin,
+            Some("subscription_sharing_usage_unavailable") => Reason::Unavailable,
             Some("billing_hard_limit_reached") => Reason::BillingLimit,
             Some("misalignment_policy_violation") => Reason::PolicyViolation,
             Some(

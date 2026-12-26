@@ -226,6 +226,7 @@ impl TuiRuntime {
     pub(super) fn provider_rows(&self, doc: &toml_edit::DocumentMut, path: &[String]) -> Rows {
         let (items, fields) = self.config_level_items(doc, path);
         let mut rows = items.into_iter().zip(fields).collect::<Vec<_>>();
+        let account = Self::config_text(doc, &["providers", &path[1], "auth", "account"]);
         let flat_url = Self::config_text(doc, &["providers", &path[1], "base_url"]).is_some();
         let flat_key = ["api_key", "api_key_env"]
             .iter()
@@ -251,8 +252,34 @@ impl TuiRuntime {
             },
             "config.section_auth",
         ));
+        if let Some(id) = account {
+            let label = self
+                .config_path
+                .as_deref()
+                .and_then(|p| {
+                    crate::model::chatgpt::profiles(&configuration::config_dir_of(p)).ok()
+                })
+                .and_then(|profiles| profiles.into_iter().find(|p| p.id == id))
+                .map(|p| {
+                    if p.signed_in {
+                        p.label
+                    } else {
+                        self.state.t("chatgpt.signed_out")
+                    }
+                })
+                .unwrap_or_else(|| self.state.t("chatgpt.unknown_account"));
+            rows.push((
+                DialogItem::new("@chatgpt", self.state.t("chatgpt.manage"), Some(label))
+                    .with_description(Some(self.state.t("chatgpt.plan")))
+                    .with_right_detail("›"),
+                ConfigFieldRef::Action(ConfigAction::ChatGpt),
+            ));
+        }
         rows.push(self.import_row());
         let order = |(item, field): &Row| match item.label.as_str() {
+            _ if *field == ConfigFieldRef::Action(ConfigAction::ChatGpt) => {
+                (0, "config.section_auth")
+            }
             "base_url" => (0, "config.section_connection"),
             "protocol" => (1, "config.section_connection"),
             "type" => (2, "config.section_auth"),

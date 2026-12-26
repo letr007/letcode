@@ -27,7 +27,7 @@ pub(super) struct ResponsesRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) instructions: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) tools: Vec<ResponsesTool>,
+    pub(super) tools: Vec<ToolDefinition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -86,6 +86,8 @@ pub(super) struct ResponsesFunctionCall {
     pub(super) call_id: String,
     pub(super) name: String,
     pub(super) arguments: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    namespace: Option<&'static str>,
     #[serde(rename = "async", skip_serializing_if = "is_false")]
     pub(super) async_call: bool,
 }
@@ -103,6 +105,19 @@ pub(super) struct ResponsesFunctionCallOutput {
 pub(super) enum ResponsesFunctionCallOutputContent {
     Text(String),
     Blocks(Vec<ResponsesContentBlock>),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(super) enum ToolDefinition {
+    Function(ResponsesTool),
+    Namespace {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        name: &'static str,
+        description: &'static str,
+        tools: Vec<ResponsesTool>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -186,7 +201,7 @@ impl ResponsesRequest {
         if !input.tools.is_empty() && !binding.capabilities.tools {
             return Err(unsupported("tools", "tools capability is disabled"));
         }
-        let tools = input
+        let tools: Vec<_> = input
             .tools
             .iter()
             .map(|tool| ResponsesTool {
@@ -202,6 +217,17 @@ impl ResponsesRequest {
             })
             .collect();
 
+        let plan = binding.profile == ResponsesFlavor::ChatGpt;
+        let tools = if plan && !tools.is_empty() {
+            vec![ToolDefinition::Namespace {
+                kind: "namespace",
+                name: "letcode",
+                description: "Local Letcode tools",
+                tools,
+            }]
+        } else {
+            tools.into_iter().map(ToolDefinition::Function).collect()
+        };
         let generation = &input.generation;
         require_generation(
             generation.temperature.is_some(),
@@ -291,7 +317,7 @@ impl ResponsesRequest {
         }
         Ok(Self {
             model: input.control.model.clone(),
-            stream: input.control.stream,
+            stream: plan || input.control.stream,
             store,
             include,
             input: items,
@@ -398,6 +424,7 @@ pub(super) fn append_message(
                 })?;
                 items.push(ResponsesInputItem::FunctionCall(ResponsesFunctionCall {
                     item_type: "function_call",
+                    namespace: (binding.profile == ResponsesFlavor::ChatGpt).then_some("letcode"),
                     call_id: id,
                     name,
                     arguments,

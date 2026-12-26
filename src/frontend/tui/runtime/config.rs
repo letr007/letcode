@@ -43,7 +43,8 @@ impl TuiRuntime {
                 self.config_advanced_items(document)
             }
             ConfigTab::Providers if dialog.config_path.len() == 1 => {
-                let (mut items, fields) = self.config_level_items(document, &dialog.config_path);
+                let (mut items, mut fields) =
+                    self.config_level_items(document, &dialog.config_path);
                 let active = Self::config_text(document, &["active_provider"]).or_else(|| {
                     Self::config_table_names(document, &["providers"])?
                         .into_iter()
@@ -52,6 +53,12 @@ impl TuiRuntime {
                 if let Some(row) = items.iter_mut().find(|i| Some(&i.label) == active.as_ref()) {
                     row.config_source = Some(self.state.t("config.default"))
                 }
+                items.push(
+                    DialogItem::new("@chatgpt", self.state.t("chatgpt.login"), None)
+                        .with_description(Some(self.state.t("chatgpt.plan")))
+                        .with_right_detail("›"),
+                );
+                fields.push(ConfigFieldRef::Action(ConfigAction::ChatGpt));
                 (items, fields)
             }
             ConfigTab::Providers if dialog.config_path.len() == 2 => {
@@ -98,9 +105,12 @@ impl TuiRuntime {
         );
         if let Some(item) = items.iter_mut().find(|item| item.id == "active_provider")
             && let Some(provider) = item.detail.clone()
-            && let Some(model) = Self::config_active_model(document)
         {
-            item.detail = Some(format!("{provider} · {model}"));
+            let label = provider_display_name(&provider);
+            item.detail = Some(match Self::config_active_model(document) {
+                Some(model) => format!("{label} · {model}"),
+                None => label.into_owned(),
+            });
         }
         if let Some(item) = items
             .iter_mut()
@@ -791,6 +801,31 @@ impl TuiRuntime {
     /// Fields whose siblings make them inapplicable stay out of the panel unless they
     /// already hold a value; keeping those visible avoids trapping invalid configuration.
     pub(super) fn config_entry_visible(document: &toml_edit::DocumentMut, path: &[String]) -> bool {
+        if path.len() >= 3
+            && path[0] == "providers"
+            && Self::config_text(document, &["providers", &path[1], "auth", "type"]).as_deref()
+                == Some("openai-oauth")
+        {
+            if matches!(
+                path[2].as_str(),
+                "auth"
+                    | "base_url"
+                    | "api_key"
+                    | "api_key_env"
+                    | "endpoints"
+                    | "protocol"
+                    | "headers"
+                    | "query"
+            ) {
+                return false;
+            }
+            if path.get(2).is_some_and(|s| s == "models")
+                && path.len() >= 5
+                && matches!(path[4].as_str(), "protocol" | "transport")
+            {
+                return false;
+            }
+        }
         if path.len() == 3 && path[0] == "providers" && path[2] == "reviewer" {
             return false;
         }
@@ -839,6 +874,7 @@ impl TuiRuntime {
         if path.len() == 4 && path[0] == "providers" && path[2] == "auth" {
             let kind = Self::config_text(document, &["providers", &path[1], "auth", "type"]);
             return match path[3].as_str() {
+                "account" => false,
                 "name" => matches!(kind.as_deref(), Some("header" | "query")),
                 "credential" | "credential_env" => kind.as_deref() != Some("none"),
                 _ => true,
@@ -1191,7 +1227,11 @@ impl TuiRuntime {
             }
         }
         let path_refs: Vec<&str> = path.iter().map(String::as_str).collect();
-        crate::configuration::field_enum(&path_refs)
+        let mut values = configuration::field_enum(&path_refs)?;
+        if matches!(path_refs.as_slice(), ["providers", _, "auth", "type"]) {
+            values.retain(|v| v != "openai-oauth");
+        }
+        Some(values)
     }
 
     fn config_model_names(
@@ -1270,6 +1310,11 @@ impl TuiRuntime {
                         "false" => self.state.t("config.disabled"),
                         _ => self.state.t("config.auto"),
                     }
+                } else if matches!(
+                    path_refs.as_slice(),
+                    ["active_provider"] | ["agents", _, "provider"]
+                ) {
+                    provider_display_name(value).into_owned()
                 } else if path_refs.last() == Some(&"reasoning_effort") {
                     self.state
                         .t_opt(&format!("config.effort_value.{value}"))

@@ -11,6 +11,7 @@ use super::super::state::{ComposerTokenLabeler, PermissionChoice, TuiState};
 use super::{choice, picker};
 use crate::frontend::tui::{
     measure::{display_width, wrap_text_to_width},
+    presentation::provider_display_name,
     surface,
     theme::{ComposerLayout, Theme},
     timeline::PermissionView,
@@ -1152,7 +1153,7 @@ fn prompt_metadata_lines(
         Span::styled(sep, dim),
         Span::styled(&state.model_label, base_style),
         Span::styled(sep, dim),
-        Span::styled(&state.provider_label, base_style),
+        Span::styled(provider_display_name(&state.provider_label), base_style),
     ];
     if let Some(label) = &state.reasoning_effort_label {
         spans.push(Span::styled(sep, dim));

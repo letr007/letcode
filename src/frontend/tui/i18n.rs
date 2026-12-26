@@ -120,6 +120,8 @@ impl Translator {
             FailureReason::ModelNotFound => "error.model_not_found",
             FailureReason::InvalidRequest => "error.model_invalid_request",
             FailureReason::UnsupportedProtocol => "error.model_unsupported_protocol",
+            FailureReason::ChatgptLogin => "error.model_chatgpt_login",
+            FailureReason::ChatgptLimit => "error.model_chatgpt_limit",
             FailureReason::Authentication => "error.model_authentication",
             FailureReason::RateLimited => "error.model_rate_limited",
             FailureReason::Timeout => "error.model_timeout",
@@ -161,6 +163,8 @@ impl Translator {
             FailureReason::InvalidRequest
             | FailureReason::UnsupportedProtocol
             | FailureReason::Rejected => "error.action_configuration",
+            FailureReason::ChatgptLogin => "chatgpt.reauthorize",
+            FailureReason::ChatgptLimit => "error.action_chatgpt_limit",
             FailureReason::Authentication => "error.action_authentication",
             FailureReason::RateLimited => "error.action_rate_limited",
             FailureReason::Timeout | FailureReason::Unavailable | FailureReason::Connection => {

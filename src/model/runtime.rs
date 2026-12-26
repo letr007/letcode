@@ -498,6 +498,12 @@ impl ModelRuntime {
         let encode = |input: &ModelRequestInput| {
             let request = route.binding.prepare_request(input)?;
             match decorator {
+                Some(_) if route.chatgpt.is_some() => Err(ModelFailure::new(
+                    FailurePhase::Prepare,
+                    FailureKind::InvalidRequest,
+                )
+                .with_code("chatgpt_fake_unsupported")
+                .with_detail("Disable /fake for ChatGPT plan requests")),
                 Some(decorator) => decorator.decorate(&route.protocol_id, request),
                 None => Ok(request),
             }
@@ -704,7 +710,22 @@ impl ModelRuntime {
         observer: &mut dyn ModelEventObserver<E>,
         accumulator: &mut AttemptAccumulator,
     ) -> Result<ModelAttemptResult, ModelAttemptError<E>> {
-        let route = request.route;
+        let authorized;
+        let route = if let Some(account) = &request.route.chatgpt {
+            let token = account
+                .access_token()
+                .await
+                .map_err(|error| ModelAttemptFailure {
+                    failure: super::chatgpt::request_failure(error),
+                    partial: Box::new(ModelAttemptSnapshot::default()),
+                })?;
+            let mut route = request.route.clone();
+            route.auth.credential = Some(token);
+            authorized = route;
+            &authorized
+        } else {
+            request.route
+        };
         let owned_secrets = route_error_secrets(route);
         let secret_refs = owned_secrets.iter().map(String::as_str).collect::<Vec<_>>();
         let response_mode = request.wire.response_mode;
@@ -724,6 +745,9 @@ impl ModelRuntime {
                 .binding
                 .decode_http_error(status, detail.as_bytes(), retry_hint)
                 .unwrap_or_else(|| http_status_failure(status, retry_hint));
+            if route.chatgpt.is_some() && status == 401 {
+                failure = failure.with_code("chatgpt_auth");
+            }
             if !detail.is_empty() && failure.detail().is_empty() {
                 failure = failure.with_detail_redacted(detail, &secret_refs);
             }

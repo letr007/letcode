@@ -12,10 +12,25 @@ import {
   parseKvMap,
 } from "../src/components/advancedConfigFields.ts";
 import {
+  chatGptStatus,
   createReasoningFields,
+  providerDisplayName,
   editReasoningFields,
   hasConfiguredModel,
 } from "../src/components/providerModelConfig.ts";
+
+test("provider cards show the sign-in of the bound account only", () => {
+  const accounts = [
+    { id: "first", label: "Personal", signed_in: true },
+    { id: "second", label: "Work", signed_in: false },
+  ];
+  assert.deepEqual(chatGptStatus("first", accounts), { key: "chatgpt.signed_in", label: "Personal" });
+  assert.deepEqual(chatGptStatus("second", accounts), { key: "chatgpt.signed_out" });
+  assert.equal(chatGptStatus(undefined, accounts), undefined);
+  assert.equal(chatGptStatus("first", null).key, "chatgpt.status_unknown");
+  assert.equal(providerDisplayName("chatgpt-2"), "ChatGPT-2");
+  assert.equal(providerDisplayName("chatgpt-proxy"), "chatgpt-proxy");
+});
 
 test("editing an already-disabled model leaves explicit reasoning settings untouched", () => {
   assert.deepEqual(

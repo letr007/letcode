@@ -940,6 +940,8 @@ pub(crate) struct ProviderModelConfigView {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ProviderConfigView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chatgpt_account: Option<String>,
     pub name: String,
     pub protocol: Option<String>,
     pub base_url: String,
@@ -1067,8 +1069,15 @@ pub(crate) struct UpdateConfigRequest {
     pub edits: ConfigEdits,
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct ChatGptProviderRequest {
+    pub account: String,
+    pub model: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct ConfigEdits {
+    pub add_chatgpt: Option<ChatGptProviderRequest>,
     #[serde(default)]
     pub active_provider: Option<String>,
     #[serde(default)]

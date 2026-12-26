@@ -29,6 +29,7 @@ use super::input::{
     InputAction, apply_edit_action, map_key_event, map_mouse_event, map_paste_event,
 };
 use super::preferences::TuiPreferences;
+use super::presentation::provider_display_name;
 use super::render;
 use super::slash::{SlashCommandEntry, matching_completion_commands};
 use super::state::{
@@ -255,6 +256,7 @@ pub struct TuiRuntime {
     config_path: Option<PathBuf>,
     config_draft: Option<toml_edit::DocumentMut>,
     config_draft_baseline: Option<crate::configuration::ConfigDocument>,
+    chatgpt: super::chatgpt::Flow,
     config_import:
         Option<tokio::task::JoinHandle<Result<Vec<crate::model::provider_models::RemoteModel>>>>,
 }
@@ -316,6 +318,7 @@ impl TuiRuntime {
             config_draft: None,
             config_draft_baseline: None,
             config_import: None,
+            chatgpt: Default::default(),
         }
     }
 
@@ -556,6 +559,7 @@ impl TuiRuntime {
         self.poll_session_delete();
         self.poll_usage_stats();
         self.poll_config_import();
+        self.chatgpt.poll(&mut self.state);
         self.poll_update_check();
         self.poll_session_archive_pass();
         self.poll_git_branch();
@@ -1692,6 +1696,29 @@ impl TuiRuntime {
     }
 
     pub fn handle_input_action(&mut self, action: InputAction) -> Result<Option<SessionCommand>> {
+        if self.state.chatgpt.is_some() && !matches!(action, InputAction::Tick) {
+            let cancel = matches!(action, InputAction::DialogCancel);
+            if let Some((id, model)) = self.chatgpt.handle(&mut self.state, action) {
+                let mut provider = String::new();
+                let result = self.edit_config_document(|doc| {
+                    provider = crate::configuration::add_chatgpt_provider(doc, &id, &model)?;
+                    Ok(())
+                });
+                match result {
+                    Ok(()) => self.enter_config_table(vec!["providers".into(), provider]),
+                    Err(error) => self.report_config_save_failure(error),
+                }
+            } else if cancel
+                && self
+                    .state
+                    .dialog()
+                    .is_some_and(|d| d.kind == DialogKind::ConfigEditor)
+            {
+                self.refresh_config_dialog();
+            }
+            return Ok(None);
+        }
+
         if !matches!(
             action,
             InputAction::Interrupt

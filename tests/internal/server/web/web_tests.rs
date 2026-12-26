@@ -6188,6 +6188,37 @@ async fn provider_models_resolve_unsaved_drafts_and_import_selection() {
     let fresh = &config.providers["fresh"];
     assert_eq!(fresh.default_model, "beta");
     assert_eq!(fresh.models.keys().collect::<Vec<_>>(), ["alpha", "beta"]);
+
+    for edit in [
+        json!({"add_chatgpt":{"account":"test-account","model":"first"}}),
+        json!({"upsert_provider":{
+            "name":"chatgpt","base_url":"https://api.openai.com/v1",
+            "default_model":"first","import_models":["first","org/second","org-second"]
+        }}),
+    ] {
+        let mut patch = edit;
+        patch["revision"] = json!(config_revision(&client, &server, &token).await);
+        client
+            .patch(format!("{server}/v1/config"))
+            .bearer_auth(&token)
+            .json(&patch)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let config = crate::configuration::AppConfig::load_from_path(&path).unwrap();
+    let chatgpt = &config.runtime_catalog.providers["chatgpt"];
+    assert_eq!(chatgpt.default_model, "first");
+    assert_eq!(chatgpt.chatgpt.as_ref().unwrap().id, "test-account");
+    assert_eq!(chatgpt.models.len(), 3);
+    assert!(
+        chatgpt
+            .models
+            .values()
+            .any(|model| model.model_override == "org/second")
+    );
     server_task.abort();
     upstream_task.abort();
 }

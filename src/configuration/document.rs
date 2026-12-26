@@ -142,7 +142,52 @@ pub(crate) fn initialize_config(
     config_text.push_str(&toml_string(model));
     config_text.push('\n');
 
-    AppConfig::load_from_str_at_path(path, &config_text)
+    install_initial_config(path, &config_text)
+}
+
+pub(crate) fn initialize_chatgpt(path: &Path, account: &str, model: &str) -> Result<()> {
+    let mut doc = toml_edit::DocumentMut::new();
+    doc["config_version"] = toml_edit::value(1);
+    doc["active_provider"] = toml_edit::value("chatgpt");
+    add_chatgpt_provider(&mut doc, account, model)?;
+    install_initial_config(path, &format!("{CONFIG_SCHEMA_COMMENT}\n\n{doc}"))
+}
+
+pub(crate) fn add_chatgpt_provider(
+    doc: &mut toml_edit::DocumentMut,
+    account: &str,
+    model: &str,
+) -> Result<String> {
+    if model.trim().is_empty() {
+        bail!("Model cannot be empty")
+    }
+    let provider = doc.get("providers");
+    let mut name = "chatgpt".to_string();
+    let mut n = 2;
+    while provider.is_some_and(|table| table.get(&name).is_some()) {
+        name = format!("chatgpt-{n}");
+        n += 1;
+    }
+    let remote = crate::model::provider_models::RemoteModel {
+        id: model.into(),
+        display_name: None,
+    };
+    let key = remote.config_key(&mut Default::default());
+    let mut table = toml_edit::Table::new();
+    table["protocol"] = toml_edit::value("responses");
+    table["base_url"] = toml_edit::value(crate::model::chatgpt::API);
+    table["model"] = toml_edit::value(&key);
+    table["auth"]["type"] = toml_edit::value("openai-oauth");
+    table["auth"]["account"] = toml_edit::value(account);
+    if key != model {
+        table["models"][&key]["model_override"] = toml_edit::value(model);
+    }
+    super::set_config_item(doc, &["providers", &name], toml_edit::Item::Table(table))?;
+    Ok(name)
+}
+
+fn install_initial_config(path: &Path, config_text: &str) -> Result<()> {
+    AppConfig::load_from_str_at_path(path, config_text)
         .context("generated setup configuration is invalid")?;
 
     let parent = path.parent().unwrap_or_else(|| Path::new("."));

@@ -323,7 +323,7 @@ fn build_engine_config(
             .flat_map(|(provider_name, provider)| {
                 provider.models.keys().map(move |model| {
                     let route = configuration::ModelRoute::new(provider_name, model);
-                    (route.display_name(), !provider.api_key.trim().is_empty())
+                    (route.display_name(), provider.has_credentials())
                 })
             })
             .collect(),

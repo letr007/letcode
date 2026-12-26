@@ -369,7 +369,7 @@ impl ProviderTransport {
 
         let mut request = self.client.request(method, url);
         match auth.scheme {
-            AuthScheme::Bearer => {
+            AuthScheme::Bearer | AuthScheme::OpenaiOauth => {
                 request = request.header(
                     reqwest::header::AUTHORIZATION,
                     format!("Bearer {credential}"),

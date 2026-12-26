@@ -1,4 +1,19 @@
 use crate::agent::is_subagent_tool_name;
+use std::borrow::Cow;
+
+pub(crate) fn provider_display_name(key: &str) -> Cow<'_, str> {
+    match key {
+        "chatgpt" => Cow::Borrowed("ChatGPT"),
+        _ if key
+            .strip_prefix("chatgpt-")
+            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n >= 2)) =>
+        {
+            Cow::Owned(key.replacen("chatgpt", "ChatGPT", 1))
+        }
+        _ => Cow::Borrowed(key),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolPresentation {
     Hidden,

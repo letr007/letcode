@@ -57,6 +57,7 @@ pub struct ResolvedProvider {
     pub reviewer: Option<ProviderReviewerBackend>,
     pub default_model: String,
     pub retry: Option<RuntimeRetryConfig>,
+    pub(crate) chatgpt: Option<super::chatgpt::Account>,
     pub auth: RuntimeAuthConfig,
     pub endpoint: String,
     pub jev_endpoint: Option<String>,
@@ -103,14 +104,18 @@ impl ResolvedProvider {
             let (endpoint, endpoint_query) = config
                 .endpoints
                 .endpoint_for(&protocol, adapter.default_endpoint_path())?;
-            let binding_flavor = protocol_variant(&settings)
-                .map_err(|reason| RuntimeConfigError::InvalidValue {
-                    field: format!(
-                        "providers.{name}.models.{model_name}.protocol_settings.variant"
-                    ),
-                    reason,
-                })?
-                .unwrap_or_else(|| adapter.default_variant(&model_override));
+            let binding_flavor = if config.chatgpt.is_some() {
+                BindingFlavor::new("chatgpt").expect("built-in flavor")
+            } else {
+                protocol_variant(&settings)
+                    .map_err(|reason| RuntimeConfigError::InvalidValue {
+                        field: format!(
+                            "providers.{name}.models.{model_name}.protocol_settings.variant"
+                        ),
+                        reason,
+                    })?
+                    .unwrap_or_else(|| adapter.default_variant(&model_override))
+            };
             let capabilities: RouteCapabilities = model.capabilities.clone().into();
             let declared_generation = model.capabilities.declared_generation();
             let binding = adapter
@@ -206,6 +211,7 @@ impl ResolvedProvider {
                     binding_flavor,
                     protocol_id: protocol.clone(),
                     endpoint: endpoint.clone(),
+                    chatgpt: config.chatgpt.clone(),
                     auth: auth.clone(),
                     headers: config.headers.clone(),
                     query: merge_query(&config.query, &endpoint_query, name, model_name)?,
@@ -253,6 +259,7 @@ impl ResolvedProvider {
             reviewer: config.reviewer,
             default_model: config.default_model.clone().unwrap_or_default(),
             retry: config.retry.clone(),
+            chatgpt: config.chatgpt.clone(),
             auth: auth.clone(),
             endpoint: config.endpoints.base_url.clone(),
             jev_endpoint,
@@ -281,6 +288,7 @@ pub struct ResolvedModelRoute {
     pub binding_flavor: BindingFlavor,
     pub protocol_id: ProtocolId,
     pub endpoint: String,
+    pub(crate) chatgpt: Option<super::chatgpt::Account>,
     pub auth: RuntimeAuthConfig,
     pub headers: BTreeMap<String, String>,
     pub query: BTreeMap<String, String>,
