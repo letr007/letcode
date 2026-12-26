@@ -411,6 +411,16 @@ async fn ensure_session_id_in_workspace(
     state: &AppState,
     session_id: &str,
 ) -> Result<(), ApiError> {
+    let mut components = Path::new(session_id).components();
+    if session_id.contains('/')
+        || session_id.contains('\\')
+        || !matches!(components.next(), Some(std::path::Component::Normal(_)))
+        || components.next().is_some()
+    {
+        return Err(ApiError::bad_request(
+            "session_id must be a single path component",
+        ));
+    }
     if session_id == "current" {
         return Ok(());
     }

@@ -1966,6 +1966,49 @@ async fn delete_session_selected_skills_mcp_tools_and_missing_history_404() {
 }
 
 #[tokio::test]
+async fn session_routes_reject_encoded_path_separators() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let outside_transcript = h._tmp.path().join("outside.jsonl");
+    let record = serde_json::to_string(&TranscriptRecord {
+        session_id: "outside".into(),
+        sequence: 1,
+        timestamp_ms: 100,
+        context_branch_id: None,
+        event: TranscriptEvent::UserMessage {
+            content: UserMessageContent::from("outside transcript content"),
+        },
+    })
+    .unwrap();
+    std::fs::write(&outside_transcript, format!("{record}\n")).unwrap();
+
+    let messages = client
+        .get(format!("{}/v1/sessions/..%2Foutside/messages", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(messages.status(), StatusCode::BAD_REQUEST);
+
+    let backslash = client
+        .get(format!("{}/v1/sessions/..%5Coutside/messages", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(backslash.status(), StatusCode::BAD_REQUEST);
+
+    let delete = client
+        .delete(format!("{}/v1/sessions/..%2Foutside", h.base_url))
+        .bearer_auth(&h.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete.status(), StatusCode::BAD_REQUEST);
+    assert!(outside_transcript.is_file());
+}
+
+#[tokio::test]
 async fn redacted_transcript_and_session_title_are_restored_in_web_api() {
     let h = TestHarness::start(Vec::new(), false, 5).await;
     let client = h.client();
