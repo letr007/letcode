@@ -11,6 +11,7 @@ use crate::frontend::tui::{
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkinState {
     pub sidebar: Sidebar,
+    pub(super) folio: super::folio::Margin,
     pub welcome_logo: Rect,
     pub welcome_intro_started_at: Option<Instant>,
 }
@@ -18,12 +19,14 @@ pub struct SkinState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkinAction {
     Sidebar(SidebarAction),
+    TurnPage,
     ReplayWelcomeIntro,
 }
 
 impl SkinState {
     pub fn reset_geometry(&mut self) {
         self.sidebar.reset_geometry();
+        self.folio.reset_geometry();
         self.welcome_logo = Rect::default();
     }
 
@@ -34,6 +37,11 @@ impl SkinState {
     ) -> Option<(String, &'static str)> {
         match action {
             SkinAction::Sidebar(action) => self.sidebar.apply(action, session_id),
+            SkinAction::TurnPage => {
+                self.folio.turn_page();
+                self.sidebar.reset_geometry();
+                None
+            }
             SkinAction::ReplayWelcomeIntro => {
                 self.welcome_intro_started_at = Some(Instant::now());
                 None
@@ -43,10 +51,13 @@ impl SkinState {
 }
 
 pub fn mouse_action(state: &TuiState, mouse: MouseEvent) -> Option<SkinAction> {
-    if state.sidebar_available(state.last_terminal_width)
-        && let Some(action) = state.skin.sidebar.map_mouse_event(mouse)
-    {
-        return Some(SkinAction::Sidebar(action));
+    if state.sidebar_available(state.last_terminal_width) {
+        if state.skin.folio.tab_clicked(mouse) {
+            return Some(SkinAction::TurnPage);
+        }
+        if let Some(action) = state.skin.sidebar.map_mouse_event(mouse) {
+            return Some(SkinAction::Sidebar(action));
+        }
     }
     if mouse.kind == MouseEventKind::Down(MouseButton::Left)
         && state

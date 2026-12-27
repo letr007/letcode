@@ -102,6 +102,7 @@ fn ensure_bundled_themes_seeds_missing_only() {
             "catppuccin-latte",
             "catppuccin-macchiato",
             "catppuccin-mocha",
+            "folio",
             "github-dark",
             "github-light",
             "gruvbox-light",

@@ -159,13 +159,22 @@ pub struct Skin {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Workspace {
+    pub page: Page,
     pub sidebar: SidebarSide,
     pub status: StatusPosition,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Standard,
+    Folio,
 }
 
 impl Skin {
     pub const DEFAULT: Self = Self {
         workspace: Workspace {
+            page: Page::Standard,
             sidebar: SidebarSide::Right,
             status: StatusPosition::Bottom,
         },
@@ -197,6 +206,7 @@ impl Skin {
             "default" => Some(Self::DEFAULT),
             "wireframe" => Some(Self::WIREFRAME),
             "tidy" => Some(Self::TIDY),
+            "folio" => Some(super::folio::SKIN),
             "left-sidebar" => Some(Self {
                 workspace: Workspace {
                     sidebar: SidebarSide::Left,

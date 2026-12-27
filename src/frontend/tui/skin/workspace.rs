@@ -1,4 +1,4 @@
-use super::Workspace;
+use super::{Workspace, folio, style::Page};
 use crate::frontend::tui::{
     components::{composer, dialog, footer, layout, sidebar, slash_panel, transcript},
     render::{render_dashboard, render_pending_question, render_transcript_toast, render_welcome},
@@ -15,8 +15,28 @@ impl Workspace {
         area: Rect,
         theme: Theme,
     ) {
-        let regions =
-            layout::split_sidebar_layout(area, state.sidebar_available(area.width), self.sidebar);
+        match self.page {
+            Page::Standard => {
+                let regions = layout::split_sidebar_layout(
+                    area,
+                    state.sidebar_available(area.width),
+                    self.sidebar,
+                );
+                self.render_page(frame, state, area, theme, regions, footer::render_footer);
+            }
+            Page::Folio => folio::render(frame, state, area, theme),
+        }
+    }
+
+    pub(super) fn render_page(
+        self,
+        frame: &mut Frame<'_>,
+        state: &mut TuiState,
+        area: Rect,
+        theme: Theme,
+        regions: layout::SidebarLayout,
+        render_status: impl FnOnce(&mut Frame<'_>, &TuiState, Rect, Theme),
+    ) {
         let workspace = layout::workspace_area(regions.main);
         if workspace.height <= 1 {
             let row = if workspace.height == 0 {
@@ -24,17 +44,21 @@ impl Workspace {
             } else {
                 workspace
             };
-            footer::render_footer(frame, state, row, theme);
+            render_status(frame, state, row, theme);
             return;
         }
 
-        if state.show_dashboard() {
+        let dashboard = state.show_dashboard();
+        let status = if dashboard {
             let (body, status) = self.status.split(workspace);
             render_dashboard(frame, state, body, theme);
-            footer::render_footer(frame, state, status, theme);
-            render_transcript_toast(frame, state, workspace, theme);
+            status
         } else {
-            self.render_session(frame, state, workspace, theme);
+            self.render_session(frame, state, workspace, theme)
+        };
+        render_status(frame, state, status, theme);
+        if dashboard {
+            render_transcript_toast(frame, state, workspace, theme);
         }
         if let Some(sidebar_area) = regions.sidebar {
             sidebar::render_sidebar(frame, state, sidebar_area, theme);
@@ -48,7 +72,7 @@ impl Workspace {
         state: &mut TuiState,
         workspace: Rect,
         theme: Theme,
-    ) {
+    ) -> Rect {
         let metrics = layout::workspace_metrics(
             workspace,
             composer::measure(state, workspace, theme),
@@ -69,6 +93,6 @@ impl Workspace {
         } else {
             composer::render_composer(frame, state, input, theme);
         }
-        footer::render_footer(frame, state, status, theme);
+        status
     }
 }

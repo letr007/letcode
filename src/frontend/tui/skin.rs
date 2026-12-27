@@ -1,3 +1,4 @@
+mod folio;
 mod interaction;
 mod style;
 mod workspace;
