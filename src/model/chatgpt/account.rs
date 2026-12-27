@@ -4,6 +4,7 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -104,23 +105,27 @@ pub(crate) fn profiles(dir: &Path) -> Result<Vec<Profile>> {
         .collect())
 }
 
+fn uuid(mut bytes: [u8; 16], version: u8) -> String {
+    bytes[6] = (bytes[6] & 15) | (version << 4);
+    bytes[8] = (bytes[8] & 63) | 128;
+    let raw = format!("{:032x}", u128::from_be_bytes(bytes));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &raw[..8],
+        &raw[8..12],
+        &raw[12..16],
+        &raw[16..20],
+        &raw[20..]
+    )
+}
+
 pub(super) async fn host_id(dir: &Path) -> Result<String> {
     let _lock = lock(dir).await?;
     let mut store = Store::read(dir)?;
     if store.host_id.is_empty() {
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("chatgpt.random"))?;
-        bytes[6] = (bytes[6] & 15) | 64;
-        bytes[8] = (bytes[8] & 63) | 128;
-        let raw = format!("{:032x}", u128::from_be_bytes(bytes));
-        store.host_id = format!(
-            "urn:uuid:{}-{}-{}-{}-{}",
-            &raw[..8],
-            &raw[8..12],
-            &raw[12..16],
-            &raw[16..20],
-            &raw[20..]
-        );
+        store.host_id = format!("urn:uuid:{}", uuid(bytes, 4));
         store.save(dir)?;
     }
     Ok(store.host_id)
@@ -148,6 +153,13 @@ impl Account {
             dir: dir.to_owned(),
             id: id.into(),
         }
+    }
+
+    pub(super) fn session_id(&self, session: &str) -> String {
+        let digest = Sha256::digest(format!("letcode:chatgpt:{}\0{session}", self.id));
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        uuid(bytes, 8)
     }
 
     pub(super) async fn save_login(&self, identity: Identity, tokens: Tokens) -> Result<Profile> {

@@ -32,8 +32,10 @@ pub trait ModelTransport: Send + Sync {
     ) -> Result<super::TransportResponse, ModelFailure>;
 }
 
-#[derive(Clone, Default)]
-pub struct ResolvedProviderTransport;
+#[derive(Default)]
+pub struct ResolvedProviderTransport {
+    chatgpt: Option<super::chatgpt::TurnRouting>,
+}
 
 struct TurnLocalResponsesTransport {
     session: Arc<tokio::sync::Mutex<Option<crate::model::websocket::TurnLocalWsSession>>>,
@@ -84,7 +86,7 @@ impl ModelTransport for TurnLocalResponsesTransport {
             // The request keeps the headers it was prepared with, so a
             // request decorator that targeted the WebSocket path has its
             // headers ride this HTTP fallback as well.
-            return ResolvedProviderTransport
+            return ResolvedProviderTransport::default()
                 .send_prepared(route, request)
                 .await;
         }
@@ -322,10 +324,18 @@ impl ModelTransport for ResolvedProviderTransport {
             .fold(builder, |builder, (name, value)| {
                 builder.header(name, value)
             });
-        route
+        let builder = match &self.chatgpt {
+            Some(routing) => routing.apply(builder),
+            None => builder,
+        };
+        let mut response = route
             .transport
             .send(builder.body(request.body.clone()), &route.auth)
-            .await
+            .await?;
+        if let Some(routing) = &self.chatgpt {
+            routing.capture(&mut response);
+        }
+        Ok(response)
     }
 }
 
@@ -479,7 +489,7 @@ pub struct ModelRuntime {
 
 impl Default for ModelRuntime {
     fn default() -> Self {
-        Self::new(Arc::new(ResolvedProviderTransport))
+        Self::new(Arc::new(ResolvedProviderTransport::default()))
     }
 }
 

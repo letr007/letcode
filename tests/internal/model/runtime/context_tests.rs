@@ -38,7 +38,7 @@ websocket = {enabled}
         .unwrap();
         let route = config.route("aggregator", model).unwrap();
         assert_eq!(
-            ModelTurnContext::new(route, None).responses.is_some(),
+            ModelTurnContext::new(route, None, None).responses.is_some(),
             expected,
             "protocol={protocol}, websocket={enabled}, model={model}, wire_model={}",
             route.model_override,

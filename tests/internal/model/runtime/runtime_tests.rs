@@ -184,6 +184,70 @@ fn local_responses_request(route: &ResolvedModelRoute) -> PreparedHttpRequest {
     route.binding.prepare_request(&input).unwrap()
 }
 
+#[tokio::test]
+async fn chatgpt_http_routes_by_session_and_keeps_server_state_within_one_turn() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut route = route_for_local_server(listener.local_addr().unwrap());
+    route.websocket = false;
+    let request = local_responses_request(&route);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let app = axum::Router::new().route(
+        "/responses",
+        axum::routing::post(move |headers: axum::http::HeaderMap| async move {
+            let state = if headers.contains_key("x-codex-turn-state") {
+                "next"
+            } else {
+                "first"
+            };
+            tx.send(headers).unwrap();
+            ([("x-codex-turn-state", state)], "ok")
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    async fn send(turn: &ModelTurnContext<'_>, request: &PreparedHttpRequest) {
+        let response = turn
+            .runtime
+            .transport
+            .send_prepared(turn.route, request)
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        drain_response(response).await;
+    }
+
+    let ordinary = ModelTurnContext::new(&route, None, Some("a"));
+    send(&ordinary, &request).await;
+    let headers = rx.recv().await.unwrap();
+    assert!(!headers.contains_key("session-id"));
+    assert!(!headers.contains_key("x-codex-turn-state"));
+
+    route.chatgpt = Some(crate::model::chatgpt::Account::new(
+        std::path::Path::new("."),
+        "test",
+    ));
+    let turn = ModelTurnContext::new(&route, None, Some("a"));
+    send(&turn, &request).await;
+    let first = rx.recv().await.unwrap();
+    let id = &first["session-id"];
+    assert_ne!(id, "a");
+    assert!(!first.contains_key("x-codex-turn-state"));
+    for _ in 0..2 {
+        send(&turn, &request).await;
+        let headers = rx.recv().await.unwrap();
+        assert_eq!(&headers["session-id"], id);
+        assert_eq!(headers["x-codex-turn-state"], "first");
+    }
+    for session in ["a", "b"] {
+        let next = ModelTurnContext::new(&route, None, Some(session));
+        send(&next, &request).await;
+        let headers = rx.recv().await.unwrap();
+        assert_eq!(headers["session-id"] == id, session == "a");
+        assert!(!headers.contains_key("x-codex-turn-state"));
+    }
+    server.abort();
+}
+
 #[test]
 fn accumulator_separates_reasoning_summary_parts() {
     let mut accumulator = AttemptAccumulator::default();
@@ -987,7 +1051,7 @@ tools = true
             "look something up",
             serde_json::json!({"type":"object","additionalProperties":false}),
         )];
-        let mut context = ModelTurnContext::new(&route, None);
+        let mut context = ModelTurnContext::new(&route, None, None);
         let mut driver = TestDriver {
             assistant_frontier: Some(1),
             sources: HashMap::from([(

@@ -155,7 +155,11 @@ where
                 agent.apply_delivered_results(&updates.results)?;
             }
         }
-        let context = ModelTurnContext::new(&route, agent.fake_context_for(&route.protocol_id));
+        let context = ModelTurnContext::new(
+            &route,
+            agent.fake_context_for(&route.protocol_id),
+            agent.session_id(),
+        );
         let mut driver = AgentTurnDriver::new(
             agent,
             route.clone(),

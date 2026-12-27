@@ -36,7 +36,11 @@ pub(crate) struct ModelPromptSource {
 }
 
 impl<'route> ModelTurnContext<'route> {
-    pub(crate) fn new(route: &'route ResolvedModelRoute, fake: Option<FakeRequestContext>) -> Self {
+    pub(crate) fn new(
+        route: &'route ResolvedModelRoute,
+        fake: Option<FakeRequestContext>,
+        session_id: Option<&str>,
+    ) -> Self {
         let responses = (route.protocol_id.as_str() == "responses" && route.websocket).then(|| {
             ResponsesContext {
                 transport: Arc::new(TurnLocalResponsesTransport::new()),
@@ -44,10 +48,16 @@ impl<'route> ModelTurnContext<'route> {
                 assistant_frontier: None,
             }
         });
-        let runtime = responses
-            .as_ref()
-            .map(|context| ModelRuntime::new(context.transport.clone()))
-            .unwrap_or_default();
+        let runtime = if let Some(context) = &responses {
+            ModelRuntime::new(context.transport.clone())
+        } else {
+            let chatgpt = route
+                .chatgpt
+                .as_ref()
+                .zip(session_id)
+                .map(|(account, id)| crate::model::chatgpt::TurnRouting::new(account, id));
+            ModelRuntime::new(Arc::new(super::ResolvedProviderTransport { chatgpt }))
+        };
         let decorator = fake.and_then(|context| {
             FakeRequestDecorator::new(
                 context.profile(),

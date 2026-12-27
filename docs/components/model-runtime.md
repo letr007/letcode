@@ -26,6 +26,8 @@ Model 定义请求的[语义输入](request-building.md#语义输入与协议绑
 
 Model 提供回合级上下文，Session 在回合开始时取得并持有它。每次迭代中，Agent 借用这份上下文调用 Model。Model 管理其中的连接和请求续接状态。
 
+使用 ChatGPT OAuth 时，Model 根据账号和会话生成 `session-id` 请求头。同一会话跨回合复用这个标识。Model 保存本回合收到的首个非空 `x-codex-turn-state`，只在本回合的后续请求和重试中回传。
+
 以 Responses WebSocket 为例，同一回合内的后续请求可以复用连接。满足续接条件时，Model 使用上次响应的标识发送增量输入。流式响应中断后，Model 清除本次续接状态。若 Session 决定恢复，下一次迭代发送完整输入。
 
 回合正常结束、失败或取消时，Session 在迭代清理完成后释放回合级上下文。关闭会话时，Session 按同一流程清理当前回合。

@@ -97,7 +97,7 @@ async fn output_duration_measures_full_attempt_through_hidden_reasoning_and_shor
     );
     driver
         .prepare_iteration(
-            &ModelTurnContext::new(&route, None),
+            &ModelTurnContext::new(&route, None, None),
             &mut AgentTurnContext::default(),
             0,
         )
@@ -198,7 +198,7 @@ async fn retry_attempt_measures_only_the_succeeding_attempt_duration() {
     );
     driver
         .prepare_iteration(
-            &ModelTurnContext::new(&route, None),
+            &ModelTurnContext::new(&route, None, None),
             &mut AgentTurnContext::default(),
             0,
         )
