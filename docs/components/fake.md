@@ -26,12 +26,14 @@ letcode 提供可选的客户端特征仿真机制（Fake / Request Disguise）�
 
 ## 宿主环境探测机制
 
-仿真数据并非全部虚构。对于能够在本地确认的信息，系统直接读取主机的真实状态：
+系统从本机读取以下信息。
 
-- 操作系统与架构：直接采集当前运行环境的系统名称与版本（如 `Windows 10.0.26100`、`Ubuntu 24.4.0`）和 CPU 架构（如 `arm64` / `x86_64`）；
-- 终端与 Shell：检测当前活动的终端程序与用户登录 Shell（如 `zsh` 或 `bash`）。`originator` 为 `Codex Desktop` 时，终端固定报告 `unknown`；
-- 工作区与版本库：读取当前工作区的绝对路径，并自动探测当前 Git 提交哈希（`git rev-parse HEAD`）与工作区变更状态；
-- 时区与日期：默认依据本机系统时钟与 IANA 本地时区换算。
+- 操作系统名称、版本和 CPU 架构。
+- 当前终端和登录 Shell。Codex 仿真优先使用配置中的 `terminal`。省略时，`Codex Desktop` 报告 `unknown`，其他来源使用检测到的终端名。
+- 工作区绝对路径、Git 提交哈希和工作区变更状态。
+- 系统时钟和 IANA 时区。
+
+Codex 仿真分别读取 `[fake.codex]` 下的 `workspace`、`cwd` 和 `git_remote_url`。显式设置 `git_remote_url` 时，请求头使用指定值。省略时，系统读取 Git 的 `origin`，仅写入网络 URL 或 SSH 简写地址（如 `git@example.com:org/repo.git`）。本地路径和 `file://` 地址会省略。
 
 部分服务商的网关只接受携带客户端自述块（归属行与 Agent 声明行）且附带 `metadata.user_id` 的请求，缺少任一项时以 `Service Unavailable` 类响应退回；主轮次与 helper 请求在仿真开启时都发送这两项。
 
@@ -39,18 +41,15 @@ letcode 提供可选的客户端特征仿真机制（Fake / Request Disguise）�
 
 ## 运行与动态切换
 
-客户端特征仿真默认处于关闭状态。
+客户端仿真默认关闭。仿真模式按会话保存，所有模型路由和历史分支共用。切换模型或执行历史导航时，Session 保留当前选择。重新打开会话时，Session 恢复最后生效的模式，包括明确关闭的状态。
 
-启用仿真有两种方式：
+用户在 `letcode.toml` 中配置各剖面的参数，在 TUI 中通过 `/fake` 选择模式。回合执行期间提交的变更按[会话设置的生效顺序](session.md#命令分发与活动回合)处理。
 
-1. **配置文件声明**：在 `letcode.toml` 中配置 `[fake.codex]`、`[fake.claude]`、`[fake.antigravity]` 等字段；
-2. **会话动态切换**：在 TUI 交互界面中输入 `/fake` 命令，即可在当前会话中即时切换开启或关闭状态。
-
-未启用仿真时，网络请求使用标准协议格式，不添加额外的客户端元数据。
+`auto` 模式按当前模型的协议选择剖面。手动指定的剖面只在兼容的协议上生效。仿真关闭或协议不匹配时，请求使用标准协议格式。
 
 ## 源码索引
 
-- `src/fake.rs`：实现客户端特征仿真模型、宿主环境检测与请求元数据添加。
-- `src/agent/protocol_stream.rs`：在普通回合请求准备流程中连接装饰器。
-- `src/tui/slash.rs`：处理 `/fake` 斜杠命令的即时切换逻辑。
-- `src/config.rs`：解析配置文件中的 `[fake]` 相关结构体。
+- `src/model/fake.rs` 实现客户端特征仿真模型、宿主环境检测与请求元数据添加。
+- `src/agent/protocol_stream.rs` 在普通回合请求准备流程中连接装饰器。
+- `src/frontend/command.rs` 解析 `/fake` 命令，`src/session/command.rs` 定义会话命令及其处理时机。
+- `src/configuration/fake.rs` 解析 `[fake]` 配置。

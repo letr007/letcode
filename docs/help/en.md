@@ -153,7 +153,7 @@ Changing the mode clears those grants. A new session does not inherit them.
 - `/model` chooses a configured model. `/reasoning` chooses a supported effort.
 - `/display` changes thinking and tool display together.
 - `/panel`, `/scrollbar` and `/theme` adjust the interface.
-- `/redact` toggles request redaction.
+- `/redact` toggles redaction for newly written content. Each session applies the change in queue order.
 - `/language en` and `/language zh-CN` change the interface language.
 - `/mcp` browses MCP services and tools. `/skill` browses local skills.
 - `/config` opens the configuration editor. Field edits remain a draft until saved.

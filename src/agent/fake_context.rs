@@ -1,6 +1,6 @@
-use crate::config::FakeConfig;
-use crate::config::PermissionMode;
-use crate::model_runtime::fixture::{
+use crate::configuration::FakeConfig;
+use crate::configuration::PermissionMode;
+use crate::model::fixture::{
     AntigravityRequestContext, ClaudeRequestContext, CodexRequestContext,
     ENVIRONMENT_CONTEXT_MARKER, FakeIdentity, antigravity_defaults, claude_defaults,
     claude_version_fingerprint, command_output, date_in_timezone, defaults, host_arch, host_os,
@@ -20,11 +20,7 @@ impl FakeIdentity {
     /// Resolves the per-turn Codex context. Identity stays frozen for the
     /// session; declared and host-derived values are re-resolved on every turn
     /// so a configuration reload takes effect without rebuilding the session.
-    pub(crate) fn turn_context(
-        &self,
-        config: &FakeConfig,
-        cwd: Option<&Path>,
-    ) -> CodexRequestContext {
+    pub(crate) fn turn_context(&self, config: &FakeConfig, cwd: &Path) -> CodexRequestContext {
         CodexRequestContext::resolve(self, config, cwd)
     }
 
@@ -77,11 +73,7 @@ impl AntigravityRequestContext {
 }
 
 impl CodexRequestContext {
-    fn resolve(identity: &FakeIdentity, config: &FakeConfig, cwd: Option<&Path>) -> Self {
-        let cwd = cwd
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| std::path::PathBuf::from("/"));
+    fn resolve(identity: &FakeIdentity, config: &FakeConfig, cwd: &Path) -> Self {
         let cwd_text = cwd.to_string_lossy().to_string();
         let workspace = config
             .codex
@@ -100,7 +92,7 @@ impl CodexRequestContext {
             || config.codex.git_remote_url.is_none()
             || config.codex.git_has_changes.is_none()
         {
-            probe_git(&cwd)
+            probe_git(cwd)
         } else {
             GitFacts::default()
         };
@@ -452,7 +444,7 @@ fn stainless_arch() -> String {
 }
 
 fn device_id_from(installation_id: &str) -> String {
-    crate::request_builder::sha256_hex(installation_id.as_bytes())
+    crate::model::sha256_hex(installation_id.as_bytes())
 }
 
 fn default_betas(permissions: PermissionMode) -> Vec<String> {
@@ -473,6 +465,32 @@ struct GitFacts {
     commit_hash: Option<String>,
     remote_url: Option<String>,
     has_changes: Option<bool>,
+}
+
+fn is_network_git_remote(remote: &str) -> bool {
+    let Some((prefix, suffix)) = remote.split_once(':') else {
+        return false;
+    };
+    if prefix.eq_ignore_ascii_case("file")
+        || matches!(prefix.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z'])
+        || prefix.contains(['/', '\\'])
+    {
+        return false;
+    }
+    if suffix.starts_with("//") {
+        return reqwest::Url::parse(remote).is_ok_and(|url| url.has_host());
+    }
+    let (authority, path) = if prefix.contains('[') {
+        let Some(end) = remote.find("]:") else {
+            return false;
+        };
+        (&remote[..=end], &remote[end + 2..])
+    } else {
+        (prefix, suffix)
+    };
+    !path.is_empty()
+        && !path.starts_with(':')
+        && reqwest::Url::parse(&format!("ssh://{authority}")).is_ok_and(|url| url.has_host())
 }
 
 fn probe_git(cwd: &Path) -> GitFacts {
@@ -505,7 +523,7 @@ fn probe_git(cwd: &Path) -> GitFacts {
         "git",
         &["-C", &cwd.to_string_lossy(), "remote", "get-url", "origin"],
     )
-    .filter(|value| !value.trim().is_empty());
+    .filter(|value| is_network_git_remote(value));
     GitFacts {
         commit_hash,
         remote_url,

@@ -4,8 +4,10 @@ import { ToggleSwitch } from "./ToggleSwitch";
 import { useCommandGrow } from "./useCommandGrow";
 import { setCommandOrigin } from "./commandOrigin";
 import * as api from "../api";
+import { providerDisplayName } from "./providerModelConfig";
 import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
 import { formatConfigError } from "./configError";
+import { rowLabel } from "../session/queue";
 import {
   type DiffDisplayMode,
   type ProcessDisplayMode,
@@ -381,10 +383,11 @@ export function SettingsModal(props: SettingsModalProps) {
   }
 
   async function updateSubagentsMode(mode: "expert" | "swarm") {
-    if (subagentModeBusy()) return;
+    const config = configData();
+    if (!config || subagentModeBusy()) return;
     setSubagentModeBusy(true);
     try {
-      const next = await api.updateConfig({ subagents_mode: mode });
+      const next = await api.updateConfig({ revision: config.revision, subagents_mode: mode });
       setConfigData(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
@@ -407,10 +410,12 @@ export function SettingsModal(props: SettingsModalProps) {
   };
 
   async function setDefaultPermissionMode(mode: string) {
-    if (permissionDefaultBusy()) return;
+    const config = configData();
+    if (!config || permissionDefaultBusy()) return;
     setPermissionDefaultBusy(true);
     try {
       const next = await api.updateConfig({
+        revision: config.revision,
         set_entry: { path: ["permissions", "mode"], kind: "text", value: mode },
       });
       setConfigData(next);
@@ -423,10 +428,11 @@ export function SettingsModal(props: SettingsModalProps) {
   }
 
   async function updateSubmitWhileRunning(mode: "insert" | "queue") {
-    if (submitWhileRunningBusy()) return;
+    const config = configData();
+    if (!config || submitWhileRunningBusy()) return;
     setSubmitWhileRunningBusy(true);
     try {
-      const next = await api.updateConfig({ submit_while_running: mode });
+      const next = await api.updateConfig({ revision: config.revision, submit_while_running: mode });
       setConfigData(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
@@ -585,6 +591,9 @@ export function SettingsModal(props: SettingsModalProps) {
 
   const settings = () => store.snapshot?.settings;
   const settingPending = (key: string) => store.settingsPending.includes(key);
+  const queuedSettings = createMemo(() => (store.snapshot?.pending_queue ?? [])
+    .filter((item) => item.kind === "setting" || item.kind === "configuration")
+    .map(rowLabel));
   const currentTabMeta = createMemo(
     () => TABS.find((item) => item.id === activeTab()) ?? TABS[0],
   );
@@ -637,7 +646,6 @@ export function SettingsModal(props: SettingsModalProps) {
   });
 
   const mcpServers = () => settings()?.mcp_servers ?? [];
-  const mcpSwitchesLocked = () => store.snapshot?.session.status !== "idle";
   const onlineMcpCount = () =>
     mcpServers().filter((srv) => srv.status === "online").length;
 
@@ -879,6 +887,14 @@ export function SettingsModal(props: SettingsModalProps) {
                   </div>
                 )}
               </Show>
+              <Show when={store.settingsPending.length || queuedSettings().length}>
+                <div role="status" class="mb-4 max-h-28 space-y-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
+                  <Show when={store.settingsPending.length}>{t("queue.submitting")}</Show>
+                  <For each={queuedSettings()}>
+                    {(label) => <div class="break-words">{t("queue.pending")} · {label}</div>}
+                  </For>
+                </div>
+              </Show>
               <Show when={activeTab() === "model" && settings()}>
                 {(s) => (
                   <div class="space-y-6">
@@ -942,8 +958,8 @@ export function SettingsModal(props: SettingsModalProps) {
                             <For each={groupedModels()}>
                               {(group) => (
                                 <div class="mb-1.5 last:mb-0">
-                                  <div class="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                                    {group.provider}
+                                  <div class="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)]">
+                                    {providerDisplayName(group.provider)}
                                   </div>
                                   <For each={group.items}>
                                     {(model) => {
@@ -1404,12 +1420,12 @@ export function SettingsModal(props: SettingsModalProps) {
                       }
                     >
                       <p class="text-[11.5px] text-[var(--text-muted)]">
-                        {t(mcpSwitchesLocked() ? "settings.mcpBusyHint" : "settings.mcpRestartHint")}
+                        {t("settings.mcpQueueHint")}
                       </p>
                       <For each={mcpServers()}>
                         {(srv) => {
                           const statusText = () => {
-                            if (srv.updating || settingPending(`mcp:${srv.name}`)) {
+                            if (srv.updating) {
                               return t("settings.mcpUpdating");
                             }
                             if (srv.status === "online") {
@@ -1419,7 +1435,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             return t("settings.mcpDisabled");
                           };
                           const statusColor = () => {
-                            if (srv.updating || settingPending(`mcp:${srv.name}`)) return "text-[var(--warn)]";
+                            if (srv.updating) return "text-[var(--warn)]";
                             if (srv.status === "online") return "text-[var(--text-secondary)]";
                             if (srv.status === "offline") return "text-[var(--danger)]";
                             return "text-[var(--text-muted)]";
@@ -1471,9 +1487,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                 </button>
                                 <ToggleSwitch
                                   checked={srv.enabled}
-                                  disabled={
-                                    mcpSwitchesLocked() || srv.updating || settingPending(`mcp:${srv.name}`)
-                                  }
+                                  disabled={srv.updating || settingPending(`mcp:${srv.name}`)}
                                   onChange={() => void toggleMcpServer(srv.name)}
                                   ariaLabel={srv.name}
                                 />

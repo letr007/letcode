@@ -1,42 +1,19 @@
-//! Session lifecycle helpers shared by TUI and line CLI.
-//!
-//! Phase I covers **new-session transcript bootstrap** (create + start record +
-//! swap). Phase K adds **resume resolve/open** helpers (prefix match + load +
-//! open existing). Context-scope prepare/apply and rich restore projection
-//! remain with the frontend until SessionEngine owns them end-to-end.
-
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 
 use crate::agent::{Agent, PreparedPrimaryRoute};
-use crate::runtime_context::{RuntimeActiveContext, RuntimeSnapshot};
-use crate::session::archive::merged_session_summaries;
-use crate::session::context_scope::{apply_prepared_context_scope, prepare_context_scope};
-use crate::session::restore::project_runtime_restore_snapshot_with_children;
-use crate::transcript::transcript_projection::{RuntimeRestoreSnapshot, SessionContextCursor};
-use crate::transcript::{
-    ROOT_CONTEXT_BRANCH_ID, TranscriptRecorder, read_records, remove_empty_session_file,
-    resolve_session_id,
+use crate::event_store::archive::merged_session_summaries;
+use crate::event_store::{
+    ROOT_CONTEXT_BRANCH_ID, read_records, remove_empty_session_file, resolve_session_id,
 };
-
-static SESSIONS_DIR: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
-
-pub fn set_sessions_dir(path: PathBuf) {
-    if let Ok(mut guard) = SESSIONS_DIR.lock() {
-        *guard = Some(path);
-    }
-}
-
-pub(crate) fn configured_sessions_dir() -> Result<PathBuf> {
-    SESSIONS_DIR
-        .lock()
-        .map_err(|_| anyhow!("sessions dir lock poisoned"))?
-        .clone()
-        .ok_or_else(|| anyhow!("sessions directory is not configured"))
-}
+use crate::guidance::memory::MemorySnapshot;
+use crate::projection::runtime_context::{RuntimeActiveContext, RuntimeSnapshot};
+use crate::projection::{RuntimeRestoreSnapshot, SessionContextCursor};
+use crate::session::TranscriptRecorder;
+use crate::session::restore::project_runtime_restore_snapshot_with_children;
 
 /// Create a new on-disk session transcript and record the session-started event.
 pub fn bootstrap_new_transcript(
@@ -48,7 +25,7 @@ pub fn bootstrap_new_transcript(
     let recorded = (|| -> Result<()> {
         recorder.record_session_started(model.into())?;
         if let Some(workspace) = workspace {
-            recorder.record_session_workspace(crate::transcript::workspace_root(workspace))?;
+            recorder.record_session_workspace(crate::event_store::workspace_root(workspace))?;
         }
         Ok(())
     })();
@@ -96,21 +73,32 @@ pub fn cleanup_empty_session_file(path: PathBuf) -> Result<bool> {
 /// install via restore-snapshot.
 pub struct PreparedNewSession {
     pub session_id: String,
-    pub subagents_policy: crate::config::SubagentsConfig,
+    pub subagents_policy: crate::configuration::SubagentsConfig,
     pub recorder: TranscriptRecorder,
     pub snapshot: RuntimeRestoreSnapshot,
     pub runtime_context: RuntimeActiveContext,
+}
+
+#[cfg(test)]
+pub fn prepare_new_session_package(
+    sessions_dir: impl AsRef<Path>,
+    model: impl Into<String>,
+    workspace: Option<&Path>,
+    subagents_policy: &crate::configuration::SubagentsConfig,
+) -> Result<PreparedNewSession> {
+    prepare_new_session_with_settings(sessions_dir, model, workspace, subagents_policy, |_| Ok(()))
 }
 
 /// Bootstrap a new transcript and project its empty/root restore snapshot.
 ///
 /// Does not mutate the agent or live recorder. On failure after bootstrap, the
 /// new empty transcript file is removed.
-pub fn prepare_new_session_package(
+pub(super) fn prepare_new_session_with_settings(
     sessions_dir: impl AsRef<Path>,
     model: impl Into<String>,
     workspace: Option<&Path>,
-    subagents_policy: &crate::config::SubagentsConfig,
+    subagents_policy: &crate::configuration::SubagentsConfig,
+    record_settings: impl FnOnce(&mut TranscriptRecorder) -> Result<()>,
 ) -> Result<PreparedNewSession> {
     subagents_policy.validate()?;
     let sessions_dir = sessions_dir.as_ref();
@@ -121,6 +109,7 @@ pub fn prepare_new_session_package(
 
     let prepare_result = (|| -> Result<PreparedNewSession> {
         recorder.record_subagents_policy(subagents_policy)?;
+        record_settings(&mut recorder)?;
         let records = read_records(&new_path)?;
         let snapshot = project_runtime_restore_snapshot_with_children(
             session_id.clone(),
@@ -156,8 +145,8 @@ pub fn prepare_new_session_package(
 /// the caller cancels the outgoing session's subagents.
 pub struct PreparedNewSessionInstall {
     pub(crate) prepared: PreparedNewSession,
-    prepared_scope: crate::session::context_scope::PreparedContextScope,
     runtime_snapshot: RuntimeSnapshot,
+    memory_snapshot: Option<MemorySnapshot>,
     prepared_route: Option<PreparedPrimaryRoute>,
     old_path: PathBuf,
     new_path: PathBuf,
@@ -169,8 +158,8 @@ pub(crate) fn prepare_new_session_install_with_route(
     live: &Arc<Mutex<TranscriptRecorder>>,
     prepared: PreparedNewSession,
     prepared_route: Option<PreparedPrimaryRoute>,
+    memory_snapshot: Option<MemorySnapshot>,
 ) -> Result<PreparedNewSessionInstall> {
-    let prepared_scope = prepare_context_scope(&prepared.recorder)?;
     let runtime_snapshot =
         agent.validate_runtime_snapshot_restore(prepared.snapshot.snapshot.clone())?;
     agent.prepare_new_session_permission_reset()?;
@@ -182,8 +171,8 @@ pub(crate) fn prepare_new_session_install_with_route(
     let new_path = prepared.recorder.path().to_path_buf();
     Ok(PreparedNewSessionInstall {
         prepared,
-        prepared_scope,
         runtime_snapshot,
+        memory_snapshot,
         prepared_route,
         old_path,
         new_path,
@@ -203,11 +192,16 @@ impl PreparedNewSessionInstall {
     ///
     /// This contains no business-fallible operations. A poisoned lock or an
     /// invalid validated snapshot is an internal invariant violation.
-    pub(crate) fn commit(self, agent: &mut Agent, live: &Arc<Mutex<TranscriptRecorder>>) {
+    pub(crate) fn commit(
+        self,
+        agent: &mut Agent,
+        live: &Arc<Mutex<TranscriptRecorder>>,
+        cleanup_empty: bool,
+    ) {
         let Self {
             prepared,
-            prepared_scope,
             runtime_snapshot,
+            memory_snapshot,
             prepared_route,
             old_path,
             new_path,
@@ -217,11 +211,13 @@ impl PreparedNewSessionInstall {
         debug_assert_eq!(old_path_at_commit, old_path);
         agent.set_subagents_policy(prepared.subagents_policy);
         agent.install_new_session_runtime_snapshot(runtime_snapshot, prepared.snapshot.max_turn_id);
-        apply_prepared_context_scope(agent, prepared_scope);
+        agent.install_memory_snapshot(memory_snapshot);
         if let Some(prepared_route) = prepared_route {
             agent.apply_prepared_route(prepared_route);
         }
-        let _ = cleanup_replaced_empty_session(old_path, &new_path);
+        if cleanup_empty {
+            let _ = cleanup_replaced_empty_session(old_path, &new_path);
+        }
     }
 }
 
@@ -249,6 +245,10 @@ impl fmt::Display for ResolveSessionError {
 
 impl std::error::Error for ResolveSessionError {}
 
+pub(super) fn session_file_id(id: &str) -> bool {
+    Path::new(id).file_name() == Some(std::ffi::OsStr::new(id))
+}
+
 /// Resolve a unique session id under `sessions_dir` from a prefix query.
 ///
 /// Archived sessions are candidates like live ones, so a selection made from a
@@ -259,6 +259,11 @@ pub fn resolve_session_prefix(
 ) -> std::result::Result<String, ResolveSessionError> {
     if query.is_empty() {
         return Err(ResolveSessionError::EmptyQuery);
+    }
+    if !session_file_id(query) {
+        return Err(ResolveSessionError::NotFound {
+            query: query.to_owned(),
+        });
     }
     let sessions_dir = sessions_dir.as_ref();
     // Exact id (picker selection) must not pay for a full directory scan.
@@ -284,7 +289,7 @@ pub fn resolve_session_prefix(
 pub fn load_session_records(
     sessions_dir: impl AsRef<Path>,
     session_id: &str,
-) -> Result<Vec<crate::transcript::TranscriptRecord>> {
+) -> Result<Vec<crate::event_store::TranscriptRecord>> {
     read_records(sessions_dir.as_ref().join(format!("{session_id}.jsonl")))
 }
 
@@ -303,7 +308,7 @@ pub fn open_resume_transcript(
 pub fn open_resume_transcript_with_records(
     sessions_dir: impl AsRef<Path>,
     session_id: &str,
-    records: &[crate::transcript::TranscriptRecord],
+    records: &[crate::event_store::TranscriptRecord],
 ) -> Result<TranscriptRecorder> {
     TranscriptRecorder::open_existing_with_records(sessions_dir.as_ref(), session_id, records)
 }
@@ -319,5 +324,5 @@ pub fn cleanup_replaced_empty_session(old_path: PathBuf, new_path: &Path) -> Res
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/lifecycle/integration_tests.rs"]
+#[path = "../../tests/internal/session/lifecycle/lifecycle_integration_tests.rs"]
 mod integration_tests;

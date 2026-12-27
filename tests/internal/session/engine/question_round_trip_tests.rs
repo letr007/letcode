@@ -103,6 +103,21 @@ async fn serve_question_stub(listener: tokio::net::TcpListener) -> Vec<serde_jso
 
 #[tokio::test]
 async fn question_tool_round_trip_returns_answers_to_the_model_and_completes_the_turn() {
+    question_round_trip(SessionEngineCommand::Request(
+        crate::session::SessionCommand::SubmitPrompt("ask me a question".into()),
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn background_results_can_start_an_interactive_turn() {
+    question_round_trip(SessionEngineCommand::ContinueSession(
+        BackgroundCompletion::Subagent(Err("the background task could not finish".into())),
+    ))
+    .await;
+}
+
+async fn question_round_trip(trigger: SessionEngineCommand) {
     tokio::time::timeout(Duration::from_secs(30), async {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
@@ -163,51 +178,54 @@ tools = true
         agent.set_subagents_policy(config.subagents.clone());
         crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
         let mut settings =
-            crate::session_engine_config(&config, Default::default(), String::new(), None);
+            crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
         settings
             .route_api_key_configured
             .insert("test/model".into(), true);
         let runtime = SubagentPool::new();
-        let (_mcp, mcp_rx) = mpsc::unbounded_channel();
-        let (_reload, reload_rx) = mpsc::unbounded_channel();
         let (control, control_rx) = mpsc::unbounded_channel();
-        let (events, mut event_rx) = mpsc::unbounded_channel();
-        let (title, _titles) = mpsc::unbounded_channel();
+        let (events, mut event_rx) = crate::session::runner::SessionTransportEventSender::channel();
         let mut engine_tasks = JoinSet::new();
-        engine_tasks.spawn(run_engine_loop(
+        let manager = settings.manager.clone();
+        let lease = Lease(SessionEngineIngress::new(
+            transcript.lock().unwrap().session_id().to_owned(),
+            manager.clone(),
+            events.clone(),
+            Publication::new(SessionView::new(Default::default())),
+            control.clone(),
+            runtime.clone(),
+            std::sync::Weak::new(),
+        ));
+        engine_tasks.spawn(runtime::run(
             agent,
             transcript.clone(),
             settings,
+            lease,
             None,
-            mcp_rx,
-            reload_rx,
             control_rx,
             control.clone(),
             events.clone(),
-            title,
             runtime,
             Default::default(),
             events,
         ));
         control
-            .send(SessionEngineControl::Command(SessionEngineCommand::Prompt(
-                crate::user_content::UserMessageSubmission::new(
-                    "ask me a question",
-                    crate::user_content::UserMessageContent::from("ask me a question"),
-                ),
-            )))
-            .expect("submit prompt");
+            .send(SessionEngineControl::Command(trigger))
+            .expect("submit turn trigger");
 
         let mut question_requests = 0;
         loop {
             match event_rx.recv().await.expect("engine event channel closed") {
-                SessionTransportEvent::QuestionRequested { request, handle } => {
+                SessionTransportEvent::QuestionRequested { request, id } => {
                     assert_eq!(request, expected_question_request());
                     question_requests += 1;
-                    handle
-                        .answer(QuestionResponse {
-                            answers: vec![vec!["Local".into()]],
-                        })
+                    manager
+                        .answer_question(
+                            id,
+                            QuestionResponse {
+                                answers: vec![vec!["Local".into()]],
+                            },
+                        )
                         .expect("question answer accepted");
                 }
                 SessionTransportEvent::TurnFinished { outcome } => {
@@ -227,7 +245,8 @@ tools = true
             .join_next()
             .await
             .expect("engine task")
-            .expect("engine task completed");
+            .expect("engine task completed")
+            .expect("engine shutdown");
         let bodies = stub_tasks
             .join_next()
             .await

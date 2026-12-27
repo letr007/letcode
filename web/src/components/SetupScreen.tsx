@@ -1,5 +1,6 @@
 import { Show, createSignal } from "solid-js";
 import { locale, setLocale, t } from "../i18n";
+import { ChatGptLogin } from "./ChatGptLogin";
 import { completeSetup, logout } from "../store";
 
 const inputClass =
@@ -102,6 +103,10 @@ export function SetupScreen() {
           )}
         </Show>
 
+        <ChatGptLogin onConnect={async (account, model) => {
+          const message = await completeSetup({ chatgpt_account: account, model });
+          if (message) throw new Error(message);
+        }} />
         <form onSubmit={onSubmit} class="space-y-4">
           {field("setup-base-url", t("setup.baseUrl"), baseUrl, setBaseUrl, "https://api.openai.com/v1")}
           <div>

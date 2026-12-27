@@ -1,23 +1,20 @@
-//! Session-owned restore projection helpers shared by TUI and line CLI.
-//!
-//! Phase L extracts the common "project restore snapshot including child
-//! sessions" path. Agent restore and frontend timeline mapping remain outside.
-
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 
 use crate::agent::Agent;
-use crate::config::ModelRoute;
-use crate::permission::PermissionMode;
-use crate::session::context_scope::{apply_prepared_context_scope, prepare_context_scope};
-use crate::session::lifecycle::{cleanup_replaced_empty_session, replace_live_transcript};
-use crate::transcript::transcript_projection::{
+use crate::configuration::ModelRoute;
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
+use crate::guidance::memory::MemorySnapshot;
+use crate::projection::{
     RuntimeRestoreSnapshot, SessionContextCursor, project_recorded_runtime_restore_snapshot,
     project_runtime_restore_snapshot, resolve_branch_records,
 };
-use crate::transcript::{TranscriptRecord, TranscriptRecorder, list_child_sessions_for_parent};
+use crate::session::child_view::list_child_sessions_for_parent;
+use crate::session::lifecycle::{cleanup_replaced_empty_session, replace_live_transcript};
+use crate::session::permission::PermissionMode;
+use crate::session::{NoticeEvent, NoticeId, TranscriptRecorder, sync_recorder_branch};
 
 /// Attempts to open a transcript whose archive state may change while a
 /// background archive pass is running.
@@ -57,7 +54,7 @@ fn load_and_open_for_resume_with(
         // The family may have moved into the archive before the open, or an
         // archive pass may still hold its lock before the archive files are
         // visible; resolving here waits that pass out and restores the family.
-        super::archive::restore_session_family_for_resume(sessions_dir, session_id)?;
+        crate::event_store::archive::restore_session_family_for_resume(sessions_dir, session_id)?;
     }
 
     bail!("failed to open session {session_id} for resume")
@@ -98,10 +95,11 @@ fn project_recorded_resume_snapshot(
 /// Session-owned resume package: records + restore snapshot + open recorder
 /// with legacy branch adopted. Agent restore remains the caller's job.
 pub struct PreparedResume {
+    pub(super) swarm: Option<crate::session::subagent::swarm::SwarmSnapshot>,
     pub session_id: String,
-    pub subagents_policy: crate::config::SubagentsConfig,
+    pub subagents_policy: crate::configuration::SubagentsConfig,
     pub snapshot: RuntimeRestoreSnapshot,
-    pub recorder: crate::transcript::TranscriptRecorder,
+    pub recorder: crate::session::TranscriptRecorder,
 }
 
 #[derive(Debug)]
@@ -138,7 +136,7 @@ pub fn prepare_resume_package(
     // A resume of an archived session restores its whole family first, so the
     // rest of this path only ever sees live transcripts.
     if let Some(stats) =
-        super::archive::restore_session_family_for_resume(sessions_dir, &session_id)?
+        crate::event_store::archive::restore_session_family_for_resume(sessions_dir, &session_id)?
     {
         tracing::debug!(
             session_id = %session_id,
@@ -147,40 +145,39 @@ pub fn prepare_resume_package(
             "restored an archived session family for resume"
         );
     }
-    let (mut records, mut recorder) = load_and_open_for_resume(sessions_dir, &session_id)?;
-    let subagents_policy = crate::transcript::restore_subagents_policy(&records)?;
-    if subagents_policy.mode == crate::config::SubagentMode::Swarm {
-        crate::subagent::swarm::project(sessions_dir, &records)?;
-    }
-    let mut snapshot =
-        project_recorded_resume_snapshot(&session_id, records.clone(), sessions_dir)?;
+    let (records, mut recorder) = load_and_open_for_resume(sessions_dir, &session_id)?;
+    let subagents_policy = crate::projection::restore_subagents_policy(&records)?;
+    let swarm = if subagents_policy.mode == crate::configuration::SubagentMode::Swarm {
+        Some(crate::session::subagent::swarm::project(
+            sessions_dir,
+            &records,
+        )?)
+    } else {
+        None
+    };
+    let mut snapshot = project_recorded_resume_snapshot(&session_id, records, sessions_dir)?;
     recorder.adopt_legacy_linear_branch(&snapshot.branch_id)?;
 
-    if let Some(turn_id) = snapshot.snapshot.current_turn_id {
-        for (call_id, name) in
-            super::interrupt::unfinished_tool_calls_in_active_turn(&snapshot.records)
-        {
-            recorder.record_tool_call_cancelled(call_id, name)?;
-        }
-        for run in super::interrupt::unfinished_subagent_runs_in_active_turn(&snapshot.records) {
-            recorder.record_subagent_result_structured(
-                run.run_id,
-                run.parent_session_id,
-                run.parent_run_id,
-                run.child_session_id,
-                run.agent_name,
-                "cancelled",
-                "Interrupted while resuming the parent session",
-                false,
-                None,
-            )?;
-        }
-        recorder.record_turn_interrupted(Some(turn_id))?;
-        records = recorder.records().to_vec();
-        snapshot = project_recorded_resume_snapshot(&session_id, records.clone(), sessions_dir)?;
+    for member in swarm
+        .iter()
+        .flat_map(|swarm| &swarm.members_with_pending_results)
+    {
+        let mut parent = TranscriptRecorder::open_existing(
+            crate::event_store::child_sessions_dir(sessions_dir),
+            member,
+        )?;
+        commit_recovery(&mut parent)?;
+    }
+    if commit_recovery(&mut recorder)? {
+        snapshot = project_recorded_resume_snapshot(
+            &session_id,
+            recorder.records().to_vec(),
+            sessions_dir,
+        )?;
     }
 
     Ok(PreparedResume {
+        swarm,
         session_id,
         subagents_policy,
         snapshot,
@@ -188,30 +185,13 @@ pub fn prepare_resume_package(
     })
 }
 
-/// Apply a prepared resume package onto the agent: restore runtime snapshot,
-/// adopt the latest model when present, and sync context scope from the recorder.
-///
-/// Does **not** swap the live transcript recorder — callers still own that
-/// under their locking / cleanup rules.
-#[cfg(test)]
-pub(crate) fn apply_prepared_resume_to_agent(
-    agent: &mut Agent,
-    prepared: &PreparedResume,
-) -> Result<()> {
-    agent.restore_new_session_runtime_snapshot(
-        prepared.snapshot.snapshot.clone(),
-        prepared.snapshot.max_turn_id,
-    )?;
-    if let Some(model) = prepared.snapshot.latest_model.as_deref() {
-        agent.set_model(model);
+fn commit_recovery(recorder: &mut TranscriptRecorder) -> Result<bool> {
+    let events = super::interrupt::recovery_events(recorder);
+    if events.is_empty() {
+        return Ok(false);
     }
-    apply_restored_permission_mode(agent, prepared.snapshot.latest_permission_mode.as_deref());
-    agent.clear_session_reasoning_efforts();
-    let _ = apply_restored_reasoning_effort(agent, &prepared.snapshot.records);
-    let prepared_scope = prepare_context_scope(&prepared.recorder)?;
-    apply_prepared_context_scope(agent, prepared_scope);
-    agent.set_subagents_policy(prepared.subagents_policy.clone());
-    Ok(())
+    recorder.append_transaction(events)?;
+    Ok(true)
 }
 
 pub(crate) enum PreparedRestoredRoute {
@@ -233,18 +213,23 @@ impl PreparedRestoredRoute {
     pub(crate) fn candidate_session_usage_with_composition(
         &self,
         agent: &Agent,
-        runtime_snapshot: &crate::runtime_context::RuntimeSnapshot,
+        runtime_snapshot: &crate::projection::runtime_context::RuntimeSnapshot,
+        memory_snapshot: Option<&MemorySnapshot>,
     ) -> Result<(
         crate::agent::TokenUsageEstimate,
         Vec<crate::agent::PromptCompositionEntry>,
     )> {
         match self {
-            Self::Prepared { route, .. } => {
-                route.candidate_session_usage_with_composition(agent, runtime_snapshot)
-            }
-            Self::ModelOnly(model) => {
-                agent.candidate_session_usage_with_composition(model, runtime_snapshot)
-            }
+            Self::Prepared { route, .. } => route.candidate_session_usage_with_composition(
+                agent,
+                runtime_snapshot,
+                memory_snapshot,
+            ),
+            Self::ModelOnly(model) => agent.candidate_session_usage_with_composition(
+                model,
+                runtime_snapshot,
+                memory_snapshot,
+            ),
         }
     }
 
@@ -252,21 +237,6 @@ impl PreparedRestoredRoute {
         match self {
             Self::Prepared { route, .. } => agent.apply_prepared_route(route),
             Self::ModelOnly(model) => agent.set_model(model),
-        }
-    }
-}
-
-pub(crate) fn prepare_restored_fast_mode(
-    agent: &Agent,
-    route: Option<&PreparedRestoredRoute>,
-) -> Option<crate::fast_mode::PreparedFastModeDisable> {
-    match route {
-        Some(PreparedRestoredRoute::Prepared { route, .. }) => {
-            agent.prepare_fast_disable_for_route(route.resolved_route())
-        }
-        Some(PreparedRestoredRoute::ModelOnly(_)) => None,
-        None => {
-            agent.prepare_fast_disable_for_route(agent.resolved_model_route().map(AsRef::as_ref))
         }
     }
 }
@@ -333,26 +303,46 @@ pub(crate) fn apply_prepared_restored_route(
     }
 }
 
-pub(crate) fn apply_restored_permission_mode(agent: &mut Agent, mode: Option<&str>) {
-    if let Some(mode) = mode.and_then(PermissionMode::parse) {
-        agent.set_permission_mode(mode);
-    }
-}
-
-pub(crate) fn apply_restored_reasoning_effort(
+pub(crate) fn apply_route_settings(
     agent: &mut Agent,
     records: &[TranscriptRecord],
-) -> Option<String> {
+) -> Vec<NoticeEvent> {
     let model_id = agent.route_display_name();
-    let effort = crate::transcript::restore_latest_reasoning_effort(records, &model_id)?;
-    match agent.set_reasoning_effort(effort.clone()) {
-        Ok(()) => None,
-        Err(error) => Some(format!(
-            "saved reasoning effort '{}' is unavailable for model '{}': {error}; using the model default",
-            effort.as_str(),
-            model_id
-        )),
+    let mut notices = Vec::new();
+    agent.clear_session_reasoning_efforts();
+    if let Some(effort) = crate::projection::restore_latest_reasoning_effort(records, &model_id)
+        && agent.set_reasoning_effort(effort.clone()).is_err()
+    {
+        let effort = effort.as_str();
+        let message = format!(
+            "Saved reasoning effort '{effort}' is unavailable for model '{model_id}'. Using the model default."
+        );
+        notices.push(
+            NoticeEvent::info(message)
+                .with_message_id(NoticeId::SavedReasoningEffortUnavailable)
+                .with_args([("model", model_id.as_str()), ("effort", effort)]),
+        );
     }
+    if let Some(mode) = agent.fast_mode() {
+        let saved = crate::projection::restore_latest_fast_mode(records, &model_id);
+        if let Some(Some(tier)) = saved
+            && !agent.fast_mode_tier_supported(tier)
+        {
+            mode.set(None);
+            let tier = tier.as_str();
+            let message = format!(
+                "Saved fast mode '{tier}' is unavailable for model '{model_id}'. Fast mode is off."
+            );
+            notices.push(
+                NoticeEvent::info(message)
+                    .with_message_id(NoticeId::SavedFastModeUnavailable)
+                    .with_args([("model", model_id.as_str()), ("tier", tier)]),
+            );
+        } else {
+            mode.restore(saved);
+        }
+    }
+    notices
 }
 
 #[cfg(test)]
@@ -365,41 +355,14 @@ pub(crate) fn apply_restored_model_route(
     Ok(())
 }
 
-/// Apply prepared resume state, swap the live recorder, then clean a prior empty file.
-///
-/// Build resume event payloads from `prepared` before this call (recorder is moved).
-#[cfg(test)]
-pub fn install_prepared_resume_for_agent(
-    agent: &mut Agent,
-    live: &Arc<Mutex<TranscriptRecorder>>,
-    prepared: PreparedResume,
-) -> std::result::Result<bool, ResumeInstallError> {
-    let model = prepared
-        .snapshot
-        .latest_model
-        .as_deref()
-        .unwrap_or(agent.model())
-        .to_string();
-    let fast_mode_auto_disabled = agent
-        .auto_disable_fast_mode_for_model(&model)
-        .map_err(ResumeInstallError::new)?;
-    apply_prepared_resume_to_agent(agent, &prepared).map_err(ResumeInstallError::new)?;
-    let new_path = prepared.recorder.path().to_path_buf();
-    let old_path =
-        replace_live_transcript(live, prepared.recorder).map_err(ResumeInstallError::new)?;
-    let _ = cleanup_replaced_empty_session(old_path, &new_path);
-    Ok(fast_mode_auto_disabled)
-}
-
 /// Apply prepared resume state to a provider-routed primary agent, swap the
 /// live recorder, then clean a prior empty file.
 pub struct PreparedRoutedResumeInstall {
     prepared: PreparedResume,
     route: Option<PreparedRestoredRoute>,
-    runtime_snapshot: crate::runtime_context::RuntimeSnapshot,
+    runtime_snapshot: crate::projection::runtime_context::RuntimeSnapshot,
+    memory_snapshot: Option<MemorySnapshot>,
     token_usage: crate::session::event::TokenUsageEvent,
-    prepared_scope: crate::session::context_scope::PreparedContextScope,
-    prepared_fast_mode_disable: Option<crate::fast_mode::PreparedFastModeDisable>,
     old_path: std::path::PathBuf,
     new_path: std::path::PathBuf,
 }
@@ -409,6 +372,7 @@ pub fn prepare_routed_resume_install(
     live: &Arc<Mutex<TranscriptRecorder>>,
     prepared: PreparedResume,
     fallback_route: Option<&ModelRoute>,
+    memory_snapshot: Option<MemorySnapshot>,
 ) -> std::result::Result<PreparedRoutedResumeInstall, ResumeInstallError> {
     let route = prepare_restored_model_route(
         agent,
@@ -421,26 +385,22 @@ pub fn prepare_routed_resume_install(
     let runtime_snapshot = agent
         .validate_runtime_snapshot_restore(prepared.snapshot.snapshot.clone())
         .map_err(ResumeInstallError::new)?;
-    let token_usage = match route.as_ref() {
-        Some(route) => {
-            let (usage, prompt_composition) = route
-                .candidate_session_usage_with_composition(agent, &runtime_snapshot)
-                .map_err(ResumeInstallError::new)?;
-            crate::session::event::TokenUsageEvent::with_breakdown(
-                usage.used_tokens,
-                usage.context_window_tokens,
-                usage.input_tokens,
-                0,
-                0,
-            )
-            .with_prompt_composition(prompt_composition)
-        }
-        None => restored_session_token_usage(agent, target_model, &runtime_snapshot)
-            .map_err(ResumeInstallError::new)?,
-    };
-    let prepared_scope =
-        prepare_context_scope(&prepared.recorder).map_err(ResumeInstallError::new)?;
-    let prepared_fast_mode_disable = prepare_restored_fast_mode(agent, route.as_ref());
+    let (usage, prompt_composition) = match route.as_ref() {
+        Some(route) => route.candidate_session_usage_with_composition(
+            agent,
+            &runtime_snapshot,
+            memory_snapshot.as_ref(),
+        ),
+        None => agent.candidate_session_usage_with_composition(
+            target_model,
+            &runtime_snapshot,
+            memory_snapshot.as_ref(),
+        ),
+    }
+    .map_err(ResumeInstallError::new)?;
+    agent
+        .prepare_new_session_permission_reset()
+        .map_err(ResumeInstallError::new)?;
     let old_path = live
         .lock()
         .map_err(|_| ResumeInstallError::new(anyhow::anyhow!("transcript recorder poisoned")))?
@@ -451,9 +411,8 @@ pub fn prepare_routed_resume_install(
         prepared,
         route,
         runtime_snapshot,
-        token_usage,
-        prepared_scope,
-        prepared_fast_mode_disable,
+        memory_snapshot,
+        token_usage: restored_usage_event(usage, prompt_composition),
         old_path,
         new_path,
     })
@@ -464,42 +423,32 @@ impl PreparedRoutedResumeInstall {
         &self.prepared
     }
 
-    pub(crate) fn fast_mode_auto_disabled(&self) -> bool {
-        self.prepared_fast_mode_disable.is_some()
-    }
-
     pub(crate) fn commit(
         self,
         agent: &mut Agent,
         live: &Arc<Mutex<TranscriptRecorder>>,
-    ) -> (bool, crate::session::event::TokenUsageEvent) {
+        permission_mode: PermissionMode,
+    ) -> (Vec<NoticeEvent>, crate::session::event::TokenUsageEvent) {
         let Self {
             prepared,
             route,
             runtime_snapshot,
+            memory_snapshot,
             token_usage,
-            prepared_scope,
-            prepared_fast_mode_disable,
             old_path,
             new_path,
         } = self;
-        let fast_mode_auto_disabled = prepared_fast_mode_disable.is_some();
-        if let Some(prepared_fast_mode_disable) = prepared_fast_mode_disable {
-            prepared_fast_mode_disable.commit();
-        }
+        apply_prepared_restored_route(agent, route);
+        let notices = apply_route_settings(agent, prepared.recorder.records());
         let old_path_at_commit = replace_live_transcript(live, prepared.recorder)
             .expect("live transcript lock must remain healthy after preparation");
         debug_assert_eq!(old_path_at_commit, old_path);
-        agent.clear_session_reasoning_efforts();
-        apply_prepared_restored_route(agent, route);
-        apply_restored_permission_mode(agent, prepared.snapshot.latest_permission_mode.as_deref());
-        let _ = apply_restored_reasoning_effort(agent, &prepared.snapshot.records);
+        agent.set_permission_mode(permission_mode);
         agent.set_subagents_policy(prepared.subagents_policy);
-        agent.install_validated_runtime_snapshot(runtime_snapshot);
-        agent.restore_turn_sequence(prepared.snapshot.max_turn_id);
-        apply_prepared_context_scope(agent, prepared_scope);
+        agent.install_new_session_runtime_snapshot(runtime_snapshot, prepared.snapshot.max_turn_id);
+        agent.install_memory_snapshot(memory_snapshot);
         let _ = cleanup_replaced_empty_session(old_path, &new_path);
-        (fast_mode_auto_disabled, token_usage)
+        (notices, token_usage)
     }
 }
 
@@ -508,37 +457,109 @@ pub fn install_prepared_routed_resume_for_agent(
     agent: &mut Agent,
     live: &Arc<Mutex<TranscriptRecorder>>,
     prepared: PreparedResume,
-) -> std::result::Result<(bool, crate::session::event::TokenUsageEvent), ResumeInstallError> {
-    let prepared = prepare_routed_resume_install(agent, live, prepared, None)?;
-    Ok(prepared.commit(agent, live))
+) -> std::result::Result<
+    (Vec<NoticeEvent>, crate::session::event::TokenUsageEvent),
+    ResumeInstallError,
+> {
+    let prepared = prepare_routed_resume_install(agent, live, prepared, None, None)?;
+    Ok(prepared.commit(agent, live, PermissionMode::Default))
+}
+
+pub(crate) fn rehydrate_agent_from_transcript(
+    agent: &mut Agent,
+    transcript: &Arc<Mutex<TranscriptRecorder>>,
+) -> Result<()> {
+    let (session_id, records) = {
+        let recorder = transcript
+            .lock()
+            .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+        (
+            recorder.session_id().to_owned(),
+            recorder.records().to_vec(),
+        )
+    };
+    let snapshot = project_runtime_restore_snapshot_with_children(
+        &session_id,
+        records,
+        default_resume_cursor(),
+        super::child_view::sessions_dir_from_transcript(transcript)?,
+    )?;
+    let branch_id = snapshot.branch_id.clone();
+    let max_turn_id = snapshot.max_turn_id;
+    let mut recorder = transcript
+        .lock()
+        .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+    agent.restore_runtime_snapshot(snapshot.snapshot)?;
+    agent.restore_turn_sequence(max_turn_id);
+    sync_recorder_branch(&mut recorder, &branch_id);
+    Ok(())
+}
+
+pub(crate) fn session_title_from_records(records: &[TranscriptRecord]) -> Option<String> {
+    let session_id = records.first().map(|record| record.session_id.as_str());
+    records.iter().rev().find_map(|record| match &record.event {
+        TranscriptEvent::SessionTitle { title } => Some(
+            session_id
+                .map(|session_id| crate::session::redact::restore_session_text(session_id, title))
+                .unwrap_or_else(|| title.clone()),
+        ),
+        _ => None,
+    })
+}
+
+pub(crate) fn initial_session_metadata(
+    transcript: &Arc<Mutex<TranscriptRecorder>>,
+) -> Result<(String, Option<String>)> {
+    let recorder = transcript
+        .lock()
+        .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+    Ok((
+        recorder.session_id().to_string(),
+        session_title_from_records(recorder.records()),
+    ))
+}
+
+pub(crate) fn restored_redacted_messages(
+    session_id: &str,
+    frames: &[crate::projection::protocol_frames::ProtocolFrame],
+) -> Vec<crate::agent::ConversationMessage> {
+    let mut messages = restored_messages_from_protocol_frames(frames);
+    if let Some(values) = crate::session::redact::installed().and_then(|redactor| {
+        crate::session::redact::session_restore_map(&redactor, Some(session_id))
+    }) {
+        for message in &mut messages {
+            message.content = crate::session::redact::restore_text(&values, &message.content);
+        }
+    }
+    messages
 }
 
 /// Timeline-facing conversation messages restored from protocol frames.
 pub fn restored_messages_from_protocol_frames(
-    protocol_frames: &[crate::protocol_frames::ProtocolFrame],
+    protocol_frames: &[crate::projection::protocol_frames::ProtocolFrame],
 ) -> Vec<crate::agent::ConversationMessage> {
-    crate::protocol_frames::history_items_from_frames(protocol_frames)
+    crate::projection::protocol_frames::history_items_from_frames(protocol_frames)
         .into_iter()
         .filter_map(|item| match item {
-            crate::request_builder::HistoryItem::ContextSummary { text } => {
+            crate::agent::request_builder::HistoryItem::ContextSummary { text } => {
                 Some(crate::agent::ConversationMessage {
                     role: crate::agent::ConversationRole::Summary,
                     content: text,
                 })
             }
-            crate::request_builder::HistoryItem::UserMessage { content } => {
+            crate::agent::request_builder::HistoryItem::UserMessage { content } => {
                 Some(crate::agent::ConversationMessage {
                     role: crate::agent::ConversationRole::User,
                     content: content.display_text(),
                 })
             }
-            crate::request_builder::HistoryItem::InternalContinuation { text } => {
+            crate::agent::request_builder::HistoryItem::InternalContinuation { text } => {
                 Some(crate::agent::ConversationMessage {
                     role: crate::agent::ConversationRole::User,
                     content: text,
                 })
             }
-            item @ crate::request_builder::HistoryItem::AssistantTurn { .. } => item
+            item @ crate::agent::request_builder::HistoryItem::AssistantTurn { .. } => item
                 .assistant_text()
                 .map(|content| crate::agent::ConversationMessage {
                     role: crate::agent::ConversationRole::Assistant,
@@ -556,20 +577,30 @@ pub fn restored_messages_from_protocol_frames(
 pub fn restored_session_token_usage(
     agent: &Agent,
     model_id: &str,
-    runtime_snapshot: &crate::runtime_context::RuntimeSnapshot,
+    runtime_snapshot: &crate::projection::runtime_context::RuntimeSnapshot,
 ) -> Result<crate::session::event::TokenUsageEvent> {
-    let (usage, prompt_composition) =
-        agent.candidate_session_usage_with_composition(model_id, runtime_snapshot)?;
-    Ok(crate::session::event::TokenUsageEvent::with_breakdown(
+    let (usage, prompt_composition) = agent.candidate_session_usage_with_composition(
+        model_id,
+        runtime_snapshot,
+        agent.memory_snapshot(),
+    )?;
+    Ok(restored_usage_event(usage, prompt_composition))
+}
+
+fn restored_usage_event(
+    usage: crate::agent::TokenUsageEstimate,
+    prompt_composition: Vec<crate::agent::PromptCompositionEntry>,
+) -> crate::session::event::TokenUsageEvent {
+    crate::session::event::TokenUsageEvent::with_breakdown(
         usage.used_tokens,
         usage.context_window_tokens,
         usage.input_tokens,
         0,
         0,
     )
-    .with_prompt_composition(prompt_composition))
+    .with_prompt_composition(prompt_composition)
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/restore/integration_tests.rs"]
+#[path = "../../tests/internal/session/restore/restore_integration_tests.rs"]
 mod integration_tests;

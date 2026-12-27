@@ -9,8 +9,12 @@ import type {
   ServerSnapshot,
   ShellListResponse,
   SessionActivatedResponse,
+  SessionInitialSettings,
   SessionListResponse,
+  SessionTarget,
   SessionHistoryResponse,
+  HistorySelectionResponse,
+  HistorySkills,
   SessionMessagesResponse,
   UsageReport,
   ConnectRemoteWorkspaceRequest,
@@ -138,6 +142,14 @@ function withSessionQuery(path: string, sessionId?: string): string {
   return `${path}${sep}session_id=${encodeURIComponent(sessionId)}`;
 }
 
+function instancePath(path: string, target: SessionTarget): string {
+  return `${path}?instance_id=${encodeURIComponent(target.instance_id)}`;
+}
+
+function instanceQuery(path: string, target: SessionTarget): string {
+  return withSessionQuery(instancePath(path, target), target.session_id);
+}
+
 export async function fetchState(sessionId?: string): Promise<ServerSnapshot> {
   return request<ServerSnapshot>(withSessionQuery("/v1/state", sessionId));
 }
@@ -187,17 +199,19 @@ export async function submitPrompt(
   submissionId: string,
   text: string,
   attachmentIds: string[],
-  selectedSkills: string[] = [],
-  sessionId?: string,
+  selectedSkills: string[],
+  target: SessionTarget,
+  historySkills?: HistorySkills,
 ): Promise<void> {
-  await request<void>("/v1/prompts", {
+  await request<void>(instancePath("/v1/prompts", target), {
     method: "POST",
     body: JSON.stringify({
       submission_id: submissionId,
-      session_id: sessionId,
+      session_id: target.session_id,
       text,
       attachment_ids: attachmentIds,
       selected_skills: selectedSkills,
+      history_skills: historySkills,
     }),
   });
 }
@@ -209,41 +223,41 @@ export async function fetchShells(sessionId?: string): Promise<ShellListResponse
 export async function runShell(
   id: string,
   command: string,
-  sessionId?: string,
+  target: SessionTarget,
 ): Promise<void> {
-  await request<void>("/v1/shells", {
+  await request<void>(instancePath("/v1/shells", target), {
     method: "POST",
-    body: JSON.stringify({ id, command, session_id: sessionId }),
+    body: JSON.stringify({ id, command, session_id: target.session_id }),
   });
 }
 
-export async function cancelTask(kind: RunningTaskView["kind"], id: string, sessionId: string): Promise<void> {
-  await request<void>(withSessionQuery(`/v1/tasks/${kind}/${encodeURIComponent(id)}`, sessionId), {
+export async function cancelTask(kind: RunningTaskView["kind"], id: string, target: SessionTarget): Promise<void> {
+  await request<void>(instanceQuery(`/v1/tasks/${kind}/${encodeURIComponent(id)}`, target), {
     method: "DELETE",
   });
 }
 
-export async function cancelShell(id: string, sessionId?: string): Promise<void> {
+export async function cancelShell(id: string, target: SessionTarget): Promise<void> {
   await request<void>(
-    withSessionQuery(`/v1/shells/${encodeURIComponent(id)}`, sessionId),
+    instanceQuery(`/v1/shells/${encodeURIComponent(id)}`, target),
     { method: "DELETE" },
   );
 }
 
 export async function cancelQueuedPrompt(
   submissionId: string,
-  sessionId?: string,
+  target: SessionTarget,
 ): Promise<void> {
   await request<void>(
-    withSessionQuery(`/v1/prompts/${encodeURIComponent(submissionId)}`, sessionId),
+    instanceQuery(`/v1/prompts/${encodeURIComponent(submissionId)}`, target),
     {
       method: "DELETE",
     },
   );
 }
 
-export async function interruptTurn(sessionId?: string): Promise<void> {
-  await request<void>(withSessionQuery("/v1/interrupt", sessionId), { method: "POST" });
+export async function interruptTurn(target: SessionTarget): Promise<void> {
+  await request<void>(instanceQuery("/v1/interrupt", target), { method: "POST" });
 }
 
 export async function respondPermission(
@@ -276,8 +290,13 @@ export async function cancelQuestion(
   });
 }
 
-export async function createSession(): Promise<SessionActivatedResponse | undefined> {
-  return request<SessionActivatedResponse | undefined>("/v1/sessions", { method: "POST" });
+export async function createSession(
+  settings?: SessionInitialSettings,
+): Promise<SessionActivatedResponse | undefined> {
+  return request<SessionActivatedResponse | undefined>("/v1/sessions", {
+    method: "POST",
+    body: JSON.stringify(settings),
+  });
 }
 
 export async function resumeSession(
@@ -291,10 +310,16 @@ export async function resumeSession(
   );
 }
 
-export async function renameSession(sessionId: string, title: string): Promise<void> {
-  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}`, {
+export async function renameSession(target: SessionTarget, title: string): Promise<void> {
+  await request<void>(instancePath(`/v1/sessions/${encodeURIComponent(target.session_id)}`, target), {
     method: "PATCH",
     body: JSON.stringify({ title }),
+  });
+}
+
+export async function closeSession(target: SessionTarget): Promise<void> {
+  await request<void>(instancePath(`/v1/sessions/${encodeURIComponent(target.session_id)}/close`, target), {
+    method: "POST",
   });
 }
 
@@ -306,6 +331,13 @@ export async function deleteSession(sessionId: string): Promise<void> {
 
 export async function fetchSessionHistory(sessionId: string): Promise<SessionHistoryResponse> {
   return request<SessionHistoryResponse>(`/v1/sessions/${encodeURIComponent(sessionId)}/history`);
+}
+
+export function selectHistoryEntry(target: SessionTarget, entryId: string): Promise<HistorySelectionResponse> {
+  return request<HistorySelectionResponse>(instancePath(`/v1/sessions/${encodeURIComponent(target.session_id)}/history/select`, target), {
+    method: "POST",
+    body: JSON.stringify({ entry_id: entryId }),
+  });
 }
 
 export async function fetchSessionChildren(sessionId: string): Promise<ChildSessionsResponse> {
@@ -321,42 +353,48 @@ export async function fetchChildSessionMessages(
   );
 }
 
-export async function navigateHistory(sessionId: string, targetEntryId: string): Promise<void> {
-  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}/navigate`, {
+export async function navigateHistory(target: SessionTarget, targetEntryId: string): Promise<void> {
+  await request<void>(instancePath(`/v1/sessions/${encodeURIComponent(target.session_id)}/navigate`, target), {
     method: "POST",
     body: JSON.stringify({ target_entry_id: targetEntryId }),
   });
 }
 
 export async function retryMessage(
-  sessionId: string,
+  target: SessionTarget,
   messageId: string,
   submissionId: string,
   text?: string,
 ): Promise<void> {
   await request<void>(
-    `/v1/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}/retry`,
+    instancePath(`/v1/sessions/${encodeURIComponent(target.session_id)}/messages/${encodeURIComponent(messageId)}/retry`, target),
     { method: "POST", body: JSON.stringify({ submission_id: submissionId, text }) },
   );
 }
 
-export async function undoTurn(sessionId = "current"): Promise<void> {
-  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}/undo`, { method: "POST" });
+export async function undoTurn(target: SessionTarget): Promise<void> {
+  await request<void>(instancePath(`/v1/sessions/${encodeURIComponent(target.session_id)}/undo`, target), { method: "POST" });
 }
 
-export async function redoTurn(sessionId = "current"): Promise<void> {
-  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}/redo`, { method: "POST" });
+export async function redoTurn(target: SessionTarget): Promise<void> {
+  await request<void>(instancePath(`/v1/sessions/${encodeURIComponent(target.session_id)}/redo`, target), { method: "POST" });
 }
 
-export async function compactSession(sessionId = "current"): Promise<void> {
-  await request<void>(`/v1/sessions/${encodeURIComponent(sessionId)}/compact`, { method: "POST" });
+export async function compactSession(target: SessionTarget): Promise<void> {
+  await request<void>(instancePath(`/v1/sessions/${encodeURIComponent(target.session_id)}/compact`, target), { method: "POST" });
 }
 
 export async function updateSettings(
   patch: UpdateSettingsRequest,
-  sessionId?: string,
+  target?: SessionTarget,
 ): Promise<void> {
-  await request<void>(withSessionQuery("/v1/settings", sessionId), {
+  const sessionUpdate = patch.model_id !== undefined || patch.permission_mode !== undefined
+    || patch.reasoning_effort !== undefined || patch.fast_mode !== undefined || patch.fake_client !== undefined
+    || patch.toggle_mcp_server !== undefined;
+  const path = sessionUpdate && target
+    ? instanceQuery("/v1/settings", target)
+    : withSessionQuery("/v1/settings", target?.session_id);
+  await request<void>(path, {
     method: "PATCH",
     body: JSON.stringify(patch),
   });
@@ -369,10 +407,11 @@ export async function fetchAgents(): Promise<AgentsCatalogResponse> {
 export async function updateAgentModels(
   agentName: string,
   modelIds: string[],
-): Promise<void> {
-  await request<void>(`/v1/agents/${encodeURIComponent(agentName)}/models`, {
+  revision: string,
+): Promise<AgentsCatalogResponse> {
+  return request<AgentsCatalogResponse>(`/v1/agents/${encodeURIComponent(agentName)}/models`, {
     method: "PATCH",
-    body: JSON.stringify({ model_ids: modelIds }),
+    body: JSON.stringify({ revision, model_ids: modelIds }),
   });
 }
 
@@ -393,6 +432,34 @@ export interface RemoteModel {
   id: string;
   display_name?: string;
 }
+
+export interface ChatGptAccount {
+  id: string;
+  label: string;
+  signed_in: boolean;
+}
+
+export interface ChatGptLogin {
+  ticket: string;
+  url: string;
+}
+
+export const chatgpt = {
+  accounts: () => request<ChatGptAccount[]>("/v1/config/chatgpt/accounts"),
+  login: (account?: string) => request<ChatGptLogin>("/v1/config/chatgpt/login", {
+    method: "POST", body: JSON.stringify({ account }),
+  }),
+  poll: (ticket: string, callback?: string, cancel = false) =>
+    request<ChatGptAccount | null>("/v1/config/chatgpt/poll", {
+      method: "POST", body: JSON.stringify({ ticket, callback, cancel }),
+    }),
+  models: (account: string) => request<RemoteModel[]>("/v1/config/chatgpt/models", {
+    method: "POST", body: JSON.stringify({ account }),
+  }, 75_000),
+  logout: (account: string) => request<void>("/v1/config/chatgpt/logout", {
+    method: "POST", body: JSON.stringify({ account }),
+  }, 75_000),
+};
 
 const PROVIDER_MODELS_TIMEOUT_MS = 45_000;
 

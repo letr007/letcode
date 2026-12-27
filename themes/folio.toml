@@ -1,0 +1,27 @@
+label = "Folio"
+skin = "folio"
+light = true
+
+root_bg = "#faf6e9"
+surface_bg = "#f2eddd"
+element_bg = "#ede8d7"
+elevated_bg = "#fffdf5"
+border = "#b9b39f"
+text = "#223635"
+muted_text = "#52645f"
+dim_text = "#706d60"
+
+accent = "#075f60"
+on_accent = "#fffaf0"
+assistant = "#196358"
+user = "#a33d21"
+success = "#347049"
+warning = "#925500"
+error = "#a32131"
+approval = "#9c4b18"
+notice = "#315984"
+fake = "#71466d"
+
+diff_add_bg = "#deebd5"
+diff_delete_bg = "#f5dfd4"
+diff_hunk_bg = "#dfe9e3"

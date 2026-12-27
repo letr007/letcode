@@ -16,10 +16,11 @@ import {
   type TriState,
 } from "./providerModelConfig";
 import { ProviderModelDirectory } from "./ProviderModelDirectory";
+import { animateParentHeight } from "./heightMotion";
 import { createProviderMotion } from "./providerMotion";
 import { SegmentedControl, SelectMenu, type SelectOption } from "./SelectMenu";
 import "./ProviderMotion.css";
-import { t, type I18nKey } from "../i18n";
+import { lookup, t, type I18nKey } from "../i18n";
 import { formatConfigError } from "./configError";
 import {
   buildModelAdvancedPatch,
@@ -152,8 +153,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   const editingProv = createMemo(
     () => props.config?.providers.find((prov) => prov.name === editingProvider()) ?? null,
   );
+  const chatgptAccount = () => editingProv()?.chatgpt_account;
   const configuredIds = createMemo(
-    () => new Set(editingProv()?.models.map((model) => model.id) ?? []),
+    () => new Set(editingProv()?.models.flatMap((model) =>
+      model.model_override ? [model.id, model.model_override] : [model.id],
+    ) ?? []),
   );
   const visibleRemoteModels = createMemo(() => {
     const query = remoteQuery().trim().toLowerCase();
@@ -166,7 +170,9 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   const canFetchModels = () =>
     !busy() && !remoteLoading() && Boolean(formName().trim() && formBaseUrl().trim());
 
+  let fetchVersion = 0;
   function resetRemoteModels() {
+    fetchVersion++;
     setRemoteModels(null);
     setRemoteLoading(false);
     setRemoteError(null);
@@ -323,7 +329,8 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     resetRemoteModels();
     setError(null);
     scrollTo(0);
-    focusFormField();
+    if (prov.chatgpt_account) void fetchRemoteModels();
+    else focusFormField();
   }
 
   function closeForm(force = false, keyboard = false) {
@@ -339,6 +346,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
   function finishCloseForm() {
     const wasOpen = creating() || editingProvider() !== null;
+    resetRemoteModels();
     setCreating(false);
     setEditingProvider(null);
     setError(null);
@@ -348,6 +356,10 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   }
 
   function buildProviderUpsert(): ProviderUpsert | null {
+    const provider = editingProv();
+    if (provider?.chatgpt_account) {
+      return { name: provider.name, base_url: provider.base_url, default_model: provider.default_model };
+    }
     const envName = formCredentialEnv().trim();
     if (!editingProv() && credMode() === "env" && !envName) {
       setError(t("settings.providers.credentialEnvRequired"));
@@ -404,13 +416,20 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     setError(null);
     setRemoteLoading(true);
     setRemoteError(null);
+    const version = ++fetchVersion;
+    const account = chatgptAccount();
     try {
-      const models = await api.listProviderModels(draft);
-      setRemoteModels([...models].sort((a, b) => a.id.localeCompare(b.id)));
+      const models = account ? await api.chatgpt.models(account) : await api.listProviderModels(draft);
+      if (version !== fetchVersion) return;
+      setRemoteModels(account ? models : [...models].sort((a, b) => a.id.localeCompare(b.id)));
+      const available = new Set(models.map((model) => model.id));
+      setImportIds((ids) => ids.filter((id) => available.has(id)));
     } catch (err) {
-      setRemoteError(formatConfigError(err));
+      if (version !== fetchVersion) return;
+      const message = account && err instanceof Error ? lookup(err.message) : undefined;
+      setRemoteError(message ?? formatConfigError(err));
     } finally {
-      setRemoteLoading(false);
+      if (version === fetchVersion) setRemoteLoading(false);
     }
   }
 
@@ -444,16 +463,18 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     if (!formDefaultModel().trim() && shown.length > 0) setFormDefaultModel(shown[0]);
   }
 
+  const importPending = () => Boolean(chatgptAccount() && (remoteLoading() || !importIds().length));
+
   async function submitProvider(e: Event) {
     e.preventDefault();
-    if (busy()) return;
+    if (!props.config || busy() || importPending()) return;
     const upsert = buildProviderUpsert();
     if (!upsert) return;
     if (importIds().length > 0) upsert.import_models = importIds();
     setBusy(true);
     setError(null);
     try {
-      const next = await api.updateConfig({ upsert_provider: upsert });
+      const next = await api.updateConfig({ revision: props.config.revision, upsert_provider: upsert });
       props.onUpdated(next);
       closeForm(true);
       showNotice(t("settings.providers.saved"));
@@ -465,11 +486,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   }
 
   async function setActiveProvider(name: string) {
-    if (busy()) return;
+    if (!props.config || busy()) return;
     setBusy(true);
     setError(null);
     try {
-      const next = await api.updateConfig({ active_provider: name });
+      const next = await api.updateConfig({ revision: props.config.revision, active_provider: name });
       props.onUpdated(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {
@@ -480,11 +501,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   }
 
   async function deleteProvider(name: string) {
-    if (busy()) return;
+    if (!props.config || busy()) return;
     setBusy(true);
     setError(null);
     try {
-      const next = await api.updateConfig({ delete_provider: name });
+      const next = await api.updateConfig({ revision: props.config.revision, delete_provider: name });
       if (editingProvider() === name) {
         closeForm(true);
       }
@@ -622,6 +643,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   });
 
   onCleanup(() => {
+    fetchVersion++;
     props.onDirtyChange?.(false);
     props.onRegisterEscape?.(null);
   });
@@ -736,7 +758,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   }
 
   async function submitModel(target: ModelEditorTarget, draft: ModelConfigDraft) {
-    if (busy()) return;
+    if (!props.config || busy()) return;
     if (
       target.mode === "create" &&
       hasConfiguredModel(props.config, target.provider, draft.modelId.trim())
@@ -764,7 +786,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
     setBusy(true);
     setModelError(null);
     try {
-      const next = await api.updateConfig({ upsert_model: result.request });
+      const next = await api.updateConfig({ revision: props.config.revision, upsert_model: result.request });
       props.onUpdated(next);
       if (target.mode === "create") {
         setInspected({ provider: target.provider, model: result.request.model_id });
@@ -779,11 +801,12 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   }
 
   async function setModelDefault(providerName: string, id: string) {
-    if (busy()) return;
+    if (!props.config || busy()) return;
     setBusy(true);
     setError(null);
     try {
       const next = await api.updateConfig({
+        revision: props.config.revision,
         upsert_model: { provider: providerName, model_id: id, set_default: true },
       });
       props.onUpdated(next);
@@ -863,11 +886,12 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
   });
 
   async function removeModel(providerName: string, id: string) {
-    if (busy()) return;
+    if (!props.config || busy()) return;
     setBusy(true);
     setError(null);
     try {
       const next = await api.updateConfig({
+        revision: props.config.revision,
         delete_model: { provider: providerName, model_id: id },
       });
       props.onUpdated(next);
@@ -901,7 +925,12 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
           class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-xs"
         >
           <fieldset disabled={busy()} class="m-0 min-w-0 space-y-3 border-0 p-0">
-            <legend class="mb-3 text-base font-semibold"><span class="inline-block">{creating() ? t("settings.providers.add") : t("settings.providers.connection")}</span></legend>
+            <legend class="mb-3 text-base font-semibold">
+              <span class="inline-block">
+                {chatgptAccount() ? t("settings.providers.fetchModels") : creating() ? t("settings.providers.add") : t("settings.providers.connection")}
+              </span>
+            </legend>
+            <Show when={!chatgptAccount()}>
             <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
                 <label for={pFieldId("name")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
@@ -1086,10 +1115,12 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
               </p>
             </div>
 
-            <div class="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 p-2.5">
+            </Show>
+            <div class="overflow-hidden">
+            <div ref={animateParentHeight} class="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 p-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <p class="min-w-0 flex-1 text-[10.5px] text-[var(--text-muted)]">
-                  {t("settings.providers.fetchModelsHint")}
+                  {chatgptAccount() ? t("chatgpt.import_hint") : t("settings.providers.fetchModelsHint")}
                 </p>
                 <button
                   type="button"
@@ -1098,7 +1129,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                   class="press-scale inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
                 >
                   <Show when={remoteLoading()}>
-                    <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+                    <span class="h-3 w-3 animate-spin motion-reduce:animate-none rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
                   </Show>
                   <span>
                     {remoteLoading()
@@ -1199,7 +1230,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                                 </Show>
                                 <Show
                                   when={isDefault()}
-                                  fallback={
+                                  fallback={!chatgptAccount() && (
                                     <button
                                       type="button"
                                       onClick={() => makeDefault(model.id)}
@@ -1207,7 +1238,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                                     >
                                       {t("settings.providers.remoteMakeDefault")}
                                     </button>
-                                  }
+                                  )}
                                 >
                                   <span class="shrink-0 rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
                                     {t("settings.providers.remoteDefault")}
@@ -1223,7 +1254,9 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 )}
               </Show>
             </div>
+            </div>
 
+            <Show when={!chatgptAccount()}>
             <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/35">
               <button
                 type="button"
@@ -1574,6 +1607,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 </div>
               </div>
             </div>
+            </Show>
 
             <div class="flex justify-end gap-2 pt-1">
               <button
@@ -1585,13 +1619,13 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
               </button>
               <button
                 type="submit"
-                disabled={busy()}
+                disabled={busy() || importPending()}
                 class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
               >
                 <Show when={busy()}>
-                  <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                  <span class="h-3 w-3 animate-spin motion-reduce:animate-none rounded-full border-[1.5px] border-current border-t-transparent" />
                 </Show>
-                <span>{t("settings.providers.save")}</span>
+                <span>{chatgptAccount() ? t("chatgpt.import_selected", { count: importIds().length }) : t("settings.providers.save")}</span>
               </button>
             </div>
           </fieldset>
@@ -1611,6 +1645,15 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
         >
           {(config) => (
             <ProviderModelDirectory
+              onChatGptConnect={async (account, model) => {
+                const next = await api.updateConfig({
+                  revision: config().revision,
+                  add_chatgpt: { account, model },
+                });
+                props.onUpdated(next);
+                showNotice(t("settings.providers.saved"));
+                return next;
+              }}
               config={config()}
               busy={busy()}
               onInspect={(provider, model, event) => inspectModel(provider, model.id, event)}

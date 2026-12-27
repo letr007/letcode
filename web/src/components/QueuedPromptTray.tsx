@@ -1,13 +1,17 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal } from "solid-js";
 import { t } from "../i18n";
+import { queueRows, rowLabel } from "../session/queue";
 import { cancelPrompt, store } from "../store";
 import { useLeavingList } from "./useLeavingList";
+import type { QueuedPromptView } from "../types";
 
-export function QueuedPromptTray(props: { onEditQueued?: (text: string) => void }) {
+export function QueuedPromptTray(props: { onEditQueued?: (prompt: QueuedPromptView) => void }) {
   const [open, setOpen] = createSignal(true);
   const [pendingIds, setPendingIds] = createSignal<Set<string>>(new Set());
   const queued = () => store.snapshot?.queued_prompts ?? [];
-  const rendered = useLeavingList(queued, (item) => item.submission_id);
+  const prompts = useLeavingList(queued, (item) => item.submission_id);
+  const rows = createMemo(() => queueRows(store.snapshot?.pending_queue ?? [], prompts()));
+  const count = () => queued().length + rows().filter((row) => "kind" in row).length;
 
   function setRowPending(id: string, active: boolean) {
     setPendingIds((prev) => {
@@ -18,31 +22,18 @@ export function QueuedPromptTray(props: { onEditQueued?: (text: string) => void 
     });
   }
 
-  async function handleCancel(id: string) {
+  async function handleCancel(id: string, edit = false) {
     if (pendingIds().has(id)) return;
     setRowPending(id, true);
     try {
-      await cancelPrompt(id);
-    } finally {
-      setRowPending(id, false);
-    }
-  }
-
-  async function handleEdit(id: string, text: string) {
-    if (pendingIds().has(id)) return;
-    setRowPending(id, true);
-    try {
-      const ok = await cancelPrompt(id);
-      if (ok) {
-        props.onEditQueued?.(text);
-      }
+      await cancelPrompt(id, edit ? props.onEditQueued : undefined);
     } finally {
       setRowPending(id, false);
     }
   }
 
   return (
-    <Show when={rendered().length > 0}>
+    <Show when={rows().length > 0}>
       <div class="text-xs">
         <button
           type="button"
@@ -62,12 +53,12 @@ export function QueuedPromptTray(props: { onEditQueued?: (text: string) => void 
               <path stroke-linecap="round" d="M8 5.2V8l2 1.2" />
             </svg>
             <span class="font-medium text-[var(--text-primary)]">
-              {t("queue.title", { count: queued().length })}
+              {t("queue.title", { count: count() })}
             </span>
-            <Show when={!open() && queued()[0]}>
+            <Show when={!open() && rows()[0]}>
               {(item) => (
                 <span class="hidden min-w-0 truncate text-[11.5px] text-[var(--text-secondary)] sm:inline">
-                  · {item().text || t("queue.attachmentsOnly")}
+                  · {rowLabel(item())}
                 </span>
               )}
             </Show>
@@ -90,29 +81,41 @@ export function QueuedPromptTray(props: { onEditQueued?: (text: string) => void 
         <div class="accordion-grid" data-open={open() ? "true" : "false"}>
           <div class="accordion-inner">
             <div class="max-h-44 divide-y divide-[var(--border-subtle)] overflow-y-auto border-t border-[var(--border-subtle)]">
-              <For each={rendered()}>
+              <For each={rows()}>
                 {(item) => {
+                  if ("kind" in item) {
+                    return (
+                      <div class="flex items-center gap-2 px-3.5 py-1.5 text-[12px]">
+                        <span class="min-w-0 flex-1 truncate text-[var(--text-secondary)]" title={rowLabel(item)}>
+                          {rowLabel(item)}
+                        </span>
+                        <Show when={item.kind !== "peer"}>
+                          <span class="shrink-0 text-[10.5px] text-[var(--text-muted)]">{t("queue.pending")}</span>
+                        </Show>
+                      </div>
+                    );
+                  }
                   const busy = () => pendingIds().has(item.submission_id);
                   return (
                     <div
-                      class={`${rendered.isLeaving(item) ? "list-item-leaving" : ""} flex items-center gap-2 px-3.5 py-1.5`}
+                      class={`${prompts.isLeaving(item) ? "list-item-leaving" : ""} flex items-center gap-2 px-3.5 py-1.5`}
                     >
                       <span
                         class="min-w-0 flex-1 truncate text-[12px] text-[var(--text-primary)]"
-                        title={item.text || undefined}
+                        title={rowLabel(item)}
                       >
-                        {item.text || t("queue.attachmentsOnly")}
+                        {rowLabel(item)}
                       </span>
                       <Show when={item.attachment_count > 0}>
                         <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
                           {t("queue.attachments", { count: item.attachment_count })}
                         </span>
                       </Show>
-                      <Show when={props.onEditQueued && item.text}>
+                      <Show when={props.onEditQueued && (item.text || item.selected_skills?.length)}>
                         <button
                           type="button"
                           disabled={busy()}
-                          onClick={() => void handleEdit(item.submission_id, item.text)}
+                          onClick={() => void handleCancel(item.submission_id, true)}
                           class="rounded p-0.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                           title={t("queue.edit")}
                           aria-label={t("queue.edit")}

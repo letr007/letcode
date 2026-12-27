@@ -41,10 +41,6 @@ export class SessionSelection {
     this.revision += 1;
   }
 
-  prefer(id: string): void {
-    this.selectedId = id;
-  }
-
   begin(): number {
     return ++this.revision;
   }
@@ -66,26 +62,17 @@ export class SessionSelection {
     return true;
   }
 
-  async resolve(generation: number): Promise<ServerSnapshot | undefined> {
+  async resolve(generation: number, explicitId?: string): Promise<ServerSnapshot | null | undefined> {
     if (!this.isCurrent(generation)) return;
-    const preferredId = this.selectedId;
-    if (preferredId) {
-      try {
-        const snapshot = await api.fetchState(preferredId);
-        return this.isCurrent(generation) ? snapshot : undefined;
-      } catch (err) {
-        if (!this.isCurrent(generation)) return;
-        if (!(err instanceof ApiClientError) || err.status !== 404) throw err;
-      }
-      try {
-        const activated = await api.resumeSession(preferredId);
-        if (!this.isCurrent(generation)) return;
-        if (activated?.snapshot) return activated.snapshot;
-      } catch {
-        if (!this.isCurrent(generation)) return;
-      }
+    try {
+      const snapshot = explicitId
+        ? (await api.resumeSession(explicitId))?.snapshot
+        : await api.fetchState(this.selectedId);
+      return this.isCurrent(generation) ? snapshot : undefined;
+    } catch (err) {
+      if (!this.isCurrent(generation)) return;
+      if (err instanceof ApiClientError && err.status === 404) return null;
+      throw err;
     }
-    const snapshot = await api.fetchState();
-    return this.isCurrent(generation) ? snapshot : undefined;
   }
 }

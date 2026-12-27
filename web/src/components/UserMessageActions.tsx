@@ -1,5 +1,6 @@
 import { Show, createEffect, createSignal, type JSX } from "solid-js";
 import { t } from "../i18n";
+import { hasComposerInput } from "./composerEdit";
 import { canActOnMessage, continueFromMessage, retryMessage } from "../store";
 import type { HistoryMessageView } from "../types";
 
@@ -23,7 +24,7 @@ export function UserMessageActions(props: {
 
   const attachments = () => props.message.attachments ?? [];
   const canAct = () => canActOnMessage(props.message.id);
-  const canSave = () => draft().trim().length > 0 || attachments().length > 0;
+  const canSave = () => hasComposerInput(draft(), attachments(), props.message.selected_skills ?? []);
 
   function openEditor() {
     setDraft(props.message.text ?? "");

@@ -7,18 +7,61 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-27
+
 ### Added
 
-- `[fake.codex]` 新增 `app_version`，设置 User-Agent 末尾括号中的应用版本。
+- TUI 和 Web 支持登录 ChatGPT 账号并导入模型。登录后，模型可使用 OpenAI 联网搜索。
+- 在 TUI 和 Web 的 `/agents` 中可让专家跟随主代理模型。开启后，新建的专家会话都使用根会话当前的模型，已有会话保持原模型。
+- TUI 新增 Folio 手记主题，输入 `/theme folio` 即可切换。点击左栏标题可在任务摘要和会话详情之间切换。
+- TUI 侧栏开合时平滑过渡。拖动分隔线可调整宽度，松手后自动保存。拖到边缘可收起，从边缘拖回可展开，双击分隔线恢复默认宽度。
 
 ### Changed
 
-- 更新请求伪装中 Codex 和 Claude Code 的客户端版本。
+- TUI 和 Web 的 `/display result` 在运行时展开文件差异，合并显示会话间的通信调用。回合成功后只显示本轮最后一条回答，失败、中断或没有回答时保留精简进度。
+- TUI 的 `/config` 支持分组浏览和添加服务商。按 `Ctrl+D` 预览配置差异，按 `Ctrl+S` 保存。
+- TUI 主题可用 `skin` 和 `palette` 分别指定布局和配色。新安装只随附 Folio 和 Tidy 两个主题文件，升级保留本地主题。
+- 模型请求失败时，界面会用当前语言说明原因并给出处理建议。
 
 ### Fixed
 
-- 修复 Codex 伪装的 User-Agent 中系统版本、架构、终端和桌面端版本与真实客户端不一致的问题。
-- 修复 Claude Code 伪装的运行时版本与所报客户端版本不匹配的问题。
+- 修复使用 ChatGPT 账号时，同一会话的多次请求难以复用提示缓存的问题。
+- TUI 在工具执行期间保留上次报告的缓存命中率，零命中时显示 `0.00%`。
+- 修复 TUI 空闲时切换推理强度导致输入框跳动的问题。
+- 修复窄终端下复杂 Mermaid 流程图退化为纯文本的问题。
+- 写入会话记录时，仍可及时取消后台 Shell 任务。
+
+## [1.0.0] - 2026-12-26
+
+### Breaking
+
+- 调用 Web API 发送消息、修改设置或中断回合时，需指定 `session_id`，并在 URL 中添加查询参数 `instance_id`。
+- MCP 工具名新增 `mcp__` 前缀。请更新配置和指令中的引用，例如将 `docs__search` 改为 `mcp__docs__search`。
+- 移除模型控制的自动继续功能。
+- 移除 Langfuse 追踪导出。
+
+### Added
+
+- TUI 新增 Tidy 主题，输入 `/theme tidy` 即可切换。自定义主题可调整消息卡片、输入框布局和动画。
+- Web 端可以关闭会话并保留历史。断线重连后可继续查看回复、工具输出和待处理的审批。
+- 编辑器可通过同一条 ACP 连接并行运行多个会话。
+- `[fake.codex]` 新增 `app_version`，可指定 Codex 桌面端的应用版本。
+
+### Changed
+
+- TUI 和 Web 按会话保留草稿。从历史树选择用户消息时，输入框会恢复原文、附件和所选技能。
+- 切换模型时，会话会恢复该模型上次使用的思考深度和快速模式。
+- 项目指令的修改从下一回合生效。
+- 回合中切换 `/redact` 时，脱敏设置在本回合结束后生效。
+- 主会话和子会话都空闲后，MCP 服务的启停设置才会生效。未声明只读的 MCP 工具在默认权限模式下需要审批。
+- Swarm 成员回复后，后台委派结果仍可唤醒该成员，可能产生额外的模型请求。
+
+### Fixed
+
+- 配置文件被其他编辑器修改后，TUI 和 Web 会提示保存冲突并保留草稿。
+- 修复中断回合时丢失已完成工具结果的问题。
+- 修复请求重试或断流时漏计 Token 用量的问题。
+- 修复手动整理历史失败或中断后仍显示成功的问题。
 
 ## [0.38.0] - 2026-12-21
 
@@ -973,7 +1016,9 @@
 - 运行时配置热重载；可选 Langfuse / OpenTelemetry 追踪
 - TUI 主题、工具输出展开、滚动条与 `/` 本地命令补全
 
-[Unreleased]: https://github.com/letr007/letcode/compare/v0.38.0...HEAD
+[Unreleased]: https://github.com/letr007/letcode/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/letr007/letcode/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/letr007/letcode/compare/v0.38.0...v1.0.0
 [0.38.0]: https://github.com/letr007/letcode/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/letr007/letcode/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/letr007/letcode/compare/v0.35.0...v0.36.0

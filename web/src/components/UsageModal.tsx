@@ -576,10 +576,6 @@ function Heatmap(props: { stats: UsageStats; today: number }) {
   );
 }
 
-/**
- * Stacked daily bars: cache reads, uncached input, then output on top.
- * Segments are full-height rects scaled in place, so value changes animate.
- */
 function DailyBars(props: { stats: UsageStats; today: number }) {
   let container: HTMLDivElement | undefined;
   const [tip, setTip] = createSignal<Tip | null>(null);
@@ -587,6 +583,7 @@ function DailyBars(props: { stats: UsageStats; today: number }) {
   const segments = [
     { key: "cached", label: () => t("usage.cached"), color: accentMix(30) },
     { key: "uncached", label: () => t("usage.uncached"), color: accentMix(60) },
+    { key: "unknown", label: () => t("usage.unknownCache"), color: "var(--text-muted)" },
     { key: "output", label: () => t("usage.output"), color: accentMix(100) },
   ] as const;
 
@@ -596,12 +593,14 @@ function DailyBars(props: { stats: UsageStats; today: number }) {
       const day = props.today - (DAILY_BARS - 1 - index);
       const usage = byDay.get(day)?.usage;
       const cached = usage?.cached_input_tokens ?? 0;
+      const unknown = usage?.unknown_cache_input_tokens ?? 0;
       const values = {
         cached,
-        uncached: (usage?.input_tokens ?? 0) - cached,
+        unknown,
+        uncached: (usage?.input_tokens ?? 0) - cached - unknown,
         output: usage?.output_tokens ?? 0,
       };
-      return { day, values, total: values.cached + values.uncached + values.output };
+      return { day, values, total: values.cached + values.uncached + values.unknown + values.output };
     });
     const max = Math.max(1, ...entries.map((entry) => entry.total));
     return entries.map((entry) => {
@@ -615,6 +614,7 @@ function DailyBars(props: { stats: UsageStats; today: number }) {
         ...entry,
         stack,
         title: `${formatDay(entry.day, { month: "short", day: "numeric" })} · ${segments
+          .filter((segment) => segment.key !== "unknown" || entry.values.unknown > 0)
           .map((segment) => `${segment.label()} ${compact(entry.values[segment.key])}`)
           .join(" · ")}`,
       };
@@ -677,7 +677,7 @@ function DailyBars(props: { stats: UsageStats; today: number }) {
       <div class="mt-1.5 flex items-center justify-between gap-3 text-[11px] text-[var(--text-muted)]">
         <span>{formatDay(days()[0].day, { month: "short", day: "numeric" })}</span>
         <span class="flex flex-wrap items-center gap-3">
-          <For each={segments}>
+          <For each={segments.filter((segment) => segment.key !== "unknown" || props.stats.total.unknown_cache_input_tokens > 0)}>
             {(segment) => (
               <span class="flex items-center gap-1">
                 <span

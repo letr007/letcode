@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   formatGitCommand,
+  hostedWebAction,
   parseToolArgs,
   parseToolOutput,
 } from "../src/components/toolFormat.ts";
@@ -40,6 +41,20 @@ test("parseToolArgs formats shell, git, todos, questions, and generic key-value 
       ],
     },
   );
+});
+
+test("hosted web actions expose search keywords, page URLs, and find patterns", () => {
+  const url = "https://example.com/reference";
+  assert.deepEqual(hostedWebAction({ type: "search", queries: ["alpha", "beta"] }), {
+    type: "search", detail: "alpha, beta",
+  });
+  assert.deepEqual(hostedWebAction({ type: "search", query: "alpha" }), {
+    type: "search", detail: "alpha",
+  });
+  assert.deepEqual(hostedWebAction({ type: "open_page", url }), { type: "open_page", detail: url });
+  assert.deepEqual(hostedWebAction({ type: "find_in_page", pattern: "needle", url }), {
+    type: "find_in_page", detail: `needle · ${url}`,
+  });
 });
 
 test("parseToolOutput parses command exited, background, killed, timeout, and shell task results", () => {
@@ -186,6 +201,13 @@ test("parseToolOutput parses workflow, question, skill, config, context, peers, 
   );
   assert.equal(todos?.kind, "todos");
 
+  const archived = parseToolOutput(
+    "workflow__auto_continue",
+    okEnvelope("workflow__auto_continue", { enabled: true }),
+  );
+  assert.equal(archived?.kind, "fields");
+  assert.deepEqual(archived.fields.map(({ key, value }) => [key, value]), [["enabled", "true"]]);
+
   const question = parseToolOutput(
     "question",
     okEnvelope("question", { answers: [["Option A"]], message: "Q: Option A" }),
@@ -232,16 +254,18 @@ test("parseToolOutput parses workflow, question, skill, config, context, peers, 
   );
   assert.equal(jobs?.kind, "agent_jobs");
 
-  const mcp = parseToolOutput(
-    "docs__search",
-    okEnvelope("docs__search", {
-      server: "docs",
-      tool: "search",
-      content: [{ type: "text", text: "Result body" }],
-    }),
-  );
-  assert.equal(mcp?.kind, "mcp");
-  assert.equal(mcp?.blocks[0].text, "Result body");
+  for (const name of ["mcp__docs__search", "docs__search"]) {
+    const mcp = parseToolOutput(
+      name,
+      okEnvelope(name, {
+        server: "docs",
+        tool: "search",
+        content: [{ type: "text", text: "Result body" }],
+      }),
+    );
+    assert.equal(mcp?.kind, "mcp");
+    assert.equal(mcp?.blocks[0].text, "Result body");
+  }
 
   const generic = parseToolOutput(
     "fs__mkdir",

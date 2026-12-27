@@ -116,7 +116,7 @@ export function ConfigFieldsSection(props: Props) {
     setSaving(true);
     setError(null);
     try {
-      const next = await api.updateConfig({ set_entries: updates });
+      const next = await api.updateConfig({ revision: props.config.revision, set_entries: updates });
       props.onUpdated(next);
       showNotice(t("settings.providers.saved"));
     } catch (err) {

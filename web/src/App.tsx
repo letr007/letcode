@@ -2,7 +2,7 @@ import { Match, Show, Switch, createEffect, createSignal, onCleanup, onMount } f
 import { setCommandOrigin } from "./components/commandOrigin";
 import { useModalExit } from "./components/useModalExit";
 import { AgentsModal } from "./components/AgentsModal";
-import { Composer } from "./components/Composer";
+import { Composer, type ComposerRecall } from "./components/Composer";
 import { HelpModal } from "./components/HelpModal";
 import { UsageModal } from "./components/UsageModal";
 import { HistoryTree } from "./components/HistoryTree";
@@ -69,14 +69,14 @@ export function App() {
     setSubagentInitialId(childSessionId ?? null);
     setSubagentsOpen(true);
   }
-  const [historySessionId, setHistorySessionId] = createSignal<string | null>(null);
-  const openHistory = () => {
-    const id = store.snapshot?.session.id;
-    if (id) setHistorySessionId(id);
-  };
+  const [historyInstanceId, setHistoryInstanceId] = createSignal<string | null>(null);
+  const openHistory = () => setHistoryInstanceId(store.snapshot?.instance_id ?? null);
   createEffect(() => {
-    if (store.snapshot?.session.id !== historySessionId() || store.snapshot?.session.status !== "idle") {
-      setHistorySessionId(null);
+    if (
+      store.workspaceTransition || store.sessionTransition ||
+      store.snapshot?.instance_id !== historyInstanceId() || store.snapshot?.session.status !== "idle"
+    ) {
+      setHistoryInstanceId(null);
     }
   });
   const [settingsTab, setSettingsTab] = createSignal<SettingsTab>("model");
@@ -155,7 +155,7 @@ export function App() {
     onCleanup(() => window.clearTimeout(timer));
   });
 
-  let composerRecall: ((text: string) => void) | null = null;
+  let composerRecall: ComposerRecall | null = null;
   const sessionStatus = () => store.snapshot?.session.status ?? "idle";
   const hasDockedTray = () =>
     (store.snapshot?.pending_permissions.length ?? 0) > 0 ||
@@ -163,6 +163,7 @@ export function App() {
     (store.snapshot?.tasks.length ?? 0) > 0 ||
     (store.snapshot?.todos.length ?? 0) > 0 ||
     (store.snapshot?.queued_prompts.length ?? 0) > 0 ||
+    store.snapshot?.pending_queue?.some((item) => item.kind !== "prompt") ||
     todoForceEmpty();
   const dockedTrayExit = useModalExit(hasDockedTray, 210);
   const isEmptySession = () =>
@@ -266,7 +267,8 @@ export function App() {
   });
 
   const connectionLabel = () => {
-    if (!store.snapshot || store.workspaceTransition) {
+    if (store.workspaceTransition || !store.workspaces.some((item) =>
+      item.id === store.activeWorkspaceId && item.status === "running")) {
       return null;
     }
     switch (store.connectionStatus) {
@@ -366,7 +368,9 @@ export function App() {
               </div>
 
               <div class="flex min-w-0 items-center gap-2.5">
-                <SessionHeading />
+                <Show when={store.snapshot || store.sessionTransition?.kind === "switch"}>
+                  <SessionHeading />
+                </Show>
 
                 <Show when={connectionLabel()}>
                   {(label) => (
@@ -531,7 +535,7 @@ export function App() {
                     inert={!hasDockedTray() ? true : undefined}
                   >
                     <div class="accordion-inner">
-                      <Show when={dockedTrayExit.mounted()}>
+                      <Show when={dockedTrayExit.mounted() && store.snapshot?.instance_id} keyed>
                         <div class="overflow-hidden rounded-t-xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)]">
                           <div class="divide-y divide-[var(--border-subtle)]">
                             <InteractionCards />
@@ -543,7 +547,7 @@ export function App() {
                               onToggle={() => setTodoOpen((v) => !v)}
                               onDismissEmpty={() => setTodoForceEmpty(false)}
                             />
-                            <QueuedPromptTray onEditQueued={(text) => composerRecall?.(text)} />
+                            <QueuedPromptTray onEditQueued={(prompt) => composerRecall?.(prompt)} />
                           </div>
                         </div>
                       </Show>
@@ -586,8 +590,16 @@ export function App() {
           </div>
         </div>
 
-        <Show when={historySessionId()} keyed>
-          {(sessionId) => <HistoryTree sessionId={sessionId} onClose={() => setHistorySessionId(null)} />}
+        <Show when={historyInstanceId() && store.snapshot?.session.id} keyed>
+          {(sessionId) => (
+            <HistoryTree
+              sessionId={sessionId}
+              onClose={(draft) => {
+                setHistoryInstanceId(null);
+                if (draft) composerRecall?.(draft);
+              }}
+            />
+          )}
         </Show>
         <Show when={store.workspaces.find((ws) => ws.id === store.activeWorkspaceId)?.remote_url ?? "local"} keyed>
           {(_client) => <>

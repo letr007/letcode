@@ -13,15 +13,22 @@ export interface SessionMetaView {
 }
 
 export interface SessionTransition {
-  kind: "create" | "switch";
+  kind: "create" | "switch" | "close";
   sessionId?: string;
 }
 
 export interface RetryState {
   phase: "scheduled" | "started";
+  reason?: string;
   attempt: number;
   maxAttempts: number;
   deadline: number;
+}
+
+export interface ModelFailureSummary {
+  reason: string;
+  status?: number;
+  retry_exhausted_attempts?: number;
 }
 
 export interface ModelOptionView {
@@ -80,6 +87,7 @@ export interface ActiveToolView {
 }
 
 export interface ActiveTurnStepView {
+  last_message?: string | null;
   event_seq?: number;
   message_id?: string | null;
   stream_key?: string | null;
@@ -120,6 +128,8 @@ export interface ShellListResponse {
 export interface QueuedPromptView {
   submission_id: string;
   text: string;
+  selected_skills?: string[];
+  history_skills?: HistorySkills;
   attachment_count: number;
 }
 
@@ -146,6 +156,19 @@ export interface ChildSessionView {
 export interface ChildSessionsResponse {
   session_id: string;
   children: ChildSessionView[];
+}
+
+export type ChildOutput =
+  | { kind: "snapshot"; active_turn: ActiveTurnView; messages?: HistoryMessageView[]; refresh?: boolean }
+  | { kind: "assistant_delta"; message_id?: string | null; delta: string }
+  | { kind: "reasoning_delta"; item_id: string; delta: string }
+  | { kind: "tool_output_delta"; call_id: string; chunk: string }
+  | { kind: "closed" };
+
+export interface ChildFrame extends SessionTarget {
+  child_session_id: string;
+  child_instance_id: string | null;
+  output: ChildOutput;
 }
 
 export interface ChildSessionMessagesResponse {
@@ -208,7 +231,29 @@ export interface PendingQuestionView {
   child_session_id?: string | null;
 }
 
+export interface SessionTarget {
+  session_id: string;
+  instance_id: string;
+}
+
+export type QueuedSettingView =
+  | { model_id: string }
+  | { permission_mode: "safe" | "default" | "auto" | "yolo" }
+  | { reasoning_effort: string }
+  | { fast_mode: string | null }
+  | { fake_client: string | null }
+  | { toggle_fast_mode: null }
+  | { toggle_mcp_server: string }
+  | { expert_allowed_models: { agent_name: string; model_ids: string[]; fallback_to_main?: boolean; follow_main?: boolean } };
+
+export type QueueItemView =
+  | { kind: "prompt"; submission_id: string }
+  | { kind: "setting"; setting: QueuedSettingView }
+  | { kind: "configuration" }
+  | { kind: "peer"; from_session_id: string };
+
 export interface ServerSnapshot {
+  instance_id: string;
   protocol_version: number;
   latest_seq: number;
   oldest_seq: number;
@@ -219,6 +264,7 @@ export interface ServerSnapshot {
   session: SessionMetaView;
   settings: SettingsSnapshotView;
   active_turn?: ActiveTurnView | null;
+  pending_queue: QueueItemView[];
   queued_prompts: QueuedPromptView[];
   shells: ShellView[];
   todos: TodoItemView[];
@@ -228,10 +274,9 @@ export interface ServerSnapshot {
   pending_questions: PendingQuestionView[];
 }
 
-export interface ServerEventEnvelope<T = unknown> {
+export interface ServerEventEnvelope<T = unknown> extends SessionTarget {
   seq: number;
   ts_ms: number;
-  session_id: string;
   type: string;
   payload: T;
 }
@@ -250,13 +295,14 @@ export interface SessionSummaryView {
   active?: boolean;
 }
 
-export interface SessionActivatedResponse {
-  session_id: string;
+export interface SessionActivatedResponse extends SessionTarget {
   snapshot: ServerSnapshot;
 }
 
 export interface SessionStatusChange {
   session_id: string;
+  session?: SessionSummaryView;
+  active: boolean;
   status: SessionRunStatus;
   title?: string | null;
   pending_permissions_count: number;
@@ -273,6 +319,7 @@ export interface TokenUsage {
   unreported_requests: number;
   input_tokens: number;
   cached_input_tokens: number;
+  unknown_cache_input_tokens: number;
   cache_write_tokens: number;
   output_tokens: number;
 }
@@ -303,6 +350,36 @@ export interface UsageReport {
   today: number;
 }
 
+export type HistoryEntryDetail =
+  | { kind: "reasoning"; content: string; duration_ms?: number | null }
+  | {
+      kind: "tool";
+      call_id: string;
+      name: string;
+      arguments: string;
+      status: "pending" | "completed" | "failed" | "cancelled";
+      output?: string | null;
+    }
+  | { kind: "compaction"; content: string }
+  | { kind: "shell"; output: string };
+
+export interface HistorySkills {
+  entry_id: string;
+  names: string[];
+}
+
+export interface HistoryDraft {
+  entry_id: string;
+  text: string;
+  selected_skills: string[];
+  attachments: AttachmentUploadResponse[];
+}
+
+export interface HistorySelectionResponse {
+  session_id: string;
+  draft: Omit<HistoryDraft, "entry_id"> | null;
+}
+
 export interface HistoryEntryView {
   id: string;
   parent_id: string | null;
@@ -310,6 +387,8 @@ export interface HistoryEntryView {
   branch_id: string;
   kind: "user" | "assistant" | "other";
   label: string;
+  navigable: boolean;
+  details: HistoryEntryDetail[];
 }
 
 export interface SessionHistoryResponse {
@@ -343,11 +422,13 @@ export interface SubagentResultView {
 }
 
 export interface HistoryMessageView {
+  turn_row?: { kind: "process" } | { kind: "answer"; text?: string };
   sequence?: number;
   event_seq?: number;
   id: string;
   role: string;
   text: string;
+  selected_skills?: string[];
   stream_key?: string | null;
   reasoning?: string | null;
   attachments: HistoryAttachmentView[];
@@ -376,13 +457,16 @@ export interface VapidPublicKeyResponse {
 
 export type PermissionDecisionKind = "allow_once" | "allow_always" | "deny";
 
-export interface UpdateSettingsRequest {
-  session_id?: string;
+export interface SessionInitialSettings {
   model_id?: string;
   reasoning_effort?: string;
   permission_mode?: string;
   fast_mode?: string | null;
   fake_client?: string | null;
+}
+
+export interface UpdateSettingsRequest extends SessionInitialSettings {
+  session_id?: string;
   redact_enabled?: boolean;
   toggle_mcp_server?: string;
 }
@@ -396,6 +480,7 @@ export interface ExpertAgentView {
   agent_name: string;
   route_id: string;
   allowed_models: string[];
+  follow_main: boolean;
   reasoning_effort?: string;
   reasoning_efforts: string[];
   backend?: "chat" | "jev";
@@ -403,6 +488,7 @@ export interface ExpertAgentView {
 }
 
 export interface AgentsCatalogResponse {
+  revision: string;
   experts: ExpertAgentView[];
 }
 
@@ -449,13 +535,14 @@ export interface ProviderModelConfigView {
 }
 
 export interface ProviderConfigView {
+  chatgpt_account?: string;
   name: string;
   protocol: string | null;
   base_url: string;
   has_credential: boolean;
   credential_env?: string | null;
   has_stored_credential: boolean;
-  credential_source: "environment" | "inline" | "none";
+  credential_source: "environment" | "inline" | "none" | "chatgpt";
   default_credential_env: string;
   default_model: string;
   advanced?: Record<string, unknown>;
@@ -481,6 +568,7 @@ export interface ConfigEntryView {
 }
 
 export interface ConfigSnapshotResponse {
+  revision: string;
   config_path: string;
   active_provider: string;
   subagents_mode: string;
@@ -490,6 +578,8 @@ export interface ConfigSnapshotResponse {
 }
 
 export interface UpdateConfigRequest {
+  add_chatgpt?: { account: string; model: string };
+  revision: string;
   active_provider?: string;
   subagents_mode?: string;
   submit_while_running?: string;
@@ -574,11 +664,9 @@ export interface RemoteClientView {
   name: string | null;
 }
 
-export interface SetupRequest {
-  base_url: string;
-  api_key: string;
-  model: string;
-}
+export type SetupRequest =
+  | { base_url: string; api_key: string; model: string }
+  | { chatgpt_account: string; model: string };
 
 export interface WorkspacesResponse {
   setup_required?: boolean;
