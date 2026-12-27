@@ -4024,13 +4024,20 @@ impl TuiRuntime {
                 }
             }
             Some(TranscriptClickTarget::OpenUrl(_)) => {}
+            Some(TranscriptClickTarget::ToolGroup(first)) if !activate_link => {
+                self.state.toggle_tool_group(&first, row);
+            }
             Some(TranscriptClickTarget::ToolCard(call_id)) if !activate_link => {
-                self.state.toggle_tool_output(&call_id);
+                self.state.toggle_tool_output_at(&call_id, row);
             }
             Some(TranscriptClickTarget::ReasoningCard(uid)) if !activate_link => {
                 self.state.toggle_reasoning_display(uid);
             }
-            Some(TranscriptClickTarget::ToolCard(_) | TranscriptClickTarget::ReasoningCard(_))
+            Some(
+                TranscriptClickTarget::ToolGroup(_)
+                | TranscriptClickTarget::ToolCard(_)
+                | TranscriptClickTarget::ReasoningCard(_),
+            )
             | None => {}
         }
     }

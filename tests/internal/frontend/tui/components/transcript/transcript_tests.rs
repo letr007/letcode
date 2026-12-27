@@ -81,8 +81,7 @@ fn live_reasoning_visible_window_tracks_elapsed_layout() {
                 display,
                 false,
                 state.tools_display,
-                false,
-                tool_card::ToolGroupStats::default(),
+                None,
                 Some(960),
                 std::time::Instant::now(),
                 theme.canvas(),
@@ -311,8 +310,7 @@ fn auto_review_renders_lock_status_and_expanded_rationale() {
         crate::frontend::command::ThoughtsDisplayMode::Full,
         false,
         crate::frontend::command::ToolsDisplayMode::Detailed,
-        false,
-        tool_card::ToolGroupStats::default(),
+        None,
         None,
         std::time::Instant::now(),
         theme.canvas(),
@@ -330,8 +328,7 @@ fn auto_review_renders_lock_status_and_expanded_rationale() {
         crate::frontend::command::ThoughtsDisplayMode::Full,
         false,
         crate::frontend::command::ToolsDisplayMode::Detailed,
-        false,
-        tool_card::ToolGroupStats::default(),
+        None,
         None,
         std::time::Instant::now(),
         theme.canvas(),
@@ -378,8 +375,7 @@ fn auto_review_renders_lock_status_and_expanded_rationale() {
         crate::frontend::command::ThoughtsDisplayMode::Full,
         false,
         crate::frontend::command::ToolsDisplayMode::Detailed,
-        false,
-        tool_card::ToolGroupStats::default(),
+        None,
         None,
         std::time::Instant::now(),
         theme.canvas(),
@@ -476,8 +472,7 @@ fn transcript_cards_use_right_pad_without_narrowing_ordinary_assistant() {
                     crate::frontend::command::ThoughtsDisplayMode::Full,
                     false,
                     crate::frontend::command::ToolsDisplayMode::Detailed,
-                    false,
-                    tool_card::ToolGroupStats::default(),
+                    None,
                     None,
                     std::time::Instant::now(),
                     theme.canvas(),
@@ -520,8 +515,7 @@ fn transcript_cards_use_right_pad_without_narrowing_ordinary_assistant() {
             crate::frontend::command::ThoughtsDisplayMode::Full,
             false,
             crate::frontend::command::ToolsDisplayMode::Detailed,
-            false,
-            tool_card::ToolGroupStats::default(),
+            None,
             None,
             std::time::Instant::now(),
             theme.canvas(),
@@ -926,6 +920,65 @@ fn compact_tool_cache_refreshes_when_an_earlier_call_finishes() {
 }
 
 #[test]
+fn compact_tool_groups_keep_their_headers_and_expand_independently_as_calls_arrive() {
+    let mut state = TuiState::default();
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Compact);
+    let start = |state: &mut TuiState, id: &str| {
+        let mut event = ToolStartedEvent::new(id, "fs__read", "read");
+        event.arguments = Some(json!({"path": format!("{id}.rs")}).to_string());
+        state.apply_event(SessionEvent::ToolStarted(event));
+    };
+    let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 96, 30);
+    start(&mut state, "first");
+    start(&mut state, "second");
+    let closed = draw(&mut state);
+    assert!(
+        !closed.contains("first.rs") && closed.contains("second.rs"),
+        "{closed}"
+    );
+    state.toggle_tool_group("first", 0);
+    let open = draw(&mut state);
+    assert!(
+        open.contains("Tools · 2") && open.contains("first.rs"),
+        "{open}"
+    );
+    start(&mut state, "third");
+    let appended = draw(&mut state);
+    let mut lines = appended.lines();
+    for text in ["Tools · 3", "first.rs", "second.rs", "third.rs"] {
+        assert!(lines.any(|line| line.contains(text)), "{appended}");
+    }
+    assert_eq!(appended.matches("third.rs").count(), 1);
+    let rebuilds = state.transcript_render_cache.row_count_rebuilds;
+    state.status_spinner_frame += 1;
+    assert!(draw(&mut state).contains("Tools · 3"));
+    assert_eq!(state.transcript_render_cache.row_count_rebuilds, rebuilds);
+
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "Next group",
+    )));
+    start(&mut state, "fourth");
+    start(&mut state, "fifth");
+    let split = draw(&mut state);
+    assert!(
+        split.contains("first.rs") && !split.contains("fourth.rs"),
+        "{split}"
+    );
+    state.toggle_tool_group("fourth", 0);
+    let both = draw(&mut state);
+    assert!(
+        both.contains("first.rs") && both.contains("fourth.rs"),
+        "{both}"
+    );
+    state.toggle_tool_group("first", 0);
+    let second_only = draw(&mut state);
+    assert!(
+        !second_only.contains("first.rs") && second_only.contains("fourth.rs"),
+        "{second_only}"
+    );
+}
+
+#[test]
 fn compact_tools_render_background_subagents_as_detailed_cards() {
     let mut state = TuiState::default();
     state.set_language(Some(crate::frontend::tui::i18n::Language::En));
@@ -1284,6 +1337,15 @@ fn result_mode_shows_compact_work_until_each_turn_has_a_final_reply() {
         assert!(working.contains(value), "{working}");
     }
     assert!(!working.contains("Private details"));
+    state.toggle_tool_group("call-1", 0);
+    state.toggle_tool_output("call-1");
+    let expanded = draw(&mut state);
+    assert!(
+        expanded.contains("Tools · 1")
+            && expanded.contains("Cargo.toml")
+            && expanded.contains("{}"),
+        "{expanded}"
+    );
     state.push_queued_user_message_preview(
         crate::projection::user_content::UserMessageSubmission::new("next", "Check again".into()),
     );
@@ -1305,7 +1367,9 @@ fn result_mode_shows_compact_work_until_each_turn_has_a_final_reply() {
     for value in [
         "Inspecting",
         "Reading files.",
+        "Tools · 1",
         "Cargo.toml",
+        "{}",
         "Finishing up.",
     ] {
         assert!(!done.contains(value), "{done}");
@@ -2644,8 +2708,7 @@ fn streaming_assistant_tail_is_faded() {
         crate::frontend::command::ThoughtsDisplayMode::Full,
         false,
         crate::frontend::command::ToolsDisplayMode::Detailed,
-        false,
-        tool_card::ToolGroupStats::default(),
+        None,
         None,
         now,
         theme.canvas(),

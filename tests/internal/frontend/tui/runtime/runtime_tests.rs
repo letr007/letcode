@@ -827,6 +827,88 @@ fn zero_distance_drag_does_not_swallow_auto_review_toggle() {
 }
 
 #[test]
+fn compact_tool_group_clicks_keep_the_header_visible_and_toggle_individual_outputs() {
+    let mut runtime = runtime();
+    runtime
+        .state_mut()
+        .set_tools_display(ToolsDisplayMode::Compact);
+    for index in 0..50 {
+        let id = format!("read-{index}");
+        let mut started = ToolStartedEvent::new(&id, "fs__read", "read");
+        started.arguments =
+            Some(serde_json::json!({"path": format!("file-{index}.rs")}).to_string());
+        runtime.apply_session_transport_event(SessionTransportEvent::ToolStarted(started));
+        runtime.apply_session_transport_event(SessionTransportEvent::ToolFinished(
+            ToolFinishedEvent {
+                call_id: id,
+                name: "fs__read".into(),
+                summary: "read".into(),
+                outcome: ToolOutcome::Success,
+                output: Some(format!("result-{index}-end")),
+            },
+        ));
+    }
+    render_runtime_transcript(&mut runtime);
+    let click = |runtime: &mut TuiRuntime, text: &str, target: TranscriptClickTarget| {
+        let state = runtime.state();
+        let cache = &state.transcript_render_cache;
+        let absolute = cache
+            .entries()
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| {
+                entry
+                    .document
+                    .lines
+                    .iter()
+                    .position(|line| line.spans.iter().any(|span| span.text.contains(text)))
+                    .map(|offset| cache.row_starts()[index] + offset)
+            })
+            .unwrap_or_else(|| panic!("missing {text}"));
+        let area = state.last_transcript_area;
+        let row = area.y
+            + u16::try_from(
+                absolute
+                    .checked_sub(state.last_transcript_scroll_top)
+                    .expect("above viewport"),
+            )
+            .unwrap();
+        let col = area.x + 4;
+        assert!(row < area.bottom(), "{text} below viewport");
+        assert_eq!(state.transcript_click_target(col, row), Some(target));
+        runtime.handle_selection_start(col, row);
+        runtime.handle_selection_end(col, row, false);
+        render_runtime_transcript(runtime);
+    };
+    let group = TranscriptClickTarget::ToolGroup("read-0".into());
+    click(&mut runtime, "Tools · 50", group.clone());
+    click(
+        &mut runtime,
+        "file-0.rs",
+        TranscriptClickTarget::ToolCard("read-0".into()),
+    );
+    click(
+        &mut runtime,
+        "result-0-end",
+        TranscriptClickTarget::ToolCard("read-0".into()),
+    );
+    click(
+        &mut runtime,
+        "file-1.rs",
+        TranscriptClickTarget::ToolCard("read-1".into()),
+    );
+    assert!(runtime.state().tool_output_is_expanded("read-1"));
+    assert!(!runtime.state().tool_output_is_expanded("read-0"));
+    click(&mut runtime, "Tools · 50", group);
+    assert!(
+        runtime.state().transcript_render_cache.entries()[0]
+            .document
+            .lines
+            .is_empty()
+    );
+}
+
+#[test]
 fn clicking_a_long_write_diff_reveals_and_hides_the_tail() {
     let mut runtime = runtime();
     runtime.state_mut().set_tool_output_expanded(false);

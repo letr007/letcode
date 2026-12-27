@@ -217,7 +217,7 @@ pub struct ToolGroupStats {
 }
 
 pub fn render_tool_group_document(
-    latest: &ToolView,
+    latest: Option<&ToolView>,
     stats: ToolGroupStats,
     theme: Theme,
     width: usize,
@@ -279,17 +279,20 @@ pub fn render_tool_group_document(
         boundary: Break::HardBreak,
     });
 
-    let mut trace_spans = vec![SemanticSpan::decoration("  ", theme.app_style())];
-    trace_spans.extend(tool_trace_segments(latest, style));
-    document.push_semantic_line(SemanticLine {
-        spans: clip_semantic_spans(trace_spans, width),
-        boundary: Break::End,
-    });
+    if let Some(latest) = latest {
+        let mut trace_spans = vec![SemanticSpan::decoration("  ", theme.app_style())];
+        trace_spans.extend(tool_trace_segments(latest, style));
+        document.push_semantic_line(SemanticLine {
+            spans: clip_semantic_spans(trace_spans, width),
+            boundary: Break::End,
+        });
+    }
     document.finish();
     debug_assert!(document.validate());
     document
 }
 
+#[cfg(test)]
 pub fn render_tool_card_document(
     tool: &ToolView,
     theme: Theme,
@@ -298,9 +301,34 @@ pub fn render_tool_card_document(
     expanded_output: bool,
     translator: &crate::frontend::tui::i18n::Translator,
 ) -> Document<Style> {
+    render_tool_document(
+        tool,
+        theme,
+        width,
+        frame,
+        expanded_output,
+        translator,
+        false,
+    )
+}
+
+pub(super) fn render_tool_document(
+    tool: &ToolView,
+    theme: Theme,
+    width: usize,
+    frame: usize,
+    expanded_output: bool,
+    translator: &crate::frontend::tui::i18n::Translator,
+    grouped: bool,
+) -> Document<Style> {
     let policy = PresentationPolicy;
     let mut document = Document::default();
     if tool_card_details(tool, &policy).is_none() {
+        return document;
+    }
+    if grouped && !expanded_output {
+        document.push_semantic_line(render_tool_trace_line(tool, theme, width, frame));
+        document.finish();
         return document;
     }
     if matches!(
@@ -358,7 +386,16 @@ pub fn render_tool_card_document(
     } else {
         let body = render_tool_body_lines(tool, theme, width, frame, expanded_output);
         if body.is_empty() {
-            vec![render_tool_trace_line(tool, theme, width, frame)]
+            let mut lines = vec![render_tool_trace_line(tool, theme, width, frame)];
+            if grouped && tool.status == ToolExecutionStatus::Succeeded {
+                lines.extend(render_generic_output_lines(
+                    tool,
+                    theme,
+                    width,
+                    expanded_output,
+                ));
+            }
+            lines
         } else {
             body
         }

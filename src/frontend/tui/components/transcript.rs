@@ -57,6 +57,7 @@ pub struct TranscriptView<'a> {
     status_spinner_frame: usize,
     tool_output_expanded: bool,
     tool_output_overrides: &'a std::collections::HashMap<String, bool>,
+    expanded_tool_groups: &'a std::collections::HashSet<String>,
     reasoning_toggles: &'a std::collections::HashSet<u64>,
     terminal_bg: Option<crate::frontend::tui::terminal_bg::Rgb>,
 }
@@ -75,6 +76,7 @@ impl<'a> TranscriptView<'a> {
             status_spinner_frame: state.status_spinner_frame,
             tool_output_expanded: state.tool_output_expanded,
             tool_output_overrides: &state.tool_output_overrides,
+            expanded_tool_groups: &state.expanded_tool_groups,
             reasoning_toggles: &state.reasoning_display_overrides,
             terminal_bg: state.terminal_background(),
         }
@@ -109,6 +111,7 @@ pub struct TranscriptRenderCache {
     row_counts: Vec<usize>,
     live_render_frames: Vec<Option<usize>>,
     reasoning_toggleable: Vec<bool>,
+    tool_group_headers: std::collections::HashMap<usize, ToolGroup>,
     #[cfg(test)]
     row_count_rebuilds: usize,
     /// Characters of assistant text handed to the markdown renderer.
@@ -142,6 +145,7 @@ impl TranscriptRenderCache {
         self.row_counts.clear();
         self.live_render_frames.clear();
         self.reasoning_toggleable.clear();
+        self.tool_group_headers.clear();
         self.streaming_markdown = None;
     }
 
@@ -160,6 +164,7 @@ impl TranscriptRenderCache {
             && self.row_counts.is_empty()
             && self.live_render_frames.is_empty()
             && self.reasoning_toggleable.is_empty()
+            && self.tool_group_headers.is_empty()
             && self.streaming_markdown.is_none()
     }
 
@@ -210,6 +215,17 @@ impl TranscriptRenderCache {
     /// 获取缓存条目的引用（用于文本选择）
     pub fn entries(&self) -> &[TranscriptRenderCacheEntry] {
         &self.entries
+    }
+
+    pub(crate) fn item_at_row(&self, row: usize) -> Option<usize> {
+        self.row_starts
+            .partition_point(|&start| start <= row)
+            .checked_sub(1)
+    }
+
+    pub(crate) fn tool_group_click(&self, index: usize, line: usize) -> Option<usize> {
+        let group = self.tool_group_headers.get(&index)?;
+        (line == 0 || !group.expanded).then_some(group.first)
     }
 
     pub(crate) fn is_reasoning_toggleable(&self, index: usize) -> bool {
@@ -486,11 +502,12 @@ pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> 
         lines.extend((0..surface::TRANSCRIPT_TOP_SPACER).map(|_| Line::from("")));
     }
 
-    for (index, item) in items.iter().enumerate() {
-        if !timeline_item_is_visible(view, index) {
+    for (index, layout) in view.item_layouts().enumerate() {
+        let item = &items[index];
+        if !layout.visible {
             continue;
         }
-        if timeline_item_needs_separator_before(view, index) {
+        if layout.separator {
             lines.push(Line::from(""));
         }
 
@@ -512,9 +529,7 @@ pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> 
             reasoning_toggled,
             next_reasoning,
             view.tools_display,
-            index + 1 < items.len()
-                && is_compact_tool_group_item(&items[index + 1], view.tools_display),
-            compact_tool_group_stats(items, index, view.tools_display),
+            layout.header,
             if matches!(
                 view.thoughts_display,
                 ThoughtsDisplayMode::Compact | ThoughtsDisplayMode::Result
@@ -587,7 +602,7 @@ fn refresh_animations(
     let mut animated = std::mem::take(&mut cache.animated_items);
     let mut same_heights = true;
     animated.retain(|&index| {
-        refresh_cached_item_document(view, cache, index, theme, width);
+        refresh_cached_item_document(view, cache, index, theme, width, true);
         same_heights &= cache.entries[index].document.lines.len() == cache.row_counts[index];
         cache.live_render_frames[index].is_some()
     });
@@ -624,30 +639,27 @@ fn rebuild_rows(
     let mut rows = surface::TRANSCRIPT_TOP_SPACER;
     cache.row_starts.clear();
     cache.row_counts.clear();
-    let mut previous_visible_index = None;
-
-    for index in 0..item_count {
-        let visible = timeline_item_is_visible(view, index);
-        if visible
-            && previous_visible_index.is_some_and(|previous| {
-                !matches!(
-                    (&items[previous], &items[index]),
-                    (TimelineItem::Todo(_), TimelineItem::Todo(_))
-                )
-            })
-        {
+    cache
+        .tool_group_headers
+        .retain(|&index, _| index < item_count);
+    for (index, layout) in view.item_layouts().enumerate() {
+        if layout.separator {
             rows = rows.saturating_add(1);
         }
         cache.row_starts.push(rows);
-        refresh_cached_item_document(view, cache, index, theme, width);
+        let previous = match layout.header {
+            Some(header) => cache.tool_group_headers.insert(index, header),
+            None => cache.tool_group_headers.remove(&index),
+        };
+        if previous != layout.header {
+            cache.entries[index].revision = None;
+        }
+        refresh_cached_item_document(view, cache, index, theme, width, layout.visible);
         let line_count = cache.entries[index].document.lines.len();
         cache.row_counts.push(line_count);
         rows = rows.saturating_add(line_count);
         if cache.live_render_frames[index].is_some() {
             cache.animated_items.push(index);
-        }
-        if visible {
-            previous_visible_index = Some(index);
         }
     }
 
@@ -837,95 +849,116 @@ fn visible_document_lines_with_ranges<'a>(
     rows
 }
 
-fn tool_keeps_card(tool: &ToolView, mode: ToolsDisplayMode) -> bool {
-    (mode == ToolsDisplayMode::Result && tool.is_file_change())
-        || crate::agent::is_subagent_tool_name(&tool.name)
-        || crate::agent::is_subagent_control_tool_name(&tool.name)
+fn grouped_tool(tool: &ToolView, mode: ToolsDisplayMode) -> bool {
+    mode != ToolsDisplayMode::Detailed
+        && !(mode == ToolsDisplayMode::Result && tool.is_file_change())
+        && !crate::agent::is_subagent_tool_name(&tool.name)
+        && !crate::agent::is_subagent_control_tool_name(&tool.name)
 }
 
-fn is_compact_tool_group_item(item: &TimelineItem, mode: ToolsDisplayMode) -> bool {
-    matches!(item, TimelineItem::Tool(tool) if !tool_keeps_card(tool, mode))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ToolGroup {
+    first: usize,
+    expanded: bool,
+    stats: tool_card::ToolGroupStats,
+    revision: u64,
 }
 
-fn timeline_item_is_visible(view: &TranscriptView<'_>, index: usize) -> bool {
-    let timeline = view.timeline;
-    if view.thoughts_display == ThoughtsDisplayMode::Result && timeline.hidden_in_result(index) {
-        return false;
-    }
-    let items = timeline.items();
-    match &items[index] {
-        TimelineItem::Reasoning(_)
-            if matches!(
-                view.thoughts_display,
-                ThoughtsDisplayMode::Compact | ThoughtsDisplayMode::Result
-            ) =>
-        {
-            !matches!(items.get(index + 1), Some(TimelineItem::Reasoning(_)))
+impl ToolGroup {
+    fn new(view: &TranscriptView<'_>, first: usize, call_id: &str) -> Self {
+        let mut stats = tool_card::ToolGroupStats::default();
+        let mut revision = 0;
+        for (index, item) in view.timeline.items().iter().enumerate().skip(first) {
+            let TimelineItem::Tool(tool) = item else {
+                break;
+            };
+            if !grouped_tool(tool, view.tools_display) || view.hidden_in_result(index) {
+                break;
+            }
+            revision = revision.max(view.timeline.item_revisions()[index]);
+            stats.call_count += 1;
+            stats.failed_count += usize::from(tool.status == ToolExecutionStatus::Failed);
+            stats.cancelled_count += usize::from(tool.status == ToolExecutionStatus::Cancelled);
+            stats.active |= tool_card::tool_is_active(tool);
         }
-        TimelineItem::Tool(tool)
-            if matches!(
-                view.tools_display,
-                ToolsDisplayMode::Compact | ToolsDisplayMode::Result
-            ) =>
-        {
-            tool_keeps_card(tool, view.tools_display)
-                || !items
-                    .get(index + 1)
-                    .is_some_and(|item| is_compact_tool_group_item(item, view.tools_display))
+        Self {
+            first,
+            expanded: view.expanded_tool_groups.contains(call_id),
+            stats,
+            revision,
         }
-        _ => true,
+    }
+
+    fn last(self) -> usize {
+        self.first + self.stats.call_count - 1
     }
 }
 
-#[cfg(test)]
-fn timeline_item_needs_separator_before(view: &TranscriptView<'_>, index: usize) -> bool {
-    if index == 0 || !timeline_item_is_visible(view, index) {
-        return false;
-    }
-    let Some(prev_index) = (0..index)
-        .rev()
-        .find(|&previous| timeline_item_is_visible(view, previous))
-    else {
-        return false;
-    };
-    let items = view.timeline.items();
-    !matches!(
-        (&items[prev_index], &items[index]),
-        (TimelineItem::Todo(_), TimelineItem::Todo(_))
-    )
+#[derive(Default)]
+struct ItemLayout {
+    visible: bool,
+    separator: bool,
+    header: Option<ToolGroup>,
 }
 
-fn compact_tool_group_stats(
-    items: &[TimelineItem],
-    index: usize,
-    mode: ToolsDisplayMode,
-) -> tool_card::ToolGroupStats {
-    if !items
-        .get(index)
-        .is_some_and(|item| is_compact_tool_group_item(item, mode))
-    {
-        return tool_card::ToolGroupStats::default();
+impl TranscriptView<'_> {
+    fn hidden_in_result(&self, index: usize) -> bool {
+        self.thoughts_display == ThoughtsDisplayMode::Result
+            && self.timeline.hidden_in_result(index)
     }
-    let start = (0..index)
-        .rev()
-        .take_while(|previous| is_compact_tool_group_item(&items[*previous], mode))
-        .last()
-        .unwrap_or(index);
-    let mut stats = tool_card::ToolGroupStats::default();
-    for tool in items[start..=index].iter().filter_map(|item| match item {
-        TimelineItem::Tool(tool) => Some(tool),
-        _ => None,
-    }) {
-        stats.call_count = stats.call_count.saturating_add(1);
-        stats.failed_count = stats
-            .failed_count
-            .saturating_add(usize::from(tool.status == ToolExecutionStatus::Failed));
-        stats.cancelled_count = stats
-            .cancelled_count
-            .saturating_add(usize::from(tool.status == ToolExecutionStatus::Cancelled));
-        stats.active |= tool_card::tool_is_active(tool);
+
+    pub(crate) fn is_grouped_tool(&self, index: usize) -> bool {
+        matches!(self.timeline.items().get(index), Some(TimelineItem::Tool(tool)) if grouped_tool(tool, self.tools_display))
     }
-    stats
+
+    fn item_layouts(&self) -> impl Iterator<Item = ItemLayout> {
+        let items = self.timeline.items();
+        let mut group: Option<ToolGroup> = None;
+        let mut previous: Option<&TimelineItem> = None;
+        items.iter().enumerate().map(move |(index, item)| {
+            if self.hidden_in_result(index) {
+                return ItemLayout::default();
+            }
+            let continuation = group.is_some_and(|group| group.expanded);
+            let mut header = None;
+            let visible = match item {
+                TimelineItem::Reasoning(_)
+                    if matches!(
+                        self.thoughts_display,
+                        ThoughtsDisplayMode::Compact | ThoughtsDisplayMode::Result
+                    ) =>
+                {
+                    !matches!(items.get(index + 1), Some(TimelineItem::Reasoning(_)))
+                }
+                TimelineItem::Tool(tool) if grouped_tool(tool, self.tools_display) => {
+                    let current =
+                        *group.get_or_insert_with(|| ToolGroup::new(self, index, &tool.call_id));
+                    let last = index == current.last();
+                    if last {
+                        group = None;
+                    }
+                    if (current.expanded && index == current.first) || (!current.expanded && last) {
+                        header = Some(current);
+                    }
+                    current.expanded || last
+                }
+                _ => true,
+            };
+            let separator = visible
+                && !continuation
+                && previous.is_some_and(|prev| {
+                    !matches!((prev, item), (TimelineItem::Todo(_), TimelineItem::Todo(_)))
+                });
+            if visible {
+                previous = Some(item);
+            }
+            ItemLayout {
+                visible,
+                separator,
+                header,
+            }
+        })
+    }
 }
 
 fn compact_reasoning_group_elapsed_ms(items: &[TimelineItem], index: usize) -> Option<u64> {
@@ -951,26 +984,6 @@ fn compact_reasoning_group_elapsed_ms(items: &[TimelineItem], index: usize) -> O
         }
     }
     found.then_some(total)
-}
-
-fn compact_tool_group_revision(
-    items: &[TimelineItem],
-    revisions: &[u64],
-    index: usize,
-    mode: ToolsDisplayMode,
-) -> Option<u64> {
-    if !items
-        .get(index)
-        .is_some_and(|item| is_compact_tool_group_item(item, mode))
-    {
-        return revisions.get(index).copied();
-    }
-    let start = (0..index)
-        .rev()
-        .take_while(|previous| is_compact_tool_group_item(&items[*previous], mode))
-        .last()
-        .unwrap_or(index);
-    revisions.get(start..=index)?.iter().copied().max()
 }
 
 fn compact_reasoning_group_revision(
@@ -1016,9 +1029,10 @@ fn refresh_cached_item_document(
     index: usize,
     theme: Theme,
     width: usize,
+    visible: bool,
 ) {
     let mut thumbnails = cache.thumbnails.get_mut(index);
-    if !timeline_item_is_visible(view, index) {
+    if !visible {
         if let Some(images) = thumbnails {
             images.clear();
         }
@@ -1053,28 +1067,16 @@ fn refresh_cached_item_document(
 
     let now = std::time::Instant::now();
     let fade_backdrop = assistant_fade::fade_backdrop(theme, view.terminal_bg);
-    let (revision, live, item, next_reasoning, next_tool, tool_group_stats) = {
+    let header = cache.tool_group_headers.get(&index).copied();
+    let (revision, live, item, next_reasoning) = {
         let timeline = view.timeline;
         let items = timeline.items();
         let revisions = timeline.item_revisions();
         let item = &items[index];
         let next_reasoning =
             index + 1 < items.len() && matches!(items[index + 1], TimelineItem::Reasoning(_));
-        let next_tool = index + 1 < items.len()
-            && is_compact_tool_group_item(&items[index + 1], view.tools_display);
-        let grouped_tools = matches!(
-            view.tools_display,
-            ToolsDisplayMode::Compact | ToolsDisplayMode::Result
-        );
-        let group_tail =
-            grouped_tools && !next_tool && is_compact_tool_group_item(item, view.tools_display);
-        let tool_group_stats = if group_tail {
-            compact_tool_group_stats(items, index, view.tools_display)
-        } else {
-            tool_card::ToolGroupStats::default()
-        };
-        let revision = if group_tail {
-            compact_tool_group_revision(items, revisions, index, view.tools_display)
+        let revision = if let Some(group) = header {
+            Some(group.revision)
         } else if matches!(
             view.thoughts_display,
             ThoughtsDisplayMode::Compact | ThoughtsDisplayMode::Result
@@ -1085,8 +1087,8 @@ fn refresh_cached_item_document(
         } else {
             revisions.get(index).copied()
         };
-        let live = if group_tail {
-            tool_group_stats.active
+        let live = if let Some(group) = header {
+            group.stats.active
         } else {
             matches!(
                 item,
@@ -1102,14 +1104,7 @@ fn refresh_cached_item_document(
                     if reasoning.streaming || reasoning.transition_started_at.is_some()
             ) || matches!(item, TimelineItem::Assistant(message) if message.is_fading(now))
         };
-        (
-            revision,
-            live,
-            item,
-            next_reasoning,
-            next_tool,
-            tool_group_stats,
-        )
+        (revision, live, item, next_reasoning)
     };
     let frame = view.status_spinner_frame;
     if cache.entries[index].revision == revision
@@ -1137,8 +1132,7 @@ fn refresh_cached_item_document(
         reasoning_toggled,
         next_reasoning,
         view.tools_display,
-        next_tool,
-        tool_group_stats,
+        header,
         if matches!(
             view.thoughts_display,
             ThoughtsDisplayMode::Compact | ThoughtsDisplayMode::Result
@@ -1246,8 +1240,7 @@ struct TimelineItemComponent<'a> {
     reasoning_toggleable: bool,
     next_reasoning: bool,
     tools_display: ToolsDisplayMode,
-    next_tool: bool,
-    tool_group_stats: tool_card::ToolGroupStats,
+    tool_group: Option<ToolGroup>,
     compact_reasoning_elapsed_ms: Option<u64>,
     now: std::time::Instant,
     fade_backdrop: Color,
@@ -1332,41 +1325,35 @@ impl Component<Style> for TimelineItemComponent<'_> {
                     self.thumbnails.as_deref_mut(),
                 )
             }
-            TimelineItem::Tool(tool) => match self.tools_display {
-                ToolsDisplayMode::Result | ToolsDisplayMode::Compact => {
-                    if tool_keeps_card(tool, self.tools_display) {
-                        build_tool_lines(
-                            &mut out,
-                            tool,
-                            self.theme,
-                            self.width,
-                            self.frame,
-                            self.expanded_output,
-                            self.translator,
-                        );
-                    } else if !self.next_tool {
-                        out.document = tool_card::render_tool_group_document(
-                            tool,
-                            self.tool_group_stats,
-                            self.theme,
-                            self.width,
-                            self.frame,
-                            self.translator,
-                        );
-                    }
-                }
-                ToolsDisplayMode::Detailed => {
-                    build_tool_lines(
-                        &mut out,
-                        tool,
+            TimelineItem::Tool(tool) => {
+                if let Some(group) = self.tool_group {
+                    out.document = tool_card::render_tool_group_document(
+                        (!group.expanded).then_some(tool),
+                        group.stats,
                         self.theme,
                         self.width,
                         self.frame,
-                        self.expanded_output,
                         self.translator,
                     );
                 }
-            },
+                if self.tool_group.is_none_or(|group| group.expanded) {
+                    let grouped = grouped_tool(tool, self.tools_display);
+                    append_tool_document(
+                        &mut out,
+                        tool_card::render_tool_document(
+                            tool,
+                            self.theme,
+                            card_content_width(self.width, self.theme),
+                            self.frame,
+                            self.expanded_output,
+                            self.translator,
+                            grouped,
+                        ),
+                        self.width,
+                        self.theme,
+                    );
+                }
+            }
             TimelineItem::Delegation(delegation) => {
                 append_card_document(
                     &mut out,
@@ -1450,8 +1437,7 @@ fn render_timeline_item(
     reasoning_toggled: bool,
     next_reasoning: bool,
     tools_display: ToolsDisplayMode,
-    next_tool: bool,
-    tool_group_stats: tool_card::ToolGroupStats,
+    tool_group: Option<ToolGroup>,
     compact_reasoning_elapsed_ms: Option<u64>,
     now: std::time::Instant,
     fade_backdrop: Color,
@@ -1474,8 +1460,7 @@ fn render_timeline_item(
         reasoning_toggleable: false,
         next_reasoning,
         tools_display,
-        next_tool,
-        tool_group_stats,
+        tool_group,
         compact_reasoning_elapsed_ms,
         now,
         fade_backdrop,
@@ -1503,8 +1488,7 @@ fn render_timeline_item_document(
     thoughts_display: ThoughtsDisplayMode,
     next_reasoning: bool,
     tools_display: ToolsDisplayMode,
-    next_tool: bool,
-    tool_group_stats: tool_card::ToolGroupStats,
+    tool_group: Option<ToolGroup>,
     compact_reasoning_elapsed_ms: Option<u64>,
     now: std::time::Instant,
     fade_backdrop: Color,
@@ -1523,8 +1507,7 @@ fn render_timeline_item_document(
         false,
         next_reasoning,
         tools_display,
-        next_tool,
-        tool_group_stats,
+        tool_group,
         compact_reasoning_elapsed_ms,
         now,
         fade_backdrop,
@@ -3052,30 +3035,6 @@ fn append_tool_document(
     } else {
         append_card_document(out, document, width, theme);
     }
-}
-
-fn build_tool_lines(
-    out: &mut TimelineDocument,
-    tool: &ToolView,
-    theme: Theme,
-    width: usize,
-    frame: usize,
-    expanded_output: bool,
-    translator: &Translator,
-) {
-    append_tool_document(
-        out,
-        tool_card::render_tool_card_document(
-            tool,
-            theme,
-            card_content_width(width, theme),
-            frame,
-            expanded_output,
-            translator,
-        ),
-        width,
-        theme,
-    );
 }
 
 fn build_todo_card(

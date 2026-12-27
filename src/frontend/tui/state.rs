@@ -170,6 +170,7 @@ pub struct TextSelection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranscriptClickTarget {
     OpenUrl(String),
+    ToolGroup(String),
     ToolCard(String),
     ReasoningCard(u64),
 }
@@ -1720,6 +1721,7 @@ pub struct TuiState {
     pub child_navigation_prefix_ticks_remaining: u8,
     pub tool_output_expanded: bool,
     pub tool_output_overrides: HashMap<String, bool>,
+    pub(super) expanded_tool_groups: HashSet<String>,
     pub reasoning_display_overrides: HashSet<u64>,
     pub theme_id: String,
     pub custom_theme: Option<Theme>,
@@ -1826,6 +1828,7 @@ impl Default for TuiState {
             child_navigation_prefix_ticks_remaining: 0,
             tool_output_expanded: false,
             tool_output_overrides: HashMap::new(),
+            expanded_tool_groups: HashSet::new(),
             reasoning_display_overrides: HashSet::new(),
             theme_id: ThemeName::default().as_str().to_string(),
             custom_theme: None,
@@ -2119,6 +2122,38 @@ impl TuiState {
 
     pub(super) fn tool_output_is_expanded(&self, call_id: &str) -> bool {
         TranscriptView::new(self).tool_output_is_expanded(call_id)
+    }
+
+    pub(super) fn toggle_tool_group(&mut self, first_call_id: &str, row: u16) {
+        let expanding = !self.expanded_tool_groups.remove(first_call_id);
+        if expanding {
+            self.expanded_tool_groups.insert(first_call_id.to_owned());
+        }
+        self.anchor_tool_click(row, expanding);
+        self.transcript_render_cache.invalidate_row_metadata();
+        self.on_timeline_changed();
+        self.last_transcript_total_rows = None;
+    }
+
+    pub(super) fn toggle_tool_output_at(&mut self, call_id: &str, row: u16) {
+        let absolute_row =
+            self.last_transcript_scroll_top + usize::from(row - self.last_transcript_area.y);
+        if let Some(index) = self.transcript_render_cache.item_at_row(absolute_row)
+            && TranscriptView::new(self).is_grouped_tool(index)
+        {
+            self.anchor_tool_click(row, !self.tool_output_is_expanded(call_id));
+        }
+        self.toggle_tool_output(call_id);
+    }
+
+    fn anchor_tool_click(&mut self, row: u16, expanding: bool) {
+        let area = self.last_transcript_area;
+        let shift = if expanding {
+            row.saturating_sub(area.y + area.height / 2)
+        } else {
+            0
+        };
+        self.pending_scroll_anchor_top = Some(self.last_transcript_scroll_top + usize::from(shift));
     }
 
     pub fn toggle_tool_output(&mut self, call_id: &str) {
@@ -3598,6 +3633,7 @@ impl TuiState {
         self.output_token_rate = None;
         self.output_rate_graph.clear();
         self.reasoning_display_overrides.clear();
+        self.expanded_tool_groups.clear();
         self.pending_scroll_anchor_top = None;
         self.close_dialog();
         self.reset_slash_panel();
@@ -4262,10 +4298,7 @@ impl TuiState {
 
         let absolute_row = (terminal_row - area.y) as usize + self.last_transcript_scroll_top;
         let cache = &self.transcript_render_cache;
-        let item_index = match cache.row_starts().binary_search(&absolute_row) {
-            Ok(index) => index,
-            Err(index) => index.saturating_sub(1),
-        };
+        let item_index = cache.item_at_row(absolute_row)?;
         let entry = cache.entries().get(item_index)?;
         let rendered_line_offset =
             absolute_row.saturating_sub(*cache.row_starts().get(item_index)?);
@@ -4286,7 +4319,13 @@ impl TuiState {
             visual_col = visual_col.saturating_add(span_width);
         }
 
-        match self.active_timeline().items().get(item_index) {
+        let items = self.active_timeline().items();
+        if let Some(first) = cache.tool_group_click(item_index, rendered_line_offset)
+            && let Some(TimelineItem::Tool(tool)) = items.get(first)
+        {
+            return Some(TranscriptClickTarget::ToolGroup(tool.call_id.clone()));
+        }
+        match items.get(item_index) {
             Some(TimelineItem::Tool(tool)) => {
                 Some(TranscriptClickTarget::ToolCard(tool.call_id.clone()))
             }
@@ -4335,15 +4374,7 @@ impl TuiState {
 
         // 3. 找到对应的 TimelineItem（二分查找）
         let cache = &self.transcript_render_cache;
-        if cache.row_starts().is_empty() {
-            return None;
-        }
-
-        // 顶部 spacer / separator 不可映射：absolute_row 必须落在某个 item 内
-        let item_index = match cache.row_starts().binary_search(&absolute_row) {
-            Ok(idx) => idx,
-            Err(idx) => idx.saturating_sub(1),
-        };
+        let item_index = cache.item_at_row(absolute_row)?;
 
         if item_index >= cache.entries().len() {
             return None;
