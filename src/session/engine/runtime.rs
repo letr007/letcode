@@ -44,7 +44,7 @@ struct Runtime {
     user_shells: UserShells,
     deliveries: Deliveries,
     commands: CommandQueue,
-    peer: PeerRuntime,
+    peer: Option<PeerRuntime>,
     titles: SessionTransportEventSender,
     title_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
     child_view: ChildView,
@@ -70,22 +70,27 @@ pub(super) async fn run(
     model_shells.set_redactor(agent.redactor());
     agent.shell_tasks = Some(Arc::new(model_shells.clone()));
     let workspace = Arc::clone(agent.workspace());
-    let peer_ingress = lease.0.clone();
     let peer_runtime = match async {
-        let (session_id, title) = initial_session_metadata(&transcript)?;
-        let config_dir = config
-            .mcp_config_path
-            .parent()
-            .ok_or_else(|| anyhow!("configuration path has no parent directory"))?;
-        let runtime = crate::session::peer::PeerRuntime::start(
-            config_dir,
-            Some(workspace.root().to_owned()),
-            session_id,
-            title,
-            move |client, message| peer_ingress.receive_peer(client, message),
-        )
-        .await?;
-        let (discover, send) = crate::tool::peer::tools(runtime.client());
+        let runtime = if config.manager.is_temporary() {
+            None
+        } else {
+            let peer_ingress = lease.0.clone();
+            let (session_id, title) = initial_session_metadata(&transcript)?;
+            let config_dir = config
+                .mcp_config_path
+                .parent()
+                .ok_or_else(|| anyhow!("configuration path has no parent directory"))?;
+            let runtime = crate::session::peer::PeerRuntime::start(
+                config_dir,
+                Some(workspace.root().to_owned()),
+                session_id,
+                title,
+                move |client, message| peer_ingress.receive_peer(client, message),
+            )
+            .await?;
+            Some(runtime)
+        };
+        let (discover, send) = crate::tool::peer::tools(runtime.as_ref().map(PeerRuntime::client));
         agent.try_register_tool(discover)?;
         agent.try_register_tool(send)?;
         Ok::<_, anyhow::Error>(runtime)
@@ -169,11 +174,12 @@ pub(super) async fn run(
 }
 
 fn forward_title(
-    peer: &PeerRuntime,
+    peer: &Option<PeerRuntime>,
     events: &SessionTransportEventSender,
     event: SessionTransportEvent,
 ) -> Result<()> {
     if let SessionTransportEvent::SessionTitleUpdated { session_id, title } = &event
+        && let Some(peer) = peer
         && peer.client().info().address.session_id == *session_id
     {
         peer.update_session(session_id.clone(), Some(title.clone()))
@@ -189,26 +195,29 @@ impl Runtime {
         events: SessionTransportEventSender,
         completion: Option<Arc<Mutex<SessionTransportEventSender>>>,
     ) -> AgentRunner {
-        AgentRunner::with_transcript(events, self.transcript.clone())
+        let runner = AgentRunner::with_transcript(events, self.transcript.clone())
             .with_interactions(self.interactions.clone())
-            .with_child_live_text(self.child_view.live_text.clone())
-            .with_subagent_runtime_inner(
-                self.subagents.clone(),
-                self.config.sessions_dir.clone(),
-                self.route_keys
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clone(),
-                self.key_hints
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clone(),
-                self.config.api_key_hint.clone(),
-                Some(self.control_tx.clone()),
-                Some(self.events.clone()),
-                completion,
-                None,
-            )
+            .with_child_live_text(self.child_view.live_text.clone());
+        if self.config.manager.is_temporary() {
+            return runner;
+        }
+        runner.with_subagent_runtime_inner(
+            self.subagents.clone(),
+            self.config.sessions_dir.clone(),
+            self.route_keys
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone(),
+            self.key_hints
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone(),
+            self.config.api_key_hint.clone(),
+            Some(self.control_tx.clone()),
+            Some(self.events.clone()),
+            completion,
+            None,
+        )
     }
 
     fn report_error(&self, error: impl ToString) {
@@ -305,7 +314,7 @@ impl Runtime {
                         &self.transcript,
                         &self.events,
                         &self.control_tx,
-                        self.peer.client().info().address.session_id,
+                        self.lease.0.handle().id().to_owned(),
                     ) {
                         self.agent.adopt_fork(branch, revision);
                     }
@@ -459,7 +468,7 @@ impl Runtime {
                     prompt,
                     reply,
                 } => {
-                    let session_id = self.peer.client().info().address.session_id;
+                    let session_id = self.lease.0.handle().id().to_owned();
                     let result = crate::session::SessionCoordinator::navigate_entry(
                         &mut self.agent,
                         &self.transcript,

@@ -441,6 +441,21 @@ impl Publication {
             .clone()
     }
 
+    pub(super) fn side_settings(&self) -> (super::settings::SessionInitialSettings, bool) {
+        let state = self.0.lock().expect("session publication poisoned");
+        let projection = &state.view.projection;
+        let settings = super::settings::SessionInitialSettings {
+            model_id: Some(projection.model_id.clone()),
+            reasoning_effort: state.view.reasoning_effort.clone(),
+            permission_mode: crate::configuration::PermissionMode::parse(
+                &projection.permission_mode_label,
+            ),
+            fast_mode: projection.fast_mode_tier.map(Some),
+            fake_client: Some(projection.fake_client),
+        };
+        (settings, projection.redact_enabled)
+    }
+
     pub(super) fn shell_snapshot(&self) -> super::query::ShellSnapshot {
         let state = self.0.lock().expect("session publication poisoned");
         super::query::ShellSnapshot::from(&state.view)

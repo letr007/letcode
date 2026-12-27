@@ -224,7 +224,9 @@ impl SessionEngine {
         snapshot: &ConfigSnapshot,
         token_usage: Option<TokenUsageEvent>,
     ) -> Result<(Self, SessionView)> {
-        agent.set_redaction_enabled(snapshot.config.global.redact);
+        if !config.manager.is_temporary() {
+            agent.set_redaction_enabled(snapshot.config.global.redact);
+        }
         let (session_id, session_title) = initial_session_metadata(&transcript)?;
         let mut view = SessionView::installed(
             &agent,
@@ -380,7 +382,7 @@ impl SessionEngine {
                 if let Some(failure) = recorder.io_failure() {
                     return Err(anyhow!("{failure}"));
                 }
-                if remove_empty_session_file(recorder.path())? {
+                if !recorder.is_in_memory() && remove_empty_session_file(recorder.path())? {
                     directory.refresh();
                 }
                 Ok(())

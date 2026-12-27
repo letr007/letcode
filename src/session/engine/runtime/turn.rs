@@ -231,7 +231,7 @@ impl Runtime {
                                 &self.transcript,
                                 &self.events,
                                 &self.control_tx,
-                                self.peer.client().info().address.session_id,
+                                self.lease.0.handle().id().to_owned(),
                             );
                         }
                         SessionEngineCommand::Request(SessionCommand::CancelShell { id }) => {

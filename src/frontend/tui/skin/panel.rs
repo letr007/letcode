@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 
 use crate::frontend::tui::{components::layout::SidebarSide, theme::Theme};
 
-const DURATION: Duration = Duration::from_millis(180);
+pub(in crate::frontend::tui) const DURATION: Duration = Duration::from_millis(180);
 const MIN_WIDTH: u16 = 24;
 const SNAP: u16 = MIN_WIDTH / 2;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -30,13 +30,34 @@ fn max_width(width: u16) -> u16 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Slide {
+pub(in crate::frontend::tui) struct Slide {
     start: Instant,
     from: u16,
     to: u16,
 }
 
 impl Slide {
+    pub(in crate::frontend::tui) fn advance(
+        slide: &mut Option<Self>,
+        width: u16,
+        target: u16,
+        now: Instant,
+    ) -> u16 {
+        if slide.map_or(width, |s| s.to) != target {
+            *slide = (width != target).then_some(Self {
+                start: now,
+                from: width,
+                to: target,
+            });
+        }
+        let Some(current) = *slide else { return width };
+        if now.saturating_duration_since(current.start) >= DURATION {
+            *slide = None;
+            return target;
+        }
+        current.sample(now).max(u16::from(target > 0))
+    }
+
     fn sample(self, now: Instant) -> u16 {
         let t = (now.saturating_duration_since(self.start).as_secs_f64() / DURATION.as_secs_f64())
             .min(1.0);
@@ -86,6 +107,10 @@ impl Panel {
         self.slide.is_some()
     }
 
+    pub(in crate::frontend::tui) fn visible(&self) -> bool {
+        self.width > 0 || self.animating()
+    }
+
     pub fn cancel_drag(&mut self) {
         self.drag = None;
         self.last_click = None;
@@ -122,21 +147,7 @@ impl Panel {
             self.geometry = Some(geometry);
             self.width = target;
         } else if self.drag.is_none() {
-            if self.slide.map_or(self.width, |slide| slide.to) != target {
-                self.slide = (self.width != target).then_some(Slide {
-                    start: now,
-                    from: self.width,
-                    to: target,
-                });
-            }
-            if let Some(slide) = self.slide {
-                self.width = slide.sample(now);
-                if now.saturating_duration_since(slide.start) >= DURATION {
-                    self.slide = None;
-                } else if target > 0 {
-                    self.width = self.width.max(1);
-                }
-            }
+            self.width = Slide::advance(&mut self.slide, self.width, target, now);
         }
         self.width
     }
@@ -155,24 +166,7 @@ impl Panel {
         let Some(divider) = self.divider() else {
             return;
         };
-        let active = self.drag.is_some();
-        let color = if active { theme.accent } else { theme.border };
-        for row in divider.top()..divider.bottom() {
-            let grip = row.abs_diff(divider.y + divider.height / 2) <= 1;
-            if self.width == 0 && !grip {
-                continue;
-            }
-            let glyph = if active {
-                "┃"
-            } else if grip {
-                "┆"
-            } else {
-                "│"
-            };
-            frame.buffer_mut()[(divider.x, row)]
-                .set_symbol(glyph)
-                .set_fg(color);
-        }
+        draw_divider(frame, divider, theme, self.drag.is_some(), self.width == 0);
     }
 
     pub fn mouse_action(&self, mouse: MouseEvent) -> Option<PanelAction> {
@@ -243,6 +237,32 @@ impl Panel {
                 Some(true)
             }
         }
+    }
+}
+
+pub(in crate::frontend::tui) fn draw_divider(
+    frame: &mut Paint<'_>,
+    divider: Rect,
+    theme: Theme,
+    active: bool,
+    grip_only: bool,
+) {
+    let color = if active { theme.accent } else { theme.border };
+    for row in divider.top()..divider.bottom() {
+        let grip = row.abs_diff(divider.y + divider.height / 2) <= 1;
+        if grip_only && !grip {
+            continue;
+        }
+        let glyph = if active {
+            "┃"
+        } else if grip {
+            "┆"
+        } else {
+            "│"
+        };
+        frame.buffer_mut()[(divider.x, row)]
+            .set_symbol(glyph)
+            .set_fg(color);
     }
 }
 

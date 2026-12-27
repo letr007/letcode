@@ -361,12 +361,15 @@ impl HistoryProjectionState {
     ) {
         (
             self.archive.clone(),
-            normalized_history(self.history.clone(), self.active_turn_id),
+            normalized_history(
+                self.history.clone(),
+                HistoryTarget::Session(self.active_turn_id),
+            ),
         )
     }
 
     fn finish(self) -> Vec<HistoryProjectionEntry> {
-        normalized_history(self.history, self.active_turn_id)
+        normalized_history(self.history, HistoryTarget::Session(self.active_turn_id))
     }
 }
 
@@ -378,6 +381,35 @@ pub(super) fn restore_history_projection(
         state.apply_record(record);
     }
     state.finish()
+}
+
+pub(crate) fn project_side_history(
+    records: &[TranscriptRecord],
+    cursor: super::SessionContextCursor,
+) -> anyhow::Result<Vec<super::protocol_frames::ProtocolFrame>> {
+    use super::protocol_frames::{ProtocolFrame, RuntimeFrameProvenance, RuntimeSource};
+
+    let mut state = HistoryProjectionState::default();
+    for record in &super::resolve_branch_records(records, cursor)? {
+        state.apply_record(record);
+    }
+    // The parent can still finish a tool group; the frozen copy cannot.
+    let entries = normalized_history(state.history, HistoryTarget::Side);
+    Ok(entries
+        .into_iter()
+        .filter(|entry| !matches!(entry.item, HistoryItem::InternalContinuation { .. }))
+        .enumerate()
+        .map(|(history_index, entry)| ProtocolFrame {
+            runtime_frame_id: None,
+            source_provenance: Some(
+                RuntimeFrameProvenance::new(RuntimeSource::Derived)
+                    .with_source_id(format!("parent:{}", entry.stable_key))
+                    .with_redaction_eligible(entry.redaction_eligible),
+            ),
+            history_index,
+            item: entry.item,
+        })
+        .collect())
 }
 
 pub(super) fn active_turn_segment_from_lifecycle_records(
@@ -496,9 +528,14 @@ fn cancelled_output(call_id: &str) -> HistoryProjectionEntry {
     }
 }
 
+enum HistoryTarget {
+    Session(Option<u64>),
+    Side,
+}
+
 fn normalized_history(
     mut history: Vec<HistoryProjectionEntry>,
-    active_turn_id: Option<u64>,
+    target: HistoryTarget,
 ) -> Vec<HistoryProjectionEntry> {
     place_interleaved_entries_after_their_group(&mut history);
     let items = history
@@ -512,9 +549,24 @@ fn normalized_history(
     let mut cancelled_group_outputs = BTreeMap::new();
     for group in protocol.tool_call_groups {
         if group.status != crate::projection::protocol_frames::ToolCallGroupStatus::Incomplete
-            || (active_turn_id.is_some()
-                && history[group.assistant_index].turn_id == active_turn_id)
+            || matches!(target, HistoryTarget::Session(Some(turn_id)) if history[group.assistant_index].turn_id == Some(turn_id))
         {
+            continue;
+        }
+        if matches!(target, HistoryTarget::Side)
+            && !group.tool_output_indexes.is_empty()
+            && let HistoryItem::AssistantTurn { parts } = &mut history[group.assistant_index].item
+        {
+            use super::protocol_frames::AssistantPart;
+            let completed = group
+                .tool_output_indexes
+                .iter()
+                .filter_map(|&index| match &items[index] {
+                    HistoryItem::ToolOutput { call_id, .. } => Some(call_id.as_str()),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>();
+            parts.retain(|part| !matches!(part, AssistantPart::ToolCall(call) if !completed.contains(call.call_id.as_str())));
             continue;
         }
         if group

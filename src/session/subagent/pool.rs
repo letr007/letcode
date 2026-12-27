@@ -1513,7 +1513,7 @@ impl SubagentPool {
                 let recorder = recorder
                     .lock()
                     .map_err(|_| anyhow!("transcript recorder poisoned"))?;
-                read_records_allow_partial_tail(recorder.path())
+                Ok::<_, anyhow::Error>(recorder.records().to_vec())
             })
             .transpose()?;
         let recorded_policy = recorded_parent

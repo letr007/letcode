@@ -1,4 +1,5 @@
 [command]
+btw = "打开临时旁路会话（也可用 /side）"
 help = "查看命令与使用说明"
 exit = "退出当前会话"
 language = "查看或切换界面语言"
@@ -389,6 +390,19 @@ go_to_unanswered = "前往未回答项"
 not_answered = "（未回答）"
 type_own_answer = "输入自定义答案"
 message_placeholder = "输入消息…"
+
+[side]
+narrow = "终端太窄，请拉宽后再打开统计面板。"
+main = "主会话"
+title = "旁路会话"
+waiting = "等待输入"
+opening = "正在打开旁路会话…"
+failed = "无法打开旁路会话：{error}"
+close = "再点一次 × 或按 Ctrl-X W，停止旁路任务并丢弃对话和草稿。"
+draft = "再次按 Esc，丢弃旁路对话和草稿。"
+child = "旁路会话和子代理视图不能同时打开。"
+unavailable = "旁路会话中不能使用此命令。"
+busy = "请先处理旁路中的待办交互或草稿。"
 
 [sidebar]
 title = "会话"
@@ -1252,4 +1266,5 @@ unsupported_status = "CLI 暂不支持 /status，请在 TUI 中查看用量统�
 unsupported_expert = "CLI 暂不支持此专家模型选择操作，请使用 TUI。"
 unsupported_history = "CLI 暂不支持按标识选择历史节点，请使用 /undo 或 /redo。"
 unsupported_child = "CLI 暂不支持子会话导航，请使用 TUI。"
+unsupported_side = "请在 TUI 中打开旁路会话。"
 unsupported_command = "CLI 暂不支持此会话命令，请使用 TUI。"

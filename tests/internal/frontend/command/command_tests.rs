@@ -354,3 +354,13 @@ fn fake_set_maps_to_backend_and_show_stays_local() {
         crate::session::ActiveTurnCommandDisposition::Defer
     );
 }
+
+#[test]
+fn side_commands_keep_the_question_verbatim_and_local() {
+    for name in ["/side", "/btw"] {
+        assert_eq!(parse_command(name), Ok(CommandIntent::Side(String::new())));
+        let command = parse_command(&format!("{name}  /new   or\n  /resume? ")).unwrap();
+        assert_eq!(command, CommandIntent::Side("/new   or\n  /resume?".into()));
+        assert!(command.into_session_command().is_none());
+    }
+}

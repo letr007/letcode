@@ -9,17 +9,7 @@ use crate::frontend::tui::{
 use ratatui::layout::Rect;
 
 impl Workspace {
-    pub(in crate::frontend::tui) fn render(
-        self,
-        frame: &mut Paint<'_>,
-        state: &mut TuiState,
-        area: Rect,
-        theme: Theme,
-    ) {
-        self.render_at(frame, state, area, theme, std::time::Instant::now());
-    }
-
-    pub(super) fn render_at(
+    pub(in crate::frontend::tui) fn render_at(
         self,
         frame: &mut Paint<'_>,
         state: &mut TuiState,
@@ -31,7 +21,10 @@ impl Workspace {
             Page::Standard => (layout::SIDEBAR_WIDTH, 2),
             Page::Folio => (folio::MARGIN_WIDTH, folio::MIN_HEIGHT),
         };
-        let width = if state.sidebar_allowed(area.width) && area.height >= min_height {
+        let width = if frame.pane_focus.is_none()
+            && state.sidebar_allowed(area.width)
+            && area.height >= min_height
+        {
             let open = state.sidebar_visible(area.width);
             state
                 .skin
@@ -67,7 +60,9 @@ impl Workspace {
             } else {
                 workspace
             };
-            render_status(frame, state, row, theme);
+            if !state.is_side {
+                render_status(frame, state, row, theme);
+            }
             return;
         }
 
@@ -79,7 +74,9 @@ impl Workspace {
         } else {
             self.render_session(frame, state, workspace, theme)
         };
-        render_status(frame, state, status, theme);
+        if !status.is_empty() {
+            render_status(frame, state, status, theme);
+        }
         if dashboard {
             render_transcript_toast(frame, state, workspace, theme);
         }
@@ -104,13 +101,12 @@ impl Workspace {
         workspace: Rect,
         theme: Theme,
     ) -> Rect {
-        let metrics = layout::workspace_metrics(
+        let [messages, _, completions, input, status] = layout::split_workspace_layout(
             workspace,
             composer::measure(state, workspace, theme),
             slash_panel::slash_panel_reserved_height(state),
+            (!state.is_side).then_some(self.status),
         );
-        let [messages, _, completions, input, status] =
-            layout::split_workspace_layout(workspace, metrics, self.status);
 
         if state.active_timeline().items().is_empty() {
             render_welcome(frame, state, messages, theme);

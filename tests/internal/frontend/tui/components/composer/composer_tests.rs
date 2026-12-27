@@ -2,7 +2,7 @@ use super::*;
 use crate::frontend::tui::{FrameComposition, paint_test, theme::FrameStyle};
 use crate::session::{PermissionRequestEvent, SessionEvent};
 use ratatui::style::Color;
-use ratatui::{Terminal, backend::TestBackend};
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
 fn test_attachment(id: &str, label: &str) -> UserAttachment {
     UserAttachment {
@@ -243,8 +243,8 @@ fn question_height_tracks_content_and_reserves_the_gap_and_footer() {
     assert_eq!(question_height(30, 5, false), 9);
     assert_eq!(question_height(30, 13, false), 17);
     assert_eq!(question_height(30, 13, true), 18);
-    assert_eq!(question_height(30, 80, true), 28);
-    assert_eq!(question_height(6, 2, false), 5);
+    assert_eq!(question_height(28, 80, true), 28);
+    assert_eq!(question_height(5, 2, false), 5);
 }
 
 #[test]
@@ -286,7 +286,11 @@ fn composer_metrics_wrap_attachment_tokens_atomically() {
     assert_eq!(metrics.cursor, ComposerCursor { row: 0, column: 2 });
 }
 
-fn draw_preview_rows(state: &mut TuiState, area: Rect, theme: Theme) -> (Vec<Rect>, Vec<String>) {
+fn draw_preview_rows(
+    state: &mut TuiState,
+    area: Rect,
+    theme: Theme,
+) -> (Vec<Rect>, Vec<String>, Buffer) {
     let mut terminal =
         Terminal::new(TestBackend::new(area.right(), area.bottom())).expect("terminal");
     let mut composition = FrameComposition::default();
@@ -305,7 +309,7 @@ fn draw_preview_rows(state: &mut TuiState, area: Rect, theme: Theme) -> (Vec<Rec
                 .collect::<String>()
         })
         .collect();
-    (images, rows)
+    (images, rows, buffer.clone())
 }
 
 #[test]
@@ -330,7 +334,7 @@ fn previews_leave_inline_chips_cursor_and_queue_aligned_across_layouts() {
             height: measure(&state, workspace, theme),
             ..workspace
         };
-        let (images, original) = draw_preview_rows(&mut state, plain, theme);
+        let (images, original, _) = draw_preview_rows(&mut state, plain, theme);
         assert!(images.is_empty());
         let (x, y) = state.composer_cursor_position.expect("input cursor");
         state.graphics_enabled = true;
@@ -342,15 +346,32 @@ fn previews_leave_inline_chips_cursor_and_queue_aligned_across_layouts() {
             measure_dashboard(&state, workspace.width, workspace.height, theme),
             area.height
         );
-        let (images, rows) = draw_preview_rows(&mut state, area, theme);
+        let (images, rows, buffer) = draw_preview_rows(&mut state, area, theme);
         assert_eq!(images.len(), 2);
-        assert_eq!(images[0].y, area.y);
-        assert_eq!(images[1].y, area.y);
+        let first = original
+            .iter()
+            .position(|row| row.contains("first"))
+            .unwrap();
+        let inset = original[first].chars().position(|ch| ch == 'f').unwrap();
+        assert_eq!(images[0].x, area.x + inset as u16);
+        assert_eq!(images[0].y, area.y + first as u16);
+        assert_eq!(images[1].y, images[0].y);
         assert!(images[0].right() < images[1].x && images[1].right() <= area.right());
         let extra = area.height - plain.height;
         assert_eq!(extra, images[0].height);
         assert_eq!(state.composer_cursor_position, Some((x, y + extra)));
-        assert_eq!(&rows[usize::from(extra)..], original.as_slice());
+        assert_eq!(rows[..first], original[..first]);
+        assert_eq!(rows[first + usize::from(extra)..], original[first..]);
+        let bg = buffer[(images[0].x, images[0].bottom())].bg;
+        for row in images[0].y..images[0].bottom() {
+            assert_eq!(buffer[(images[0].x, row)].bg, bg);
+            assert_eq!(buffer[(images[0].right(), row)].bg, bg);
+            if layout == ComposerLayout::Standard {
+                for col in [area.x, area.right() - 1] {
+                    assert_eq!(buffer[(col, row)], buffer[(col, images[0].bottom())]);
+                }
+            }
+        }
         let line = &rows[usize::from(y + extra - area.y)];
         assert!(line.contains("[Image 1]") && line.contains("[Image 2]"));
         assert!(rows.iter().any(|row| row.contains("queued")));
@@ -395,11 +416,11 @@ fn previews_yield_to_input_rows_and_only_use_complete_slots() {
         height: measure(&state, workspace, theme),
         ..workspace
     };
-    let (_, original) = draw_preview_rows(&mut state, plain, theme);
+    let (_, original, _) = draw_preview_rows(&mut state, plain, theme);
     let cursor = state.composer_cursor_position;
     state.graphics_enabled = true;
     assert_eq!(measure(&state, workspace, theme), plain.height);
-    let (images, rows) = draw_preview_rows(&mut state, plain, theme);
+    let (images, rows, _) = draw_preview_rows(&mut state, plain, theme);
     assert!(images.is_empty());
     assert_eq!(rows, original);
     assert_eq!(state.composer_cursor_position, cursor);
@@ -412,10 +433,29 @@ fn previews_yield_to_input_rows_and_only_use_complete_slots() {
         height: measure(&state, taller, theme),
         ..taller
     };
-    let (images, rows) = draw_preview_rows(&mut state, area, theme);
+    let (images, rows, _) = draw_preview_rows(&mut state, area, theme);
     assert_eq!(images.len(), 1);
     assert!(images[0].x >= area.x && images[0].right() <= area.right());
-    assert_eq!(&rows[usize::from(images[0].height)..], original.as_slice());
+    let first = usize::from(images[0].y - area.y);
+    assert_eq!(
+        rows[first + usize::from(images[0].height)..],
+        original[first..]
+    );
+
+    state.add_composer_attachment(test_attachment("img-3", "three"));
+    let mut framed = theme;
+    framed.skin.frame_style = FrameStyle::Square;
+    for (width, slots) in [(36, 2), (37, 3)] {
+        let area = Rect {
+            width,
+            height: measure_dashboard(&state, width, taller.height, framed),
+            ..taller
+        };
+        let (images, rows, _) = draw_preview_rows(&mut state, area, framed);
+        assert_eq!(images.len(), slots);
+        assert!(images.last().unwrap().right() <= area.right() - 2);
+        assert!(rows.iter().any(|row| row.contains("[Image 3]")));
+    }
 }
 
 #[test]

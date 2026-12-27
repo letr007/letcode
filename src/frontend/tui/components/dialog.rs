@@ -132,10 +132,11 @@ fn render_rename_dialog(
             muted_style(theme),
         ))
     } else {
-        Line::from(vec![
-            Span::styled(dialog.query.as_str(), item_style(theme)),
-            Span::styled("▌", accent_style(theme)),
-        ])
+        let mut line = Line::styled(dialog.query.as_str(), item_style(theme));
+        if frame.focused() {
+            line.spans.push(Span::styled("▌", accent_style(theme)));
+        }
+        line
     };
     render_name_dialog(frame, translator, area, theme, &dialog.title, query, None);
 }

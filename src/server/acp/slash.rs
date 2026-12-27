@@ -97,7 +97,9 @@ pub(super) fn request(text: &str) -> SlashRequest {
             "help" | "?" | "exit" | "quit" | "perm" | "language" | "lang" | "agents" | "think"
             | "display" | "tools" | "tool-output" | "scrollbar" | "panel" | "theme" | "fake"
             | "redact" | "tree" | "rename" | "context" | "mcp" | "skill" | "config" | "status"
-            | "child" => SlashRequest::Rejected(format!("/{name} is not available over ACP")),
+            | "child" | "btw" | "side" => {
+                SlashRequest::Rejected(format!("/{name} is not available over ACP"))
+            }
             _ => SlashRequest::Prompt,
         };
     };

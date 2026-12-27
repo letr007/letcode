@@ -7,7 +7,12 @@ use anyhow::{Context, Result};
 
 pub(crate) type Values = HashMap<String, String>;
 
-pub(crate) struct Map {
+pub(crate) enum Map {
+    Memory(Arc<Values>),
+    File(FileMap),
+}
+
+pub(crate) struct FileMap {
     path: PathBuf,
     writer: Weak<TranscriptWriterLock>,
     values: Option<Arc<Values>>,
@@ -19,13 +24,32 @@ impl Map {
         session_id: &str,
         writer: Weak<TranscriptWriterLock>,
     ) -> Self {
-        Self {
+        Self::File(FileMap {
             path: sessions_dir.join("maps").join(format!("{session_id}.json")),
             writer,
             values: None,
+        })
+    }
+
+    pub(super) fn snapshot(&mut self) -> Result<Arc<Values>> {
+        match self {
+            Self::Memory(values) => Ok(Arc::clone(values)),
+            Self::File(map) => map.snapshot(),
         }
     }
 
+    pub(super) fn add(&mut self, values: &Values) -> Result<()> {
+        match self {
+            Self::Memory(current) => {
+                Arc::make_mut(current).extend(values.clone());
+                Ok(())
+            }
+            Self::File(map) => map.add(values),
+        }
+    }
+}
+
+impl FileMap {
     fn read(&self) -> Result<Arc<Values>> {
         let bytes = match std::fs::read(&self.path) {
             Ok(bytes) => bytes,

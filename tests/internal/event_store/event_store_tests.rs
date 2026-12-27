@@ -2473,6 +2473,7 @@ mod live_projection {
             };
             assert!(
                 build_request(RequestBuilderInput {
+                    history_prefix: &[],
                     model_id: "gpt-test",
                     model: model.clone(),
                     prelude: &[],
@@ -2515,6 +2516,7 @@ mod live_projection {
                     .has_incomplete_tool_call_groups()
             );
             build_request(RequestBuilderInput {
+                history_prefix: &[],
                 model_id: "gpt-test",
                 model,
                 prelude: &[],

@@ -6,7 +6,6 @@ use anyhow::{Result, anyhow};
 
 use crate::event_store::{
     ChildSessionSummary, TranscriptRecord, read_child_session_records_allow_partial_tail,
-    read_records,
 };
 use crate::projection::runtime_context::RuntimeActiveContext;
 use crate::projection::{
@@ -133,7 +132,7 @@ pub fn project_parent_session_view(
             .map_err(|_| anyhow!("transcript recorder poisoned"))?;
         (
             recorder.session_id().to_string(),
-            read_records(recorder.path())?,
+            recorder.records().to_vec(),
             recorder.current_context_branch_id().map(str::to_string),
         )
     };

@@ -1,4 +1,5 @@
-use crate::frontend::command::{command_metadata, visible_in_tui};
+use super::state::TuiState;
+use crate::frontend::command::{CommandIntent, command_metadata, parse_command, visible_in_tui};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlashCommandEntry {
@@ -45,8 +46,39 @@ pub fn matching_slash_commands(input: &str) -> Vec<SlashCommandEntry> {
         .collect()
 }
 
-pub fn matching_completion_commands(input: &str) -> Vec<SlashCommandEntry> {
-    matching_slash_commands(input)
+pub(super) fn available_in_side(intent: &CommandIntent) -> bool {
+    !matches!(
+        intent,
+        CommandIntent::Child(_)
+            | CommandIntent::Side(_)
+            | CommandIntent::NewSession
+            | CommandIntent::Resume(_)
+            | CommandIntent::ResumeShow
+            | CommandIntent::Rename(_)
+            | CommandIntent::Tree
+            | CommandIntent::Undo
+            | CommandIntent::Redo
+            | CommandIntent::ConfigShow
+            | CommandIntent::ToggleRedact
+            | CommandIntent::Theme(_)
+            | CommandIntent::Language(_)
+            | CommandIntent::ModelShow
+            | CommandIntent::ModelSet(_)
+            | CommandIntent::ReasoningShow
+            | CommandIntent::ReasoningSet(_)
+            | CommandIntent::TogglePersistent
+            | CommandIntent::AgentsShow
+    )
+}
+
+pub fn matching_completion_commands(state: &TuiState) -> Vec<SlashCommandEntry> {
+    let mut matches = matching_slash_commands(&state.input_buffer);
+    if state.is_side {
+        matches.retain(|entry| {
+            parse_command(entry.command).is_ok_and(|intent| available_in_side(&intent))
+        });
+    }
+    matches
 }
 
 #[cfg(test)]

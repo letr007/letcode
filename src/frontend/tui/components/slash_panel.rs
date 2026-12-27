@@ -21,7 +21,7 @@ pub fn slash_panel_row_count(state: &TuiState) -> u16 {
         return 0;
     }
 
-    matching_completion_commands(&state.input_buffer)
+    matching_completion_commands(state)
         .len()
         .clamp(1, MAX_VISIBLE_SLASH_COMMANDS) as u16
 }
@@ -35,7 +35,7 @@ pub fn render_slash_panel(frame: &mut Paint<'_>, state: &TuiState, area: Rect, t
         return;
     }
 
-    let matches = matching_completion_commands(&state.input_buffer);
+    let matches = matching_completion_commands(state);
     let row_count = matches.len().clamp(1, MAX_VISIBLE_SLASH_COMMANDS) as u16;
     let panel_area = Rect::new(
         area.x + surface::ACCENT_BAR_WIDTH,

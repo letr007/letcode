@@ -17,6 +17,8 @@ use super::{
     theme::Theme,
 };
 
+pub(super) mod side;
+
 const WELCOME_ART_LEFT: &[&str] = &[
     "▄          ▄  ",
     "█    █▀▀█ ▀█▀▀",
@@ -101,22 +103,29 @@ pub fn render(frame: &mut ratatui::Frame<'_>, state: &mut TuiState) {
 }
 
 pub(super) fn paint(frame: &mut Paint<'_>, state: &mut TuiState) {
+    paint_at(frame, state, Instant::now());
+}
+
+pub(super) fn paint_at(frame: &mut Paint<'_>, state: &mut TuiState, now: Instant) {
     state.skin.reset_geometry();
     state.last_transcript_area = Rect::default();
     state.last_scrollbar_area = Rect::default();
     state.composer_cursor_position = None;
-    let theme = state.theme();
     let area = frame.area();
     state.last_terminal_width = area.width;
-
     if area.is_empty() {
+        state.skin.panel.suspend();
         return;
     }
+    let theme = state.theme();
 
     // Root background.
     frame.render_widget(Block::new().style(theme.app_style()), area);
 
-    theme.skin.workspace.render(frame, state, area, theme);
+    theme
+        .skin
+        .workspace
+        .render_at(frame, state, area, theme, now);
 }
 
 pub(super) fn render_pending_question(
@@ -216,6 +225,7 @@ pub(super) fn render_pending_question(
                 content_width,
                 shell.content_area.height as usize,
                 theme,
+                frame.focused(),
             );
         } else {
             if let Some(origin) = &question.origin_label {
@@ -265,10 +275,11 @@ pub(super) fn render_pending_question(
                     format!("{marker} {}. {check}{}{trailing}", index + 1, option.label),
                     option_style,
                 )]));
-                lines.push(Line::from(Span::styled(
-                    format!("   {}", option.description),
-                    meta_style,
-                )));
+                lines.push(if option.description.trim().is_empty() {
+                    Line::default()
+                } else {
+                    Line::styled(format!("   {}", option.description), meta_style)
+                });
             }
 
             let custom_active = question.active_custom_row();
@@ -305,6 +316,7 @@ pub(super) fn render_pending_question(
                         current.custom_edit_text.as_str(),
                         current.custom_edit_cursor,
                         inner.width as usize,
+                        frame.focused(),
                     ),
                     Style::default().fg(theme.text).bg(theme.element_bg),
                 )));
@@ -691,6 +703,7 @@ pub(super) fn question_full_row_count(
             &current.custom_edit_text,
             current.custom_edit_cursor,
             width,
+            true,
         ));
     } else if !current.custom_text.trim().is_empty() {
         total += rows(&format!("   {}", current.custom_text.trim()));
@@ -703,6 +716,7 @@ fn compact_question_lines(
     width: usize,
     height: usize,
     theme: Theme,
+    focused: bool,
 ) -> Vec<Line<'static>> {
     let Some(current) = question.current_question() else {
         return Vec::new();
@@ -761,6 +775,7 @@ fn compact_question_lines(
                     &current.custom_edit_text,
                     current.custom_edit_cursor,
                     editor_width.saturating_add(3),
+                    focused,
                 )
                 .trim_start()
             ),
@@ -817,14 +832,14 @@ fn compact_question_lines(
     lines
 }
 
-fn format_custom_edit_line(text: &str, cursor: usize, width: usize) -> String {
+fn format_custom_edit_line(text: &str, cursor: usize, width: usize, focused: bool) -> String {
     let mut cursor = cursor.min(text.len());
     while cursor > 0 && !text.is_char_boundary(cursor) {
         cursor -= 1;
     }
     let available = width.saturating_sub(3).max(1);
     if available == 1 {
-        return "   ▏".to_string();
+        return if focused { "   ▏" } else { "   " }.to_string();
     }
     // Reserve room for both omission indicators up front. They are only rendered when needed,
     // but this keeps the marker inside the one-row viewport in every combination.
@@ -840,7 +855,9 @@ fn format_custom_edit_line(text: &str, cursor: usize, width: usize) -> String {
         rendered.push('…');
     }
     rendered.push_str(&left);
-    rendered.push('▏');
+    if focused {
+        rendered.push('▏');
+    }
     rendered.push_str(&right);
     if right_hidden {
         rendered.push('…');
@@ -1235,6 +1252,10 @@ fn local_tm(_seconds: libc::time_t) -> Option<libc::tm> {
     None
 }
 
+fn welcome_width() -> u16 {
+    (display_width(WELCOME_ART_LEFT[0]) + 1 + display_width(WELCOME_ART_RIGHT[0])) as u16
+}
+
 pub(super) fn render_welcome(
     frame: &mut Paint<'_>,
     state: &mut TuiState,
@@ -1245,7 +1266,8 @@ pub(super) fn render_welcome(
         return;
     }
 
-    if area.width >= 52 && area.height >= 4 {
+    let min_width = if state.is_side { welcome_width() } else { 52 };
+    if area.width >= min_width && area.height >= WELCOME_ART_ROWS {
         let celebrate = is_programmer_day();
         let mark = welcome_mark(state, celebrate);
         let backdrop = assistant_fade::fade_backdrop(theme, state.terminal_background());

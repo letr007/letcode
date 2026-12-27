@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use crossterm::event::{Event, KeyEventKind};
 use tokio::sync::mpsc;
 
 use crate::agent::request_builder::ModelReasoningEffort;
@@ -80,6 +79,8 @@ mod queued_prompt;
 mod session_cleanup;
 mod session_dialog;
 mod session_picker;
+mod side;
+use side::process_terminal_event;
 mod usage_stats;
 use history_tree_dialog::history_tree_dialog_items;
 use interaction::{Interactions, Prompt};
@@ -210,6 +211,7 @@ struct OutputRateSample {
 
 pub struct TuiRuntime {
     state: TuiState,
+    side: side::Side,
     session_transport_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
     manager: SessionManager,
     child_subscription: Option<crate::session::ChildSubscription>,
@@ -278,6 +280,7 @@ impl TuiRuntime {
             .map(|handle| handle.instance_id());
         Self {
             state,
+            side: side::Side::default(),
             session_transport_rx,
             manager,
             child_subscription: None,
@@ -517,39 +520,6 @@ fn try_merge_adjacent_session_events(previous: &mut SessionEvent, next: &Session
         return true;
     }
     false
-}
-
-fn process_terminal_event(
-    runtime: &mut TuiRuntime,
-    event: Event,
-    ingress: &SessionEngineIngress,
-) -> Result<()> {
-    match event {
-        Event::Key(key) => {
-            // Windows may report key-up records as key events; only handle presses.
-            if key.kind != KeyEventKind::Press {
-                return Ok(());
-            }
-            let action = map_key_event(runtime.state(), key);
-            if let Some(command) = runtime.handle_input_action(action)? {
-                command_dispatch::dispatch_command(runtime, command, ingress, true);
-            }
-        }
-        Event::Mouse(mouse) => {
-            let action = map_mouse_event(runtime.state(), mouse);
-            if let Some(command) = runtime.handle_input_action(action)? {
-                command_dispatch::dispatch_command(runtime, command, ingress, false);
-            }
-        }
-        Event::Paste(text) => {
-            if let Some(command) = runtime.paste_text(text)? {
-                command_dispatch::dispatch_command(runtime, command, ingress, false);
-            }
-        }
-        Event::Resize(_, _) | Event::FocusLost => runtime.state.skin.panel.suspend(),
-        Event::FocusGained => {}
-    }
-    Ok(())
 }
 
 impl TuiRuntime {
@@ -1492,6 +1462,9 @@ impl TuiRuntime {
                 runtime_context,
                 in_progress_assistant_text,
             } => {
+                if self.side.is_open() {
+                    return;
+                }
                 let result = self
                     .bind_child(
                         parent_session_id,
@@ -1681,6 +1654,7 @@ impl TuiRuntime {
 // ── 输入、命令分派与主题 ────────────────────────
 impl TuiRuntime {
     fn clear_replaced_session_state(&mut self) {
+        self.side.close();
         self.state.mcp_servers.clear();
         self.state.mcp_updating.clear();
         self.state.mcp_discovery = crate::frontend::tui::state::McpDiscoveryState::Loading;
@@ -1836,9 +1810,19 @@ impl TuiRuntime {
             }
             InputAction::ResizePanel(action) => {
                 if let Some(open) = self.state.skin.panel.apply(action, Instant::now()) {
-                    self.state.set_sidebar_preference(!open, open);
+                    if self.side.is_open() {
+                        if !open {
+                            self.side.show_stats(PanelMode::Hidden);
+                        }
+                    } else {
+                        self.state.set_sidebar_preference(!open, open);
+                    }
                     self.persist_sidebar_preference();
                 }
+                Ok(None)
+            }
+            InputAction::ToggleSide => {
+                self.toggle_side();
                 Ok(None)
             }
             InputAction::ToggleSidebar => {
@@ -1846,9 +1830,8 @@ impl TuiRuntime {
                     self.state.child_navigation_prefix = false;
                     return Ok(None);
                 }
-                self.state.toggle_sidebar();
                 self.state.child_navigation_prefix = false;
-                self.persist_sidebar_preference();
+                self.handle_panel_command(PanelMode::Toggle);
                 Ok(None)
             }
             InputAction::ShowModel => self.handle_shortcut_command(CommandIntent::ModelShow),
@@ -2500,11 +2483,14 @@ impl TuiRuntime {
         }
     }
 
-    pub fn draw<D: RuntimeDrawer>(&mut self, drawer: &mut D) -> io::Result<()> {
-        let now = std::time::Instant::now();
+    fn prepare_draw(&mut self, now: Instant) {
         self.sample_output_rate_graph(now);
         self.state.begin_live_presentations(now);
         self.state.refresh_live_presentations(now);
+    }
+
+    pub fn draw<D: RuntimeDrawer>(&mut self, drawer: &mut D) -> io::Result<()> {
+        self.prepare_draw(Instant::now());
         drawer.draw(&mut self.state)
     }
 
@@ -2586,8 +2572,20 @@ impl TuiRuntime {
             .input_buffer
             .replace(crate::frontend::tui::state::COMPOSER_ATTACHMENT_MARKER, "");
 
-        let parsed_command = parse_command(&command_input);
+        let pasted_side = !self.state.composer_tokens.is_empty()
+            && matches!(
+                content.text.split_whitespace().next(),
+                Some("/btw" | "/side")
+            );
+        let parsed_command = parse_command(if pasted_side {
+            &content.text
+        } else {
+            &command_input
+        });
         if !self.state.composer_tokens.is_empty()
+            && !(pasted_side
+                && content.attachments.is_empty()
+                && content.selected_skills.is_empty())
             && !matches!(&parsed_command, Ok(CommandIntent::Prompt(_)))
         {
             self.state
@@ -2600,6 +2598,18 @@ impl TuiRuntime {
         ) {
             let message = self.state.t("runtime.redact_not_ready");
             self.state.show_toast(message, ToastKind::Info);
+            return Ok(None);
+        }
+        if let Ok(intent) = &parsed_command
+            && !self.accepts_side_command(intent)
+        {
+            return Ok(None);
+        }
+        if let Ok(CommandIntent::Side(question)) = parsed_command {
+            if self.open_side(question) {
+                self.reset_history_navigation();
+                self.state.clear_input();
+            }
             return Ok(None);
         }
         self.reset_history_navigation();
@@ -2918,13 +2928,17 @@ impl TuiRuntime {
             return Ok(None);
         }
 
+        Ok(Some(self.interrupt_now()))
+    }
+
+    fn interrupt_now(&mut self) -> SessionCommand {
         self.interrupt_confirmation_pending = false;
         // Stop the visible stream now; the engine's Interrupted re-seals it idempotently.
         self.end_pacing();
         self.state.seal_active_reasoning(std::time::Instant::now());
         self.state
             .show_toast(self.state.t("runtime.interrupting"), ToastKind::Info);
-        Ok(Some(SessionCommand::Interrupt))
+        SessionCommand::Interrupt
     }
 
     fn handle_shortcut_command(&mut self, intent: CommandIntent) -> Result<Option<SessionCommand>> {
@@ -2998,6 +3012,7 @@ impl TuiRuntime {
             CommandIntent::SkillBrowse => self.show_skill_dialog(),
             CommandIntent::ConfigShow => self.show_config_dialog(),
             CommandIntent::UsageStats => self.show_usage_stats_dialog(),
+            CommandIntent::Side(_) => unreachable!("side conversation handled by the composer"),
             CommandIntent::PermissionSet(_)
             | CommandIntent::ModelSet(_)
             | CommandIntent::FastSet(_)
@@ -3170,6 +3185,13 @@ impl TuiRuntime {
     }
 
     fn handle_panel_command(&mut self, mode: PanelMode) -> SubmittedCommand {
+        if self.state.is_side {
+            self.side.panel_request = Some(mode);
+            return SubmittedCommand::LocalOnly;
+        }
+        if self.side.show_stats(mode) {
+            return SubmittedCommand::LocalOnly;
+        }
         match mode {
             PanelMode::Toggle => self.state.toggle_sidebar(),
             PanelMode::Visible => self.state.set_sidebar_preference(false, true),
@@ -4014,7 +4036,7 @@ impl TuiRuntime {
     }
 
     fn selected_slash_command(&self) -> Option<SlashCommandEntry> {
-        let matches = matching_completion_commands(&self.state.input_buffer);
+        let matches = matching_completion_commands(&self.state);
         matches
             .get(
                 self.state
@@ -4025,7 +4047,7 @@ impl TuiRuntime {
     }
 
     fn select_next_slash_command(&mut self) {
-        let matches = matching_completion_commands(&self.state.input_buffer);
+        let matches = matching_completion_commands(&self.state);
         if matches.is_empty() {
             self.state.slash_panel_selected = 0;
             return;
@@ -4035,7 +4057,7 @@ impl TuiRuntime {
     }
 
     fn select_previous_slash_command(&mut self) {
-        let matches = matching_completion_commands(&self.state.input_buffer);
+        let matches = matching_completion_commands(&self.state);
         if matches.is_empty() {
             self.state.slash_panel_selected = 0;
             return;
@@ -4498,7 +4520,9 @@ fn redaction_blocks_prompt(
     preparing: bool,
     parsed: &Result<CommandIntent, crate::frontend::command::CommandParseError>,
 ) -> bool {
-    preparing && matches!(parsed, Ok(CommandIntent::Prompt(_)))
+    preparing
+        && (matches!(parsed, Ok(CommandIntent::Prompt(_)))
+            || matches!(parsed, Ok(CommandIntent::Side(text)) if !text.is_empty()))
 }
 
 fn child_view_allows_prompt(prompt: &str) -> bool {
@@ -4667,15 +4691,15 @@ pub async fn run_tui(
     let ingress = engine.take_ingress();
     let session_transport_rx = engine.take_event_egress().into_receiver();
     let mut exit_epilogue = None;
+    let mut runtime = TuiRuntime::new(
+        ingress.manager().clone(),
+        state,
+        session_transport_rx,
+        available_models,
+        available_experts,
+        preferences_dir,
+    );
     let tui_result = async {
-        let mut runtime = TuiRuntime::new(
-            ingress.manager().clone(),
-            state,
-            session_transport_rx,
-            available_models,
-            available_experts,
-            preferences_dir,
-        );
         runtime.set_config_path(config.config_path.clone());
         runtime.set_workspace_dir(ingress.manager().workspace().root().to_owned());
         runtime.start_update_check();
@@ -4716,12 +4740,14 @@ pub async fn run_tui(
             }
             if frame_start >= next_tick {
                 let _ = runtime.handle_input_action(InputAction::Tick)?;
+                runtime.tick_side()?;
                 next_tick = frame_start + TUI_FRAME_POLL_INTERVAL;
             }
             runtime.try_drain_session_events();
+            runtime.poll_side();
             drawer.set_title(&runtime.terminal_title())?;
             drawer.set_status(runtime.terminal_status())?;
-            runtime.draw(&mut drawer)?;
+            runtime.draw_workspace(&mut drawer)?;
 
             if runtime.state().quit_requested {
                 if let Some(session_id) = runtime.state().session_id.as_deref() {
@@ -4732,7 +4758,7 @@ pub async fn run_tui(
                 }
                 break;
             }
-            let deadline = if runtime.state.skin.panel.animating() {
+            let deadline = if runtime.state.skin.panel.animating() || runtime.side.animating() {
                 next_tick.min(frame_start + Duration::from_secs_f64(1.0 / 120.0))
             } else {
                 next_tick
@@ -4751,6 +4777,8 @@ pub async fn run_tui(
     }
 
     let shutdown_result = ingress.shutdown().map_err(Into::into);
+    runtime.side.shutdown().await;
+    drop(runtime);
     drop(ingress);
     let join_result = engine.join().await;
     tui_result.and(shutdown_result).and(join_result)
@@ -4790,6 +4818,19 @@ impl Drop for TerminalDrawer<'_> {
 
 impl RuntimeDrawer for TerminalDrawer<'_> {
     fn draw(&mut self, state: &mut TuiState) -> io::Result<()> {
+        self.draw_frame(|paint, graphics| {
+            state.graphics_enabled = graphics;
+            render::paint(paint, state);
+            state.composer_cursor_position
+        })
+    }
+}
+
+impl TerminalDrawer<'_> {
+    fn draw_frame(
+        &mut self,
+        paint_frame: impl FnOnce(&mut super::Paint<'_>, bool) -> Option<(u16, u16)>,
+    ) -> io::Result<()> {
         // IMEs place preedit on the VT cursor, which Ratatui leaves on the last diffed cell.
         // One synchronized update keeps the intermediate diff positions invisible.
         let terminal = self.terminal.terminal_mut();
@@ -4799,11 +4840,12 @@ impl RuntimeDrawer for TerminalDrawer<'_> {
         )?;
         let result = (|| -> io::Result<()> {
             let mut composition = super::FrameComposition::default();
+            let mut cursor = None;
             let completed = terminal.draw(|frame| {
-                state.graphics_enabled = self.graphics.begin_frame(frame.area());
+                let graphics = self.graphics.begin_frame(frame.area());
                 let mut paint =
                     super::Paint::new(frame, &mut composition).with_cache(&mut self.graphics.cache);
-                render::paint(&mut paint, state);
+                cursor = paint_frame(&mut paint, graphics);
             })?;
             let graphics = self.graphics.plan(&composition, completed.buffer);
             let overlay = super::transcript_ratatui::plan_hyperlink_overlay(
@@ -4815,7 +4857,7 @@ impl RuntimeDrawer for TerminalDrawer<'_> {
             super::transcript_ratatui::write_hyperlink_overlay(terminal.backend_mut(), &overlay)?;
             self.graphics.commit(terminal.backend_mut(), graphics)?;
             self.applied_hyperlink_cells = overlay.applied;
-            if let Some((x, y)) = state.composer_cursor_position {
+            if let Some((x, y)) = cursor {
                 terminal.set_cursor_position(ratatui::layout::Position::new(x, y))?;
             }
             Ok(())

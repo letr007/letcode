@@ -16,9 +16,8 @@ fn sidebar_layout_splits_wide_and_overlays_narrow_workspaces() {
 #[test]
 fn workspace_reserves_measured_panels_between_transcript_and_footer() {
     let area = Rect::new(2, 3, 80, 24);
-    let metrics = workspace_metrics(area, 9, 4);
     let [transcript, gap, slash, composer, footer] =
-        split_workspace_layout(area, metrics, StatusPosition::Bottom);
+        split_workspace_layout(area, 9, 4, Some(StatusPosition::Bottom));
 
     assert_eq!(transcript, Rect::new(2, 3, 80, 9));
     assert_eq!(gap.height, surface::CONTENT_GAP);
@@ -31,9 +30,8 @@ fn workspace_reserves_measured_panels_between_transcript_and_footer() {
 fn short_workspaces_reserve_the_footer_and_slash_panel_before_the_composer() {
     for height in 0..=10 {
         let area = Rect::new(0, 0, 80, height);
-        let metrics = workspace_metrics(area, 8, 4);
         let [transcript, gap, slash, composer, footer] =
-            split_workspace_layout(area, metrics, StatusPosition::Bottom);
+            split_workspace_layout(area, 8, 4, Some(StatusPosition::Bottom));
 
         assert_eq!(transcript.height, 0);
         assert_eq!(gap.height, u16::from(height >= 7));
@@ -47,9 +45,8 @@ fn short_workspaces_reserve_the_footer_and_slash_panel_before_the_composer() {
 #[test]
 fn height_seven_terminal_keeps_the_composer_above_the_global_footer() {
     let workspace = workspace_area(Rect::new(0, 0, 80, 7));
-    let metrics = workspace_metrics(workspace, 6, 0);
     let [_transcript, _gap, _slash, composer, footer] =
-        split_workspace_layout(workspace, metrics, StatusPosition::Bottom);
+        split_workspace_layout(workspace, 6, 0, Some(StatusPosition::Bottom));
 
     assert_eq!(workspace.height, 6);
     assert_eq!(composer.height, 5);

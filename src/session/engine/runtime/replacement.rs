@@ -110,6 +110,10 @@ impl Runtime {
     }
 
     pub(super) async fn resume(&mut self, prefix: &str) -> Result<()> {
+        let peer = self
+            .peer
+            .as_ref()
+            .ok_or_else(|| anyhow!("cannot resume a session in a side conversation"))?;
         let session_id = crate::session::resolve_session_prefix(&self.config.sessions_dir, prefix)?;
         if self.agent.session_id() == Some(&session_id) {
             return self.refresh(session_id).await;
@@ -152,8 +156,7 @@ impl Runtime {
         let resumed_event_records = prepared_install.session().snapshot.records.clone();
         let resumed_title = session_title_from_records(&resumed_event_records);
 
-        let peer_session = self
-            .peer
+        let peer_session = peer
             .prepare_session(
                 resumed_event_session_id.clone(),
                 resumed_title.clone(),
@@ -250,6 +253,10 @@ impl Runtime {
     }
 
     pub(super) async fn new_session(&mut self, delete_current: bool) -> Result<()> {
+        let peer = self
+            .peer
+            .as_ref()
+            .ok_or_else(|| anyhow!("cannot replace a session in a side conversation"))?;
         let delete_id = delete_current.then(|| self.lease.0.handle().id().to_owned());
         let prepared_new_route = if let Some(current_route) = self.agent.primary_route().cloned() {
             match self.agent.prepare_primary_route(current_route.clone()) {
@@ -314,10 +321,7 @@ impl Runtime {
         .map_err(|error| anyhow!("failed to prepare new session: {error}"))?;
         let new_session_id = prepared_install.session().session_id.clone();
         let new_path = prepared_install.new_path().to_owned();
-        let peer_session = match self
-            .peer
-            .prepare_session(new_session_id.clone(), None, false)
-        {
+        let peer_session = match peer.prepare_session(new_session_id.clone(), None, false) {
             Ok(peer) => peer,
             Err(error) => {
                 drop(prepared_install);

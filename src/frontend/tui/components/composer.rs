@@ -110,6 +110,7 @@ pub struct ComposerView<'a> {
     pub slash_panel_open: bool,
     pub dialog_open: bool,
     pub child_navigation_prefix: bool,
+    pub is_side: bool,
     pub shell_mode: bool,
     pub redact_enabled: bool,
     pub model_label: &'a str,
@@ -157,6 +158,7 @@ impl<'a> From<&'a TuiState> for ComposerView<'a> {
             slash_panel_open: state.slash_panel_is_open(),
             dialog_open: state.dialog_is_open(),
             child_navigation_prefix: state.child_navigation_prefix,
+            is_side: state.is_side,
             shell_mode: state.shell_mode,
             redact_enabled: state.redact_enabled,
             model_label: &state.model_label,
@@ -182,20 +184,20 @@ pub fn measure_dashboard(state: &TuiState, width: u16, height: u16, theme: Theme
 }
 
 pub fn render_composer(frame: &mut Paint<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
-    if let Some(position) = render_view(frame, &ComposerView::from(&*state), area, theme) {
-        state.composer_cursor_position = Some(position);
-    }
+    state.composer_cursor_position = render_view(frame, &ComposerView::from(&*state), area, theme)
+        .filter(|&position| frame.focused() && frame.area().contains(position.into()));
 }
 
 pub fn measure_view(view: &ComposerView<'_>, workspace: Rect, theme: Theme) -> u16 {
     let height = workspace.height;
+    let content_height = layout::workspace_content_height(height, !view.is_side);
     let framed = theme.skin.frame_style.is_framed();
     if let Some(question) = view.pending_question {
         let width = composer_textarea_width(workspace.width)
             .saturating_sub(usize::from(framed))
             .max(1);
         let rows = question_full_row_count(question, width, &view.translator.t("question.confirm"));
-        return question_height(height, rows, framed);
+        return question_height(content_height, rows, framed);
     }
 
     let with_frame =
@@ -207,7 +209,7 @@ pub fn measure_view(view: &ComposerView<'_>, workspace: Rect, theme: Theme) -> u
         return with_frame(read_only_height(height));
     }
 
-    let available = layout::workspace_content_height(height).saturating_sub(1);
+    let available = content_height.saturating_sub(1);
     if let Some(rows) = height_with_previews(view, workspace.width, available, theme) {
         return rows;
     }
@@ -343,7 +345,7 @@ fn approval_height(height: u16) -> u16 {
     }
 }
 
-fn question_height(height: u16, content_rows: usize, framed: bool) -> u16 {
+fn question_height(available: u16, content_rows: usize, framed: bool) -> u16 {
     const SHELL_ROWS: u16 = 4;
     const MIN_ROWS: u16 = 6;
     u16::try_from(content_rows)
@@ -351,7 +353,7 @@ fn question_height(height: u16, content_rows: usize, framed: bool) -> u16 {
         .saturating_add(SHELL_ROWS)
         .max(MIN_ROWS)
         .saturating_add(u16::from(framed))
-        .min(layout::workspace_content_height(height))
+        .min(available)
 }
 
 pub(crate) fn composer_textarea_width(area_width: u16) -> usize {
@@ -509,24 +511,6 @@ pub fn render_view(
         return None;
     }
 
-    let mut area = area;
-    if height_with_previews(view, area.width, area.height, theme).is_some() {
-        let inset = match theme.skin.composer_layout {
-            ComposerLayout::Compact => 2,
-            ComposerLayout::Standard => surface::ACCENT_BAR_WIDTH + surface::PROMPT_INNER_PAD_X,
-        };
-        let mut x = area.x + inset;
-        for attachment in preview_images(view) {
-            if area.right().saturating_sub(x) < THUMBNAIL_WIDTH {
-                break;
-            }
-            let target = Rect::new(x, area.y, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
-            frame.image(attachment, target, (target.width, target.height), (0, 0));
-            x = target.right().saturating_add(1);
-        }
-        area.y += THUMBNAIL_HEIGHT;
-        area.height -= THUMBNAIL_HEIGHT;
-    }
     let mut theme = theme;
     theme.palette.user = theme.composer_accent.unwrap_or(theme.user);
     match theme.skin.composer_layout {
@@ -540,12 +524,51 @@ pub fn render_view(
     }
 }
 
+// Paint::image 会清空目标单元格，两种布局都要在铺底色前放图。
+fn render_previews(
+    frame: &mut Paint<'_>,
+    view: &ComposerView<'_>,
+    area: Rect,
+    theme: Theme,
+    mut content: Rect,
+) -> Rect {
+    if height_with_previews(view, area.width, area.height, theme).is_none() {
+        return content;
+    }
+    let mut x = content.x;
+    for attachment in preview_images(view) {
+        if content.right().saturating_sub(x) < THUMBNAIL_WIDTH {
+            break;
+        }
+        let target = Rect::new(x, content.y, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
+        frame.image(attachment, target, (target.width, target.height), (0, 0));
+        x = target.right().saturating_add(1);
+    }
+    content.y += THUMBNAIL_HEIGHT;
+    content.height -= THUMBNAIL_HEIGHT;
+    content
+}
+
 fn composer_prompt_emphasis(view: &ComposerView<'_>) -> surface::SurfaceEmphasis {
     if view.child_navigation_prefix || view.shell_mode {
         surface::SurfaceEmphasis::Notice
     } else {
         surface::SurfaceEmphasis::User
     }
+}
+
+fn input_border_theme(frame: &Paint<'_>, mut theme: Theme) -> Theme {
+    if let Some(focused) = frame.pane_focus {
+        let color = if focused {
+            theme.accent
+        } else {
+            theme.muted_text
+        };
+        theme.palette.border = color;
+        theme.palette.user = color;
+        theme.palette.notice = color;
+    }
+    theme
 }
 
 fn render_compact_composer(
@@ -556,26 +579,31 @@ fn render_compact_composer(
 ) -> Option<(u16, u16)> {
     let mut pending = pending_queue_rows(view, area.width, theme.skin.composer_layout);
     pending.truncate(area.height.saturating_sub(3) as usize);
-    let geometry = compact_composer_geometry(
+    let mut geometry = compact_composer_geometry(
         Rect {
             height: area.height - pending.len() as u16,
             ..area
         },
         view.slash_panel_open,
     );
+    geometry.textarea_area = render_previews(frame, view, area, theme, geometry.textarea_area);
     let root_style = theme.app_style();
     frame.render_widget(Block::new().style(root_style), area);
 
-    let arrow_style = surface::accent_style(
-        theme,
+    let lead_style = surface::accent_style(
+        input_border_theme(frame, theme),
         composer_prompt_emphasis(view),
         surface::SurfaceKind::Root,
-    )
-    .add_modifier(Modifier::BOLD);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled("❯ ", arrow_style))).style(root_style),
-        Rect::new(area.x, area.y, 2.min(area.width), 1),
     );
+    if frame.pane_focus.is_some() {
+        render_accent_bar(frame, area, lead_style);
+    } else {
+        let arrow = Span::styled("❯ ", lead_style.add_modifier(Modifier::BOLD));
+        frame.render_widget(
+            Paragraph::new(Line::from(arrow)).style(root_style),
+            Rect::new(area.x, geometry.textarea_area.y, 2, 1),
+        );
+    }
 
     let metrics = composer_metrics_with_attachments(view, geometry.textarea_area.width as usize);
     let scroll_row = composer_scroll_row(metrics, geometry.textarea_area.height);
@@ -603,7 +631,13 @@ fn render_compact_composer(
 
     if let Some(mut metadata_area) = geometry.metadata_area {
         metadata_area.height += pending.len() as u16;
-        let metadata = prompt_metadata_lines(view, theme, surface::SurfaceKind::Root, pending);
+        let metadata = prompt_metadata_lines(
+            view,
+            theme,
+            surface::SurfaceKind::Root,
+            metadata_area.width,
+            pending,
+        );
         frame.render_widget(Paragraph::new(metadata).style(root_style), metadata_area);
     }
     cursor
@@ -621,13 +655,15 @@ fn render_composer_tiny(
     } else {
         surface::SurfaceKind::Element
     };
-    let prompt_emphasis = composer_prompt_emphasis(view);
-    let bar_style = if compact {
-        surface::accent_style(theme, prompt_emphasis, surface::SurfaceKind::Root)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        surface::accent_style(theme, prompt_emphasis, surface::SurfaceKind::Root)
-    };
+    let arrow = compact && frame.pane_focus.is_none();
+    let mut bar_style = surface::accent_style(
+        input_border_theme(frame, theme),
+        composer_prompt_emphasis(view),
+        surface::SurfaceKind::Root,
+    );
+    if arrow {
+        bar_style = bar_style.add_modifier(Modifier::BOLD);
+    }
     let surface_style = surface::surface_style(theme, surface_kind);
 
     let inline = composer_inline_lines_on(
@@ -644,7 +680,7 @@ fn render_composer_tiny(
             surface_style,
         ))
     });
-    let lead = if compact {
+    let lead = if arrow {
         "❯"
     } else {
         surface::ACCENT_BAR_GLYPH
@@ -689,7 +725,8 @@ fn render_composer_panel(
 
     // Accent bar at the left edge.
     let prompt_emphasis = composer_prompt_emphasis(view);
-    let bar_style = surface::accent_style(theme, prompt_emphasis, surface::SurfaceKind::Root);
+    let edge = input_border_theme(frame, theme);
+    let bar_style = surface::accent_style(edge, prompt_emphasis, surface::SurfaceKind::Root);
     render_accent_bar(frame, area, bar_style);
 
     // Element background excluding the bottom cap row.
@@ -704,13 +741,11 @@ fn render_composer_panel(
             .saturating_sub(1)
             .saturating_sub(u16::from(framed)),
     );
-    frame.render_widget(Block::new().style(element_style), surface_area);
 
     let mut pending = pending_queue_rows(view, area.width, theme.skin.composer_layout);
     pending.truncate(area.height.saturating_sub(5 + u16::from(framed)) as usize);
 
-    // Textarea area inside the element surface.
-    let textarea_area = Rect::new(
+    let content_area = Rect::new(
         area.x + surface::ACCENT_BAR_WIDTH + surface::PROMPT_INNER_PAD_X,
         area.y + top_pad + u16::from(framed),
         u16::try_from(composer_textarea_width(area.width))
@@ -725,6 +760,8 @@ fn render_composer_panel(
             .saturating_sub(surface::PROMPT_INNER_PAD_BOTTOM)
             .max(1),
     );
+    let textarea_area = render_previews(frame, view, area, theme, content_area);
+    frame.render_widget(Block::new().style(element_style), surface_area);
 
     let metrics = composer_metrics_with_attachments(view, textarea_area.width as usize);
     let scroll_row = composer_scroll_row(metrics, textarea_area.height);
@@ -753,8 +790,8 @@ fn render_composer_panel(
     if !view.slash_panel_open {
         render_prompt_metadata(frame, view, area, theme, pending);
     }
-    render_prompt_cap(frame, area, theme, prompt_emphasis);
-    picker::render_three_sided_frame(frame, area, theme);
+    render_prompt_cap(frame, area, edge, prompt_emphasis);
+    picker::render_three_sided_frame(frame, area, edge);
     cursor
 }
 
@@ -1260,7 +1297,7 @@ fn render_composer_cursor_block(
     theme: Theme,
     surface_kind: surface::SurfaceKind,
 ) -> Option<(u16, u16)> {
-    if view.dialog_open {
+    if view.dialog_open || !frame.focused() {
         return None;
     }
     let area = cursor_area?;
@@ -1382,6 +1419,7 @@ fn prompt_metadata_lines<'a>(
     view: &ComposerView<'a>,
     theme: Theme,
     surface_kind: surface::SurfaceKind,
+    width: u16,
     pending: Vec<String>,
 ) -> Vec<Line<'a>> {
     let bg = surface::surface_bg(theme, surface_kind);
@@ -1395,41 +1433,59 @@ fn prompt_metadata_lines<'a>(
     let dim = surface::muted_style(theme, surface_kind);
     let sep = theme.skin.separator_style.inline();
 
-    let mode = if view.shell_mode {
-        view.translator.t("ui.shell")
-    } else if view.redact_enabled {
-        view.translator.t("ui.redact")
-    } else {
-        view.translator.t("ui.prompt")
-    };
-
-    let mut spans = vec![
-        Span::styled(mode, accent),
-        Span::styled(sep, dim),
-        Span::styled(view.model_label, base_style),
-        Span::styled(sep, dim),
-        Span::styled(provider_display_name(view.provider_label), base_style),
-    ];
-    if let Some(label) = view.reasoning_effort_label {
-        spans.push(Span::styled(sep, dim));
-        spans.push(Span::styled(
-            label,
-            reasoning_effort_style(label, theme, bg),
-        ));
-    }
     let permission_style = Style::default()
         .fg(theme.permission_color(view.permission_mode_label))
         .bg(bg)
         .add_modifier(Modifier::BOLD);
-    spans.extend([
-        Span::styled(sep, dim),
-        Span::styled(view.permission_mode_label, permission_style),
-    ]);
-    if let Some(tier) = view.fast_mode_tier {
+    let mut spans = Vec::new();
+    if !view.is_side || view.shell_mode || view.redact_enabled {
+        let mode = if view.shell_mode {
+            "ui.shell"
+        } else if view.redact_enabled {
+            "ui.redact"
+        } else {
+            "ui.prompt"
+        };
+        spans.push(Span::styled(view.translator.t(mode), accent));
+        spans.push(Span::styled(sep, dim));
+    }
+    if view.is_side {
+        let reserved = spans.iter().map(Span::width).sum::<usize>()
+            + display_width(view.permission_mode_label)
+            + display_width(sep);
+        let model = super::semantic_spans::truncate_display_width(
+            view.model_label,
+            usize::from(width).saturating_sub(reserved),
+        );
+        if !model.is_empty() {
+            spans.push(Span::styled(model, base_style));
+            spans.push(Span::styled(sep, dim));
+        }
+    } else {
+        spans.extend([
+            Span::styled(view.model_label, base_style),
+            Span::styled(sep, dim),
+            Span::styled(provider_display_name(view.provider_label), base_style),
+            Span::styled(sep, dim),
+        ]);
+        if let Some(label) = view.reasoning_effort_label {
+            spans.push(Span::styled(
+                label,
+                reasoning_effort_style(label, theme, bg),
+            ));
+            spans.push(Span::styled(sep, dim));
+        }
+    }
+    spans.push(Span::styled(view.permission_mode_label, permission_style));
+    if !view.is_side
+        && let Some(tier) = view.fast_mode_tier
+    {
         spans.push(Span::styled(sep, dim));
         spans.push(Span::styled(tier, accent));
     }
-    if let Some(client) = view.fake_client {
+    if !view.is_side
+        && let Some(client) = view.fake_client
+    {
         let fake_style = Style::default()
             .fg(theme.fake)
             .bg(bg)
@@ -1464,8 +1520,6 @@ fn render_prompt_metadata(
     }
 
     let element_style = surface::surface_style(theme, surface::SurfaceKind::Element);
-    let metadata = prompt_metadata_lines(view, theme, surface::SurfaceKind::Element, pending);
-
     let metadata_area = Rect::new(
         area.x + surface::ACCENT_BAR_WIDTH + surface::PROMPT_INNER_PAD_X,
         metadata_y,
@@ -1474,9 +1528,15 @@ fn render_prompt_metadata(
             .saturating_sub(surface::PROMPT_INNER_PAD_X)
             .saturating_sub(surface::CARD_PAD_RIGHT)
             .max(1),
-        metadata.len() as u16,
+        1 + pending.len() as u16,
     );
-
+    let metadata = prompt_metadata_lines(
+        view,
+        theme,
+        surface::SurfaceKind::Element,
+        metadata_area.width,
+        pending,
+    );
     frame.render_widget(Paragraph::new(metadata).style(element_style), metadata_area);
 }
 

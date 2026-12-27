@@ -261,6 +261,7 @@ fn tool_history_preserves_json_types_and_the_prepared_output() {
         let route = agent.resolved_model_route().unwrap();
         let build = build_request_with_policy(
             RequestBuilderInput {
+                history_prefix: &[],
                 model_id: agent.model(),
                 model: agent.active_model_metadata(),
                 prelude: &[],

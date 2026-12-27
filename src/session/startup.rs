@@ -28,11 +28,38 @@ pub(crate) enum SessionLaunch {
 
 pub(crate) type SessionFactory = Arc<dyn Fn(SessionLaunch) -> Result<StartedSession> + Send + Sync>;
 
+#[derive(Clone)]
 pub(crate) struct SessionStartup {
     pub snapshot: ConfigSnapshot,
     pub guidance: Arc<Guidance>,
     pub installation_id: String,
     pub follow_selection: bool,
+}
+
+pub(super) struct SideStartup {
+    current: SessionStartup,
+    retained: Option<(String, Arc<AppConfig>)>,
+}
+
+impl SideStartup {
+    pub(super) fn reload(&mut self, config: Arc<AppConfig>, active: &configuration::ModelRoute) {
+        let previous = std::mem::replace(&mut self.current.snapshot.config, config);
+        if self.current.snapshot.config.resolve_route(active).is_ok() {
+            self.retained = None;
+        } else if previous.resolve_route(active).is_ok() {
+            self.retained = Some((active.display_name(), previous));
+        }
+    }
+
+    fn for_model(&self, model_id: Option<&str>) -> SessionStartup {
+        let mut startup = self.current.clone();
+        if let Some((model, config)) = &self.retained
+            && Some(model.as_str()) == model_id
+        {
+            startup.snapshot.config = Arc::clone(config);
+        }
+        startup
+    }
 }
 
 pub(crate) struct StartedSession {
@@ -48,6 +75,66 @@ pub(crate) struct RestoredSession {
     pub token_usage: Option<TokenUsageEvent>,
     pub records: Vec<TranscriptRecord>,
     pub protocol_frames: Vec<crate::projection::protocol_frames::ProtocolFrame>,
+}
+
+impl super::SessionHandle {
+    pub(crate) fn open_side(&self) -> Result<(SessionEngine, SessionEngineProjection)> {
+        let manager = &self.0.manager;
+        let startup = manager
+            .startup
+            .as_ref()
+            .context("session startup unavailable")?;
+        let directory = tempfile::tempdir()?;
+        let isolated = manager.temporary(directory.path());
+        let (records, cursor, mut settings, redact, recorder) = {
+            let transcript = self
+                .0
+                .transcript
+                .upgrade()
+                .ok_or(super::handle::SessionClosed)?;
+            let parent = transcript
+                .lock()
+                .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+            if parent.session_id() != self.id() {
+                return Err(super::handle::SessionClosed.into());
+            }
+            let (settings, redact) =
+                manager.with_active(self, |endpoint| endpoint.publication.side_settings())?;
+            let cursor = crate::projection::SessionContextCursor {
+                branch_id: parent.current_context_branch_id().map(str::to_owned),
+                leaf_sequence: None,
+            };
+            let recorder = TranscriptRecorder::in_memory(directory, &parent)?;
+            (
+                parent.records().to_vec(),
+                cursor,
+                settings,
+                redact,
+                recorder,
+            )
+        };
+        let startup = startup
+            .lock()
+            .expect("session startup poisoned")
+            .for_model(settings.model_id.as_deref());
+        let history = crate::projection::project_side_history(&records, cursor)?;
+        if settings.fast_mode.is_none()
+            && let Some(model) = settings.model_id.as_deref()
+        {
+            // The view is authoritative; distinguish default from an explicit or restored off.
+            settings.fast_mode =
+                crate::projection::restore_latest_fast_mode(&records, model).map(|_| None);
+        }
+        let (mut agent, config) = startup.prepare(&isolated, settings.model_id.as_deref())?;
+        let mut policy = crate::projection::restore_subagents_policy(&records)?;
+        agent.install_side_context(history, policy.mode);
+        // Reviewer and Historian run locally without a durable swarm root.
+        policy.mode = crate::configuration::SubagentMode::Expert;
+        agent.set_subagents_policy(policy);
+        agent.set_redaction_enabled(redact);
+        let session = startup.start_new(agent, config, settings, || Ok(recorder))?;
+        Ok((session.engine, session.projection))
+    }
 }
 
 impl SessionManager {
@@ -99,32 +186,10 @@ impl SessionManager {
         startup: SessionStartup,
         settings: SessionInitialSettings,
     ) -> Result<StartedSession> {
-        let (mut agent, config) = startup.prepare(self, settings.model_id.as_deref())?;
-        let initial_effort = settings.reasoning_effort.clone();
-        let initial_fast_mode = settings.fast_mode;
-        let default_mode = agent.permission_mode();
-        settings.apply(&mut agent)?;
-
-        let mut recorder = TranscriptRecorder::create(self.sessions_dir())?;
-        recorder.record_session_started(agent.route_display_name())?;
-        recorder.record_subagents_policy(agent.subagents_policy())?;
-        recorder.record_session_workspace(workspace_root(self.workspace().root()))?;
-        if agent.permission_mode() != default_mode {
-            recorder.record_permission_mode_changed(
-                default_mode.to_string(),
-                agent.permission_mode().to_string(),
-            )?;
-        }
-        if let Some(effort) = initial_effort {
-            recorder.record_reasoning_effort_changed(agent.route_display_name(), effort)?;
-        }
-        if let Some(tier) = initial_fast_mode {
-            recorder.record_fast_mode_changed(agent.route_display_name(), tier)?;
-        }
-        if let Some(client) = agent.fake_client() {
-            recorder.record_fake_client_changed(None, Some(client))?;
-        }
-        startup.start(agent, config, recorder, None)
+        let (agent, config) = startup.prepare(self, settings.model_id.as_deref())?;
+        startup.start_new(agent, config, settings, || {
+            TranscriptRecorder::create(self.sessions_dir())
+        })
     }
 
     pub(crate) fn resume(&self, startup: SessionStartup, id: &str) -> Result<StartedSession> {
@@ -223,10 +288,44 @@ impl SessionStartup {
         Ok((agent, engine_config))
     }
 
-    fn start(
+    fn start_new(
         self,
         mut agent: Agent,
         config: SessionEngineConfig,
+        settings: SessionInitialSettings,
+        create: impl FnOnce() -> Result<TranscriptRecorder>,
+    ) -> Result<StartedSession> {
+        let initial_effort = settings.reasoning_effort.clone();
+        let initial_fast_mode = settings.fast_mode;
+        let default_mode = agent.permission_mode();
+        settings.apply(&mut agent)?;
+
+        let mut recorder = create()?;
+        recorder.record_session_started(agent.route_display_name())?;
+        recorder.record_subagents_policy(agent.subagents_policy())?;
+        recorder.record_session_workspace(workspace_root(config.manager.workspace().root()))?;
+        if agent.permission_mode() != default_mode {
+            recorder.record_permission_mode_changed(
+                default_mode.to_string(),
+                agent.permission_mode().to_string(),
+            )?;
+        }
+        if let Some(effort) = initial_effort {
+            recorder.record_reasoning_effort_changed(agent.route_display_name(), effort)?;
+        }
+        if let Some(tier) = initial_fast_mode {
+            recorder.record_fast_mode_changed(agent.route_display_name(), tier)?;
+        }
+        if let Some(client) = agent.fake_client() {
+            recorder.record_fake_client_changed(None, Some(client))?;
+        }
+        self.start(agent, config, recorder, None)
+    }
+
+    fn start(
+        self,
+        mut agent: Agent,
+        mut config: SessionEngineConfig,
         recorder: TranscriptRecorder,
         restored: Option<RuntimeRestoreSnapshot>,
     ) -> Result<StartedSession> {
@@ -253,6 +352,10 @@ impl SessionStartup {
         let usage = restored
             .as_ref()
             .and_then(|session| session.token_usage.clone());
+        config.manager.startup = Some(Arc::new(Mutex::new(SideStartup {
+            current: self.clone(),
+            retained: None,
+        })));
         let (engine, initial) = SessionEngine::start_prepared(
             agent,
             recorder,

@@ -99,6 +99,59 @@ fn session_maps_follow_the_log_writer_across_main_and_child_reopenings() {
 }
 
 #[test]
+fn side_map_freezes_parent_values_and_keeps_new_values_in_memory() {
+    let root = tempfile::tempdir().unwrap();
+    let redactor = Redactor::new(root.path(), root.path());
+    let parent = EventWriter::create(root.path()).unwrap();
+    let parent_map = redactor.bind_writer(&parent);
+    let first = Values::from([("EMAIL:aaaaaaaa".into(), "first".into())]);
+    parent_map.lock().unwrap().add(&first).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let side = EventWriter::in_memory(scratch.path());
+    let side_map = redactor.bind_writer(&side);
+    crate::session::redact::copy_session_map(&parent_map, &side_map).unwrap();
+    let next = Values::from([("EMAIL:bbbbbbbb".into(), "next".into())]);
+    parent_map.lock().unwrap().add(&next).unwrap();
+    assert_eq!(*side_map.lock().unwrap().snapshot().unwrap(), first);
+    side_map
+        .lock()
+        .unwrap()
+        .add(&Values::from([("EMAIL:cccccccc".into(), "side".into())]))
+        .unwrap();
+    assert_eq!(parent_map.lock().unwrap().snapshot().unwrap().len(), 2);
+    drop(side_map);
+    assert!(session_restore_map(&redactor, Some(side.session_id())).is_none());
+
+    let children = child_sessions_dir(scratch.path());
+    let mut child = EventWriter::create(&children).unwrap();
+    child
+        .append_record(
+            TranscriptEvent::SessionStarted {
+                model: "reviewer".into(),
+            },
+            None,
+        )
+        .unwrap();
+    let child_id = child.session_id().to_owned();
+    let child_map = redactor.bind_writer(&child);
+    child_map.lock().unwrap().add(&next).unwrap();
+    drop(child_map);
+    drop(child);
+    let reopened = EventWriter::open(&children, &child_id, false, |_| Ok(()))
+        .unwrap()
+        .0;
+    let reopened_map = redactor.bind_writer(&reopened);
+    assert_eq!(*reopened_map.lock().unwrap().snapshot().unwrap(), next);
+    assert!(
+        !root
+            .path()
+            .join("maps")
+            .join(format!("{child_id}.json"))
+            .exists()
+    );
+}
+
+#[test]
 fn new_placeholders_require_a_readable_existing_map() {
     let root = tempfile::tempdir().unwrap();
     let writer = EventWriter::create(root.path()).unwrap();

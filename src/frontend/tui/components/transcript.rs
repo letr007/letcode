@@ -283,7 +283,7 @@ pub struct TranscriptRenderCacheEntry {
 }
 
 pub fn render_transcript(frame: &mut Paint<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
-    let panel_in_motion = state.skin.panel.in_motion();
+    let panel_in_motion = frame.resizing || state.skin.panel.in_motion();
     render_transcript_with_motion(frame, state, area, theme, panel_in_motion);
 }
 

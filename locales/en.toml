@@ -1,4 +1,5 @@
 [command]
+btw = "Open a temporary side conversation (/side)"
 help = "Show commands and usage"
 exit = "Exit the current session"
 language = "Show or switch interface language"
@@ -390,6 +391,19 @@ go_to_unanswered = "go to unanswered"
 not_answered = "(not answered)"
 type_own_answer = "Type your own answer"
 message_placeholder = "message letcode…"
+
+[side]
+narrow = "Widen the terminal to show the statistics panel."
+main = "Main"
+title = "Side"
+waiting = "Needs input"
+opening = "Opening side conversation…"
+failed = "Could not open side conversation: {error}"
+close = "Stop side work and discard the conversation and draft? Click × or press Ctrl-X W again."
+draft = "Discard this side conversation and draft? Press Esc again to confirm."
+child = "Side conversations and subagent views cannot be opened together."
+unavailable = "This command is unavailable in a side conversation."
+busy = "Finish the pending interaction or draft on the side first."
 
 [sidebar]
 title = "Session"
@@ -884,4 +898,5 @@ unsupported_status = "CLI does not support /status yet; use the TUI for usage st
 unsupported_expert = "CLI does not support expert model selection yet; use the TUI."
 unsupported_history = "CLI does not support selecting history entries by id; use /undo or /redo."
 unsupported_child = "CLI does not support /child navigation; use the TUI."
+unsupported_side = "Use the TUI to open a side conversation."
 unsupported_command = "CLI does not support this session command yet; use the TUI."

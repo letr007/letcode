@@ -74,7 +74,7 @@ mod writer_lock_tests;
 pub struct EventWriter {
     session_id: String,
     path: PathBuf,
-    sink: Box<dyn JournalSink>,
+    sink: Option<Box<dyn JournalSink>>,
     writer_lock: Option<Arc<TranscriptWriterLock>>,
     pub(crate) sequence: u64,
     failure: Option<String>,
@@ -106,7 +106,7 @@ impl EventWriter {
         Ok(Self {
             session_id,
             path: file_path,
-            sink: Box::new(FileJournalSink(file)),
+            sink: Some(Box::new(FileJournalSink(file))),
             writer_lock: Some(Arc::new(writer_lock)),
             sequence: 0,
             failure: None,
@@ -138,7 +138,7 @@ impl EventWriter {
                 session_id: session_id.to_string(),
                 path: file_path,
                 records,
-                sink: Box::new(FileJournalSink(file)),
+                sink: Some(Box::new(FileJournalSink(file))),
                 writer_lock: Some(Arc::new(writer_lock)),
                 sequence,
                 failure: None,
@@ -178,17 +178,31 @@ impl EventWriter {
         &self.session_id
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_sink_for_test(sink: Box<dyn JournalSink>) -> Self {
+    pub(crate) fn in_memory(base_dir: &Path) -> Self {
+        let session_id = generate_session_id();
         Self {
-            session_id: "test-session".into(),
-            path: PathBuf::from("unused.jsonl"),
-            sink,
+            path: session_path(base_dir, &session_id),
+            session_id,
+            sink: None,
             writer_lock: None,
             sequence: 0,
             failure: None,
             on_failure: None,
             records: Vec::new(),
+        }
+    }
+
+    pub(crate) fn is_in_memory(&self) -> bool {
+        self.sink.is_none()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_sink_for_test(sink: Box<dyn JournalSink>) -> Self {
+        Self {
+            session_id: "test-session".into(),
+            path: PathBuf::from("unused.jsonl"),
+            sink: Some(sink),
+            ..Self::in_memory(Path::new(""))
         }
     }
 
@@ -199,7 +213,7 @@ impl EventWriter {
 
     #[cfg(test)]
     pub(crate) fn replace_sink_for_test(&mut self, sink: Box<dyn JournalSink>) {
-        self.sink = sink;
+        self.sink = Some(sink);
     }
 
     pub fn path(&self) -> &Path {
@@ -249,17 +263,13 @@ impl EventWriter {
     }
 
     fn write(&mut self, buffer: &[u8], durable: bool) -> Result<()> {
-        let result = self
-            .sink
+        let Some(sink) = &mut self.sink else {
+            return Ok(());
+        };
+        let result = sink
             .write_all(buffer)
-            .and_then(|()| self.sink.flush())
-            .and_then(|()| {
-                if durable {
-                    self.sink.sync_data()
-                } else {
-                    Ok(())
-                }
-            });
+            .and_then(|()| sink.flush())
+            .and_then(|()| if durable { sink.sync_data() } else { Ok(()) });
         if let Err(error) = result {
             self.poison_after_io_failure(&error);
             return Err(error.into());

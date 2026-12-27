@@ -13,7 +13,11 @@ pub(super) fn render_provider_name(
         Line::styled(translator.t("config.provider_example"), muted_style(theme))
     } else {
         Line::styled(
-            config_edit_text(edit, area.width.saturating_sub(8).min(54) as usize),
+            config_edit_text(
+                edit,
+                area.width.saturating_sub(8).min(54) as usize,
+                frame.focused(),
+            ),
             item_style(theme),
         )
     };
@@ -80,7 +84,8 @@ pub(super) fn render_config_editor(
             .map(|item| field.map_or_else(|| item.label.clone(), |f| f.label(state, item)))
             .unwrap_or_default(),
         None if search && dialog.query.is_empty() => format!("/ {}", state.t("config.search_hint")),
-        None if search => format!("/ {}▏", dialog.query),
+        None if search && frame.focused() => format!("/ {}▏", dialog.query),
+        None if search => format!("/ {}", dialog.query),
         None => dialog.title.clone(),
     };
     let status = if dialog.config_dirty && !confirming {
@@ -510,7 +515,7 @@ fn render_config_detail(
             let width = area.width.saturating_sub(1) as usize - display_width(marker);
             vec![
                 Span::styled(marker, row_style),
-                Span::styled(config_edit_text(edit, width), row_style),
+                Span::styled(config_edit_text(edit, width, frame.focused()), row_style),
             ]
         } else {
             let checkbox = if matches!(dialog.config_panel, Some(ConfigPanel::Import(_))) {
@@ -557,7 +562,7 @@ fn render_config_detail(
     }
 }
 
-fn config_edit_text(edit: &ConfigEditState, width: usize) -> String {
+fn config_edit_text(edit: &ConfigEditState, width: usize, focused: bool) -> String {
     if width == 0 {
         return String::new();
     }
@@ -592,8 +597,11 @@ fn config_edit_text(edit: &ConfigEditState, width: usize) -> String {
         used = next;
         start = index;
     }
-    let mut text = format!("{}▏", &before[start..]);
-    used += 1;
+    let mut text = before[start..].to_string();
+    if focused {
+        text.push('▏');
+        used += 1;
+    }
     for grapheme in after.graphemes(true) {
         let next = used + display_width(grapheme);
         if next > width {
@@ -699,7 +707,7 @@ pub(super) fn render_config_row(
         let space = column.saturating_sub(display_width(&label));
         spans.push(Span::styled(label, style));
         spans.push(Span::raw(" ".repeat(space + 1)));
-        let text = config_edit_text(edit, width.saturating_sub(column + 1));
+        let text = config_edit_text(edit, width.saturating_sub(column + 1), frame.focused());
         spans.push(Span::styled(text, dim));
         if edit.buffer.is_empty() && item.label == "base_url" {
             spans.push(Span::styled("https://api.example.com/v1", dim))

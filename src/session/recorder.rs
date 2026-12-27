@@ -32,7 +32,8 @@ pub struct ActiveContextExperiment {
 
 pub struct TranscriptRecorder {
     writer: EventWriter,
-    _redaction_map: Option<crate::session::redact::SessionMap>,
+    redaction_map: Option<crate::session::redact::SessionMap>,
+    scratch: Option<tempfile::TempDir>,
     current_context_branch_id: Option<String>,
     active_experiment: Option<ActiveContextExperiment>,
     reasoning_started_at: std::collections::HashMap<String, std::time::Instant>,
@@ -45,9 +46,23 @@ impl TranscriptRecorder {
         Ok(Self::new(EventWriter::create(base_dir)?))
     }
 
+    pub(super) fn in_memory(directory: tempfile::TempDir, parent: &Self) -> Result<Self> {
+        let mut recorder = Self::new(EventWriter::in_memory(directory.path()));
+        recorder.scratch = Some(directory);
+        if let (Some(source), Some(target)) = (&parent.redaction_map, &recorder.redaction_map) {
+            super::redact::copy_session_map(source, target)?;
+        }
+        Ok(recorder)
+    }
+
+    pub(super) fn is_in_memory(&self) -> bool {
+        self.writer.is_in_memory()
+    }
+
     fn new(writer: EventWriter) -> Self {
         Self {
-            _redaction_map: crate::session::redact::installed()
+            scratch: None,
+            redaction_map: crate::session::redact::installed()
                 .map(|redactor| redactor.bind_writer(&writer)),
             writer,
             current_context_branch_id: None,
@@ -108,7 +123,8 @@ impl TranscriptRecorder {
                 Ok((active_experiment, branch, turns))
             })?;
         Ok(Self {
-            _redaction_map: crate::session::redact::installed()
+            scratch: None,
+            redaction_map: crate::session::redact::installed()
                 .map(|redactor| redactor.bind_writer(&writer)),
             writer,
             current_context_branch_id,
@@ -753,7 +769,11 @@ impl TranscriptRecorder {
             "new context compaction records must omit legacy checkpoint"
         );
         {
-            let records = read_records(self.path())?;
+            let records = if self.is_in_memory() {
+                self.records().to_vec()
+            } else {
+                read_records(self.path())?
+            };
             ensure!(
                 records
                     .iter()

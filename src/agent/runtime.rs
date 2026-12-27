@@ -69,6 +69,7 @@ pub struct Agent {
     pub(super) prelude: Vec<PromptMessage>,
     pub(super) instructions: Arc<[PromptMessage]>,
     pub(super) expert_prompts: Vec<PromptMessage>,
+    pub(super) side: Option<super::instructions::SideContext>,
     pub(super) memory_snapshot: Option<crate::guidance::memory::MemorySnapshot>,
     pub(super) runtime_snapshot: RuntimeSnapshot,
     pub(super) protocol_append_state: crate::projection::protocol_frames::ProtocolAppendState,
@@ -202,6 +203,7 @@ impl AgentFactory {
             instructions: Arc::clone(&parent.instructions),
             expert_prompts,
             memory_snapshot: None,
+            side: None,
             runtime_snapshot: Agent::fresh_runtime_snapshot(&model),
             protocol_append_state: crate::projection::protocol_frames::ProtocolAppendState::empty(),
             tools: parent.tools.scoped(template.tool_scope).without_tools(&[
@@ -428,6 +430,7 @@ impl Agent {
             instructions: Arc::default(),
             expert_prompts: Vec::new(),
             memory_snapshot: None,
+            side: None,
             runtime_snapshot: Agent::fresh_runtime_snapshot(&model),
             protocol_append_state: crate::projection::protocol_frames::ProtocolAppendState::empty(),
             tools: ToolRegistry::for_workspace(workspace),
@@ -1151,6 +1154,7 @@ impl Agent {
             instructions: Arc::default(),
             expert_prompts: Vec::new(),
             memory_snapshot: None,
+            side: None,
             runtime_snapshot: Self::fresh_runtime_snapshot(&self.model),
             protocol_append_state: crate::projection::protocol_frames::ProtocolAppendState::empty(),
             tools: ToolRegistry::empty(Arc::clone(self.workspace())),
@@ -1247,13 +1251,17 @@ impl Agent {
     }
 
     pub(super) fn tool_definitions(&self) -> Vec<crate::tool::ToolSpec> {
-        self.tools
-            .specs_with_subagents(self.delegation_mode(), |agent_name| {
-                self.subagent_child_factory
-                    .as_ref()
-                    .map(|factory| factory.allowed_models(agent_name))
-                    .unwrap_or_default()
-            })
+        let mode = self
+            .side
+            .as_ref()
+            .map(|side| side.tool_mode)
+            .or_else(|| self.delegation_mode());
+        self.tools.specs_with_subagents(mode, |agent_name| {
+            self.subagent_child_factory
+                .as_ref()
+                .map(|factory| factory.allowed_models(agent_name))
+                .unwrap_or_default()
+        })
     }
 
     #[cfg(test)]

@@ -294,6 +294,7 @@ impl Agent {
                 model_id: self.model(),
                 model,
                 prelude: turn_prelude,
+                history_prefix: self.history_prefix(),
                 snapshot,
                 tools,
             },

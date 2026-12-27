@@ -30,6 +30,8 @@ pub(crate) struct SessionManager {
     workspace: Arc<Workspace>,
     sessions_dir: Arc<Path>,
     sessions: Arc<Mutex<Registry>>,
+    pub(super) startup: Option<Arc<Mutex<super::startup::SideStartup>>>,
+    temporary: bool,
     pub(super) directory: Directory,
     pub(super) interactions: PendingInteractions,
 }
@@ -57,8 +59,20 @@ impl SessionManager {
             workspace,
             sessions_dir: sessions_dir.into(),
             sessions: Default::default(),
+            startup: None,
+            temporary: false,
             interactions: Default::default(),
         }
+    }
+
+    pub(super) fn temporary(&self, directory: &Path) -> Self {
+        let mut manager = Self::new(Arc::clone(&self.workspace), directory.to_owned());
+        manager.temporary = true;
+        manager
+    }
+
+    pub(super) fn is_temporary(&self) -> bool {
+        self.temporary
     }
 
     pub(crate) fn workspace(&self) -> &Workspace {
@@ -73,7 +87,9 @@ impl SessionManager {
         let endpoint = Arc::new(endpoint);
         let mut sessions = self.sessions.lock().expect("session registry poisoned");
         sessions.insert(endpoint.session_id.clone(), Arc::downgrade(&endpoint));
-        endpoint.publication.attach(self.directory.clone());
+        if !self.is_temporary() {
+            endpoint.publication.attach(self.directory.clone());
+        }
         SessionHandle(endpoint)
     }
 

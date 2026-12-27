@@ -149,6 +149,7 @@ pub(crate) struct PromptPlannerInput<'a> {
     pub model_id: &'a str,
     pub prelude: &'a [PromptMessage],
     pub snapshot: &'a RuntimeSnapshot,
+    pub history_prefix: &'a [ProtocolFrame],
     pub tools: &'a [ToolSpec],
     pub protected_context_policy: ProtectedContextPolicy,
 }
@@ -176,6 +177,12 @@ impl PromptPlanner {
     ) -> anyhow::Result<PlannedPrompt> {
         input.snapshot.validate_references()?;
         let mut frames = super::provider_visible_protocol_frames(input.snapshot);
+        if !input.history_prefix.is_empty() {
+            frames.splice(..0, input.history_prefix.iter().cloned());
+            for (index, frame) in frames.iter_mut().enumerate() {
+                frame.history_index = index;
+            }
+        }
         super::project_model_images(&mut frames, input.model);
         let history = super::history_items_from_frames(&frames);
         let protected_start = super::protected_start_index_for_snapshot(input.snapshot, &frames);

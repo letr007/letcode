@@ -65,15 +65,21 @@ pub struct Paint<'a> {
     buffer: &'a mut Buffer,
     composition: &'a mut FrameComposition,
     cache: Option<&'a mut PreviewCache>,
+    area: Rect,
+    pub(super) pane_focus: Option<bool>,
+    pub(super) resizing: bool,
 }
 
 impl<'a> Paint<'a> {
     pub fn new(frame: &'a mut Frame<'_>, composition: &'a mut FrameComposition) -> Self {
         *composition = FrameComposition::default();
         Self {
+            area: frame.area(),
             buffer: frame.buffer_mut(),
             composition,
             cache: None,
+            pane_focus: None,
+            resizing: false,
         }
     }
 
@@ -82,8 +88,23 @@ impl<'a> Paint<'a> {
         self
     }
 
+    pub(super) fn pane(&mut self, area: Rect, focused: bool, resizing: bool) -> Paint<'_> {
+        Paint {
+            area,
+            buffer: self.buffer,
+            composition: self.composition,
+            cache: self.cache.as_deref_mut(),
+            pane_focus: Some(focused),
+            resizing,
+        }
+    }
+
+    pub(super) fn focused(&self) -> bool {
+        self.pane_focus.unwrap_or(true)
+    }
+
     pub fn area(&self) -> Rect {
-        self.buffer.area
+        self.area
     }
 
     pub fn buffer_mut(&mut self) -> &mut Buffer {
@@ -91,7 +112,10 @@ impl<'a> Paint<'a> {
     }
 
     pub fn render_widget(&mut self, widget: impl Widget, area: Rect) {
-        widget.render(area, self.buffer);
+        let area = self.area.intersection(area);
+        if !area.is_empty() {
+            widget.render(area, self.buffer);
+        }
     }
 
     /// 不透明浮层先清空覆盖区域，包括字符以外的内容。

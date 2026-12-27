@@ -201,6 +201,7 @@ pub enum CommandIntent {
     Rename(Option<String>),
     NewSession,
     ContextBrowse,
+    Side(String),
     McpBrowse,
     SkillBrowse,
     ConfigShow,
@@ -261,6 +262,7 @@ impl CommandIntent {
             | Self::ResumeShow
             | Self::Rename(None)
             | Self::ContextBrowse
+            | Self::Side(_)
             | Self::McpBrowse
             | Self::SkillBrowse
             | Self::ConfigShow
@@ -636,6 +638,24 @@ const COMMANDS: &[CommandMetadata] = &[
         visible_in_summary: true,
     },
     CommandMetadata {
+        name: "/btw",
+        insert_text: "/btw ",
+        description_key: "command.btw",
+        usage: "/btw [question]",
+        visible_in_slash: true,
+        visible_in_help: true,
+        visible_in_summary: false,
+    },
+    CommandMetadata {
+        name: "/side",
+        insert_text: "/side ",
+        description_key: "command.btw",
+        usage: "/side [question]",
+        visible_in_slash: true,
+        visible_in_help: false,
+        visible_in_summary: false,
+    },
+    CommandMetadata {
         name: "/child",
         insert_text: "/child",
         description_key: "command.child",
@@ -710,6 +730,9 @@ pub fn parse_command(input: &str) -> Result<CommandIntent, CommandParseError> {
         "/skill" => expect_no_extra_args(&parts, "/skill", CommandIntent::SkillBrowse),
         "/config" => expect_no_extra_args(&parts, "/config", CommandIntent::ConfigShow),
         "/status" => expect_no_extra_args(&parts, "/status", CommandIntent::UsageStats),
+        "/btw" | "/side" => Ok(CommandIntent::Side(
+            trimmed[name.len()..].trim_start().to_owned(),
+        )),
         "/child" => parse_child_navigation(&parts),
         _ => Err(CommandParseError::unknown_command(parts[0])),
     }

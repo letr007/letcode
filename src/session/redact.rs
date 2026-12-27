@@ -202,6 +202,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) use masker::Masker;
 
+use map::Map;
 pub(crate) type RestoreMap = map::Values;
 pub(crate) type SessionMap = Arc<Mutex<map::Map>>;
 
@@ -258,11 +259,17 @@ impl Redactor {
 
     pub(crate) fn bind_writer(&self, writer: &crate::event_store::EventWriter) -> SessionMap {
         let id = writer.session_id();
-        let map = Arc::new(Mutex::new(map::Map::new(
-            &self.sessions,
-            id,
-            writer.writer_lock(),
-        )));
+        let map = Arc::new(Mutex::new(if writer.is_in_memory() {
+            Map::Memory(Arc::default())
+        } else {
+            let directory = writer.path().parent().unwrap_or(&self.sessions);
+            let root = if directory == crate::event_store::child_sessions_dir(&self.sessions) {
+                &self.sessions
+            } else {
+                directory
+            };
+            Map::new(root, id, writer.writer_lock())
+        }));
         let mut maps = self.maps.lock().expect("redaction map registry poisoned");
         maps.retain(|_, entry| entry.strong_count() > 0);
         maps.insert(id.to_owned(), Arc::downgrade(&map));
@@ -493,6 +500,12 @@ impl crate::model::runtime::ModelOutputRestorer for RestoreMap {
         let (head, tail) = masker::split_placeholder(text);
         (restore_text(self, head), tail)
     }
+}
+
+pub(super) fn copy_session_map(source: &SessionMap, target: &SessionMap) -> Result<()> {
+    let values = source.lock().expect("redaction map poisoned").snapshot()?;
+    *target.lock().expect("redaction map poisoned") = Map::Memory(values);
+    Ok(())
 }
 
 pub(crate) fn session_restore_map(

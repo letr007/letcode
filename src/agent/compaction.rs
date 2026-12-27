@@ -377,7 +377,7 @@ where
                     return Err(error);
                 }
             };
-            if !next.build.budget.truncated {
+            if next.build.budget.dropped_history_items <= agent.history_prefix().len() {
                 return Ok(next);
             }
             agent.history_budget_limit = Some(

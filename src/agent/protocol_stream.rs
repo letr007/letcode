@@ -1331,7 +1331,9 @@ where
             .saturating_sub(prepared.build.budget.estimated_prelude_tokens)
             .saturating_sub(prepared.build.budget.estimated_protected_tokens),
     );
-    if agent.runtime_snapshot_provider.is_some() && prepared.build.budget.truncated {
+    if agent.runtime_snapshot_provider.is_some()
+        && prepared.build.budget.dropped_history_items > agent.history_prefix().len()
+    {
         return compact_for_request_pressure(agent, protocol, turn, tool_definitions, on_event)
             .await;
     }
@@ -1344,8 +1346,8 @@ where
     } else {
         projected_usage.used_tokens
     };
-    let under_soft =
-        !prepared.build.budget.truncated && projected_input < classification.high_watermark;
+    let under_soft = prepared.build.budget.dropped_history_items <= agent.history_prefix().len()
+        && projected_input < classification.high_watermark;
     if under_soft {
         return Ok(prepared);
     }
@@ -1439,6 +1441,7 @@ fn build_oneshot_request(
             model,
             prelude,
             snapshot: &snapshot,
+            history_prefix: &[],
             tools: &[],
         },
         Some(ProtectedContextPolicy { reserve_tokens: 0 }),

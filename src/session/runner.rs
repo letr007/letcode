@@ -912,6 +912,9 @@ where {
             let recorder = transcript
                 .lock()
                 .map_err(|_| anyhow!("transcript recorder poisoned"))?;
+            if recorder.is_in_memory() {
+                return Ok(None);
+            }
             (
                 recorder.session_id().to_string(),
                 recorder.path().to_path_buf(),

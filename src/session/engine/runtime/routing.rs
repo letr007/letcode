@@ -50,6 +50,14 @@ impl Runtime {
         if let Err(error) = result {
             self.report_config_reload_failure(error.to_string());
         } else {
+            if let Some(startup) = &self.config.manager.startup
+                && let Some(active) = self.agent.primary_route()
+            {
+                startup
+                    .lock()
+                    .expect("session startup poisoned")
+                    .reload(snapshot, active);
+            }
             self.mcp.reload_parallelism(&mut self.agent, &self.events);
             self.user_shells.set_redactor(self.agent.redactor());
             self.model_shells.set_redactor(self.agent.redactor());

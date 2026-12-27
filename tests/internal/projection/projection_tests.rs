@@ -648,6 +648,83 @@ fn compaction_before_leaf_still_restores_context_summary() {
 }
 
 #[test]
+fn side_history_uses_the_active_branch_summary_and_creation_time_redaction() {
+    let records = vec![
+        record_at(
+            1,
+            TranscriptEvent::UserMessage {
+                content: "retired".into(),
+            },
+        ),
+        record_at(
+            2,
+            TranscriptEvent::ContextCompaction(ContextCompactionEvent::succeeded("summary", 1)),
+        ),
+        record_at(
+            3,
+            TranscriptEvent::ContextBranchCreated {
+                branch_id: "feature".into(),
+                parent_branch_id: ROOT_CONTEXT_BRANCH_ID.into(),
+                base_sequence: 2,
+                label: None,
+            },
+        ),
+        record_at(
+            4,
+            TranscriptEvent::UserMessage {
+                content: "sibling".into(),
+            },
+        ),
+        branch_record_at(
+            5,
+            "feature",
+            TranscriptEvent::SessionRedaction { enabled: true },
+        ),
+        branch_record_at(
+            6,
+            "feature",
+            TranscriptEvent::UserMessage {
+                content: "{|>EMAIL:aaaaaaaa<|}".into(),
+            },
+        ),
+        branch_record_at(
+            7,
+            "feature",
+            TranscriptEvent::SessionRedaction { enabled: false },
+        ),
+    ];
+    let frames = project_side_history(
+        &records,
+        SessionContextCursor {
+            branch_id: Some("feature".into()),
+            leaf_sequence: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        history_items_from_frames(&frames),
+        [
+            HistoryItem::context_summary("summary"),
+            HistoryItem::user_content("{|>EMAIL:aaaaaaaa<|}".into()),
+        ]
+    );
+    assert!(
+        !frames[0]
+            .source_provenance
+            .as_ref()
+            .unwrap()
+            .redaction_eligible
+    );
+    assert!(
+        frames[1]
+            .source_provenance
+            .as_ref()
+            .unwrap()
+            .redaction_eligible
+    );
+}
+
+#[test]
 fn leaf_beyond_max_sequence_returns_error() {
     let records = vec![record_at(
         2,
@@ -1229,6 +1306,24 @@ fn early_tool_start_and_committed_batch_restore_one_call_group() {
             restore_session_history_projection(&records[..=index])
         );
     }
+    let side = project_side_history(
+        &records[..7],
+        SessionContextCursor {
+            branch_id: None,
+            leaf_sequence: None,
+        },
+    )
+    .unwrap();
+    let side_history = history_items_from_frames(&side);
+    let protocol =
+        crate::projection::protocol_frames::validate_history_items_complete(&side_history, None)
+            .unwrap();
+    assert_eq!(protocol.tool_call_groups[0].call_ids, ["denied"]);
+    assert_eq!(protocol.tool_call_groups[0].tool_output_indexes.len(), 1);
+    assert_eq!(
+        side_history[0].assistant_text().as_deref(),
+        Some("Inspecting")
+    );
     let pending = project_session_history_tree(&records[..8]);
     assert!(pending.iter().all(|entry| entry.tree_target_id().is_none()));
     let tree = project_session_history_tree(&records);

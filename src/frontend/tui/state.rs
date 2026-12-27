@@ -1664,6 +1664,7 @@ pub struct TuiState {
     child_timeline_cache_order: VecDeque<String>,
     child_session_summaries: HashMap<String, ChildSessionCacheSummary>,
     pub active_session: bool,
+    pub(super) is_side: bool,
     pub pending_permission: Option<PermissionView>,
     /// 审批 prompt 的高亮选项；与 question prompt 共用 `ChoiceRow` 的移动语义。
     pub pending_permission_choice: ChoiceRow,
@@ -1774,6 +1775,7 @@ impl Default for TuiState {
             child_timeline_cache_order: VecDeque::new(),
             child_session_summaries: HashMap::new(),
             active_session: false,
+            is_side: false,
             pending_permission: None,
             pending_permission_choice: ChoiceRow::default(),
             pending_question: None,

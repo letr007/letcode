@@ -213,6 +213,7 @@ pub struct RequestBuilderInput<'a> {
     pub model: ModelRequestMetadata,
     pub prelude: &'a [PromptMessage],
     pub snapshot: &'a RuntimeSnapshot,
+    pub history_prefix: &'a [ProtocolFrame],
     pub tools: &'a [ToolSpec],
 }
 
@@ -577,6 +578,7 @@ fn build_request_with_budget_enforcement(
         model_id: input.model_id,
         prelude: input.prelude,
         snapshot: input.snapshot,
+        history_prefix: input.history_prefix,
         tools: input.tools,
         protected_context_policy,
     };
@@ -634,6 +636,7 @@ pub(crate) fn build_test_request(input: TestRequestBuilderInput<'_>) -> Result<B
         model: input.model,
         prelude: &prelude,
         snapshot: &snapshot,
+        history_prefix: &[],
         tools: input.tools,
     })
 }

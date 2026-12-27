@@ -55,7 +55,7 @@ pub use event::{
     ToolCancelledEvent, ToolFinishedEvent, ToolOutcome, ToolOutputDeltaEvent, ToolPendingEvent,
     ToolStartedEvent, TurnOutcome, UserMessageEvent,
 };
-pub(crate) use handle::SessionInstanceId;
+pub(crate) use handle::{SessionHandle, SessionInstanceId};
 #[cfg(test)]
 pub(crate) use recorder::ActiveContextExperiment;
 pub(crate) use recorder::{TranscriptRecorder, sync_recorder_branch};

@@ -26,7 +26,9 @@ use super::{
 };
 use crate::agent::{Agent, AgentTemplate};
 use crate::configuration::JevReviewConfig;
-use crate::event_store::{TranscriptEvent, TranscriptRecord, read_records_allow_partial_tail};
+#[cfg(test)]
+use crate::event_store::read_records_allow_partial_tail;
+use crate::event_store::{TranscriptEvent, TranscriptRecord};
 use crate::session::TranscriptRecorder;
 use crate::session::permission::{PermissionRequest, build_review_prompt};
 use crate::session::subagent::events::SubagentEventSender;
@@ -131,7 +133,7 @@ impl JevReviewer {
         let Ok(recorder) = self.parent_transcript.lock() else {
             return Vec::new();
         };
-        read_records_allow_partial_tail(recorder.path()).unwrap_or_default()
+        recorder.records().to_vec()
     }
 }
 

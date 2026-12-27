@@ -587,6 +587,9 @@ mod integration_tests {
     use super::*;
     include!("messaging_tests.rs");
     include!("question_round_trip_tests.rs");
+    mod side_tests {
+        include!("side_tests.rs");
+    }
 
     #[test]
     fn dropped_runs_emit_one_child_terminal_each_and_skip_finished_runs() {

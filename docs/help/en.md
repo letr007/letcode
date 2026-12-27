@@ -55,9 +55,10 @@ In particular, some terminals cannot distinguish `Ctrl+Backspace` from `Backspac
 **Ctrl+X shortcuts**
 
 Press `Ctrl+X`, release it, then press the next key.
-These shortcuts apply outside dialogs, completion lists, questions, and approval requests.
+Normally, close dialogs and completion lists first. You can still open a side conversation and switch focus while a question or approval is pending.
 
-- `b` toggles the session panel.
+- `b` toggles the session panel. When it covers the side conversation, press `Ctrl+X b` again to restore the conversation and focus.
+- `w` opens or closes a side conversation. Use `Ctrl+X` then `←` / `→` to focus either conversation or click its pane.
 - `m`, `p`, `r`, `t` open model, permission, reasoning effort, and thinking-display options.
 - `a`, `c`, `i`, `s` open expert models, context details, MCP tools, and skills.
 - `h` or `?` opens help.
@@ -83,6 +84,14 @@ These shortcuts apply outside dialogs, completion lists, questions, and approval
   Press `Enter` to select or edit an answer, then submit from the confirmation tab.
 
 ## Sessions and context
+
+**Side conversations**
+
+Use `/btw question` or `/side question` even while the main task runs. The right pane takes a snapshot of the main context, model and reasoning effort when opened. Ask follow-ups there. Messages stay separate; copy what you need manually. Both panes share the working directory. The side agent is instructed to explore by default and edit only on explicit request, under the usual approvals.
+
+Drag the divider to resize. Narrow terminals show the focused pane. Type `/` in the side pane to see available commands. Side conversations and subagent views are mutually exclusive.
+
+Click `×` in the top-right corner to close the side conversation. Click again to confirm if work is running or a draft is unsent. In the side pane, `Esc` dismisses selections or dialogs first, interrupts a running turn, or closes an idle conversation. Closing discards the conversation. Reopening takes a new snapshot.
 
 Conversation events are recorded in session logs.
 `/resume` opens a picker; `/resume <session_id>` restores a session by ID or prefix.

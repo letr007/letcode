@@ -92,6 +92,20 @@ impl ToolPeers for PeerClient {
     }
 }
 
+#[async_trait::async_trait]
+impl ToolPeers for Option<PeerClient> {
+    fn peers(&self) -> Result<(PeerInfo, Vec<PeerInfo>)> {
+        self.as_ref().context("peer messaging unavailable")?.peers()
+    }
+
+    async fn send(&self, to: PeerAddress, message: String) -> Result<()> {
+        self.as_ref()
+            .context("peer messaging unavailable")?
+            .send(to, message)
+            .await
+    }
+}
+
 pub struct PeerRuntime {
     client: PeerClient,
     listener: JoinHandle<()>,

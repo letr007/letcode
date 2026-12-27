@@ -334,6 +334,7 @@ impl Agent {
             model,
             prelude: &prelude,
             snapshot: runtime_snapshot,
+            history_prefix: self.history_prefix(),
             tools: &tools,
         };
         let build = if enforce_budget {

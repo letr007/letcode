@@ -137,11 +137,11 @@ impl StickyAutoReviewer {
 
     fn latest_user_goal(&self) -> Option<String> {
         let recorder = self.parent_transcript.lock().ok()?;
-        let records = read_records_allow_partial_tail(recorder.path()).ok()?;
-        records
-            .into_iter()
+        recorder
+            .records()
+            .iter()
             .rev()
-            .find_map(|record| match record.event {
+            .find_map(|record| match &record.event {
                 TranscriptEvent::UserMessage { content, .. } => {
                     let text = content.text.trim();
                     (!text.is_empty()).then(|| text.to_string())

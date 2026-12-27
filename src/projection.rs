@@ -20,7 +20,7 @@ pub(crate) mod workflow_state;
 
 pub(crate) use branch::effective_branch_id_at_frontier;
 pub(crate) use context_tree::replay_context_tree;
-pub(crate) use history::raw_protocol_source_entries;
+pub(crate) use history::{project_side_history, raw_protocol_source_entries};
 pub(crate) use history::{
     restore_latest_fake_client_projection, restore_latest_fast_mode,
     restore_latest_model_projection, restore_latest_reasoning_effort_projection,

@@ -32,13 +32,6 @@ impl StatusPosition {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct WorkspaceLayoutMetrics {
-    pub transcript_viewport_height: u16,
-    pub slash_panel_height: u16,
-    pub composer_height: u16,
-}
-
 pub const SIDEBAR_WIDTH: u16 = 42;
 pub const SIDEBAR_MIN_TERMINAL_WIDTH: u16 = SIDEBAR_WIDTH * 3;
 
@@ -96,31 +89,20 @@ fn gap_height(height: u16) -> u16 {
     if height >= 7 { surface::CONTENT_GAP } else { 0 }
 }
 
-pub(super) fn workspace_content_height(height: u16) -> u16 {
-    height.saturating_sub(1 + gap_height(height))
-}
-
-pub fn workspace_metrics(
-    workspace: Rect,
-    composer_height: u16,
-    slash_panel_height: u16,
-) -> WorkspaceLayoutMetrics {
-    let available = workspace_content_height(workspace.height);
-    let slash_panel_height = slash_panel_height.min(available);
-    let composer_height = composer_height.min(available - slash_panel_height);
-    WorkspaceLayoutMetrics {
-        transcript_viewport_height: available - slash_panel_height - composer_height,
-        slash_panel_height,
-        composer_height,
-    }
+pub(super) fn workspace_content_height(height: u16, show_status: bool) -> u16 {
+    height.saturating_sub(u16::from(show_status) + gap_height(height))
 }
 
 pub fn split_workspace_layout(
     area: Rect,
-    metrics: WorkspaceLayoutMetrics,
-    position: StatusPosition,
+    composer_height: u16,
+    slash_panel_height: u16,
+    position: Option<StatusPosition>,
 ) -> [Rect; 5] {
-    let (body, status) = position.split(area);
+    let (body, status) = position.map_or((area, Rect::default()), |pos| pos.split(area));
+    let available = workspace_content_height(area.height, position.is_some());
+    let slash_panel_height = slash_panel_height.min(available);
+    let composer_height = composer_height.min(available - slash_panel_height);
     let mut y = body.y;
     let mut next = |height: u16| {
         let rect = Rect::new(area.x, y, area.width, height);
@@ -128,10 +110,10 @@ pub fn split_workspace_layout(
         rect
     };
     [
-        next(metrics.transcript_viewport_height),
+        next(available - slash_panel_height - composer_height),
         next(gap_height(area.height)),
-        next(metrics.slash_panel_height),
-        next(metrics.composer_height),
+        next(slash_panel_height),
+        next(composer_height),
         status,
     ]
 }

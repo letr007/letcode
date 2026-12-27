@@ -86,6 +86,7 @@ pub enum InputAction {
     ClearSelection,
     CycleReasoningEffort,
     ToggleSidebar,
+    ToggleSide,
     ResizePanel(skin::panel::PanelAction),
     ShowModel,
     ShowPermission,
@@ -473,6 +474,7 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
     if state.child_navigation_prefix {
         return match key.code {
             KeyCode::Char('b') | KeyCode::Char('B') => InputAction::ToggleSidebar,
+            KeyCode::Char('w') | KeyCode::Char('W') => InputAction::ToggleSide,
             KeyCode::Char('m') | KeyCode::Char('M') => InputAction::ShowModel,
             KeyCode::Char('p') | KeyCode::Char('P') => InputAction::ShowPermission,
             KeyCode::Char('r') | KeyCode::Char('R') => InputAction::ShowReasoning,

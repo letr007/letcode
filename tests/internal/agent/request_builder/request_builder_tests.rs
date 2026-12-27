@@ -273,6 +273,7 @@ fn planner_image_projection_preserves_snapshot() {
     let before = snapshot.clone();
     let model = metadata(1_024);
     PromptPlanner::plan(PromptPlannerInput {
+        history_prefix: &[],
         model: &model,
         model_id: "gpt-test",
         prelude: &[],
@@ -688,6 +689,7 @@ fn planner_is_pure_deterministic_and_preserves_protected_tool_groups() {
     let before = snapshot.clone();
     let model = metadata(8192);
     let input = PromptPlannerInput {
+        history_prefix: &[],
         model: &model,
         model_id: "gpt-test",
         prelude: &[PromptMessage::system("system")],
