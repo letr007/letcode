@@ -359,7 +359,7 @@ A[$$\not_a_supported_command$$] --> B[Done]
     }
 
     #[test]
-    fn multi_layer_crossings_use_unambiguous_linear_fallback() {
+    fn multi_layer_crossings_align_connected_nodes_before_merging() {
         let source = concat!(
             "graph TD\n",
             "A --> J\n",
@@ -375,8 +375,16 @@ A[$$\not_a_supported_command$$] --> B[Done]
             "K --> L\n",
         );
         let text = rendered_text(source, 100);
-        assert!(!text.contains('╭'), "expected linear fallback:\n{text}");
-        assert!(text.lines().all(|line| line.starts_with("↓ ")), "{text}");
+        assert_eq!(text.matches('╭').count(), 12, "{text}");
+        let rows = text.lines().collect::<Vec<_>>();
+        for (from, to) in "ABCDE".chars().zip("JIHGF".chars()) {
+            let column = |ch| {
+                rows.iter()
+                    .find_map(|row| row.find(ch).map(|i| row[..i].chars().count()))
+            };
+            assert_eq!(column(from), column(to), "{text}");
+        }
+        assert_eq!(text.matches('▼').count(), 7, "{text}");
     }
 
     #[test]
@@ -475,21 +483,73 @@ A[$$\not_a_supported_command$$] --> B[Done]
     }
 
     #[test]
-    fn flowchart_lr_edge_in_source_and_target_groups_falls_back_atomically() {
+    fn flowchart_horizontal_fork_and_merge_share_only_the_connecting_edge() {
         for header in ["flowchart LR", "flowchart RL"] {
             let source =
                 format!("{header}\nS[Source] --> A[Alpha]\nS --> B[Beta]\nC[Client] --> B\n");
             let rendered = super::super::render(&source, 100).unwrap();
             assert_spans_exact(&source, &rendered);
             let text = facade_text(&source, 100);
-            assert!(!text.contains('╭'), "expected linear fallback:\n{text}");
+            assert_eq!(text.matches('╭').count(), 4, "{text}");
             assert_eq!(
-                text.lines().count(),
-                3,
-                "expected complete fallback:\n{text}"
+                text.matches(if header.ends_with("LR") { '▶' } else { '◀' })
+                    .count(),
+                2,
+                "{text}"
             );
-            assert!(text.lines().all(|line| line.contains('▶')), "{text}");
+            assert!(!text.contains('┼'), "{text}");
+            for label in ["Source", "Client", "Alpha", "Beta"] {
+                assert_eq!(text.matches(label).count(), 1, "{text}");
+            }
         }
+    }
+
+    #[test]
+    fn flowchart_reflows_long_chains_with_labels_to_fit_the_terminal() {
+        let source = "flowchart LR\nA[请求入口] -->|提交| B[任务队列] --> C[处理] --> D[结果]\n";
+        for width in [24, 100] {
+            let rendered = super::super::render(source, width).unwrap();
+            assert_spans_exact(source, &rendered);
+            let text = facade_text(source, width);
+            assert_eq!(text.matches('╭').count(), 4, "{text}");
+            assert_eq!(
+                text.matches(if width == 24 { '▼' } else { '▶' }).count(),
+                3,
+                "{text}"
+            );
+            assert_eq!(text.matches("提交").count(), 1, "{text}");
+            assert!(
+                text.lines()
+                    .all(|line| crate::frontend::tui::measure::display_width(line) <= width),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn flowchart_narrow_fanout_preserves_multiline_labels_loops_and_arrowheads() {
+        let source = concat!(
+            "graph TD\n",
+            "A[起点<br>入口] --> B[甲]\n",
+            "A -->|路径| C[乙]\n",
+            "A <--> D[丙]\n",
+            "C -->|重试| C\n",
+        );
+        let rendered = super::super::render(source, 20).unwrap();
+        assert_spans_valid(source, &rendered);
+        let text = facade_text(source, 20);
+        assert_eq!(text.matches('╭').count(), 4, "{text}");
+        for label in ["起点", "入口", "甲", "乙", "丙", "路径", "重试"] {
+            assert_eq!(text.matches(label).count(), 1, "{text}");
+        }
+        assert_eq!(text.matches('▼').count(), 1, "{text}");
+        assert_eq!(text.matches('▶').count(), 2, "{text}");
+        assert_eq!(text.matches('◀').count(), 2, "{text}");
+        assert!(
+            text.lines()
+                .all(|line| crate::frontend::tui::measure::display_width(line) <= 20),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2586,6 +2646,7 @@ A[$$\not_a_supported_command$$] --> B[Done]
         let rendered = super::super::render(service_flow, 180).expect("complex service flow");
         assert_spans_exact(service_flow, &rendered);
         let text = facade_text(service_flow, 180);
+        assert_eq!(text.matches('╭').count(), 15, "{text}");
         for label in [
             "用户请求到达",
             "网关鉴权",
@@ -2645,6 +2706,7 @@ A[$$\not_a_supported_command$$] --> B[Done]
         let rendered = super::super::render(architecture, 120).expect("cyclic architecture");
         assert_spans_exact(architecture, &rendered);
         let text = facade_text(architecture, 120);
+        assert_eq!(text.matches('╭').count(), 10, "{text}");
         assert!(text.contains("JWT 校验"), "{text}");
         assert!(
             text.contains("静态资源") && text.contains("移动 App"),

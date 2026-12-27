@@ -1,5 +1,7 @@
 //! Flowchart-specific layout, routing, and rendering.
 
+mod stacked;
+
 use std::collections::{HashMap, HashSet};
 
 use crate::frontend::tui::measure::display_width;
@@ -23,18 +25,27 @@ struct MermaidPlaced {
 
 pub(crate) fn render(source: &str, width: usize) -> Option<Vec<Vec<MermaidRenderSpan>>> {
     let graph = super::flowchart_parser::parse(source)?;
-    let canvas = match graph.direction {
-        ir::MermaidDirection::Td | ir::MermaidDirection::Bu => layout(&graph, width),
-        ir::MermaidDirection::Lr | ir::MermaidDirection::Rl => layout_horizontal(&graph, width),
-    };
-    if let Some(canvas) = canvas {
+    if graph.nodes.len() > 48 {
+        return render_linear(&graph, width);
+    }
+    let (mut layers, feedback) = mermaid_topology(&graph)?;
+    order_layers(&graph, &mut layers);
+    let finish = |canvas: canvas::MermaidCanvas| {
         let mut lines = canvas.render();
         apply_atomic_labels(&graph, &mut lines);
-        if fits(&lines, width) {
-            return Some(lines);
-        }
+        fits(&lines, width).then_some(lines)
+    };
+    if matches!(
+        graph.direction,
+        ir::MermaidDirection::Lr | ir::MermaidDirection::Rl
+    ) && let Some(lines) = layout_horizontal(&graph, width, &layers, &feedback).and_then(finish)
+    {
+        return Some(lines);
     }
-    render_linear(&graph, width)
+    layout(&graph, width, &layers, &feedback)
+        .and_then(finish)
+        .or_else(|| stacked::layout(&graph, width, &layers).and_then(finish))
+        .or_else(|| render_linear(&graph, width))
 }
 
 fn apply_atomic_labels(graph: &ir::MermaidGraph, lines: &mut [Vec<MermaidRenderSpan>]) {
@@ -142,13 +153,43 @@ fn fits(lines: &[Vec<MermaidRenderSpan>], width: usize) -> bool {
     })
 }
 
-fn layout(graph: &ir::MermaidGraph, width: usize) -> Option<canvas::MermaidCanvas> {
-    let (layers, feedback) = mermaid_topology(graph)?;
-    if layers.len() > 24 || graph.nodes.len() > 48 {
+fn order_layers(graph: &ir::MermaidGraph, layers: &mut [Vec<String>]) {
+    let crossings = mermaid_crossings(graph, layers);
+    if crossings == 0 {
+        return;
+    }
+    let mut ordered = layers.to_vec();
+    for index in 1..ordered.len() {
+        let (before, after) = ordered.split_at_mut(index);
+        let previous = &before[index - 1];
+        after[0].sort_by_cached_key(|id| {
+            let mut sum = 0;
+            let mut count = 0;
+            for edge in graph.edges.iter().filter(|edge| edge.to == *id) {
+                if let Some(col) = previous.iter().position(|parent| *parent == edge.from) {
+                    sum += col;
+                    count += 1;
+                }
+            }
+            (sum * 1024).checked_div(count).unwrap_or(usize::MAX)
+        });
+    }
+    if mermaid_crossings(graph, &ordered) < crossings {
+        layers.clone_from_slice(&ordered);
+    }
+}
+
+fn layout(
+    graph: &ir::MermaidGraph,
+    width: usize,
+    layers: &[Vec<String>],
+    feedback: &HashSet<usize>,
+) -> Option<canvas::MermaidCanvas> {
+    if layers.len() > 24 {
         return None;
     }
     let node_gap = mermaid_node_gap(graph);
-    for layer in &layers {
+    for layer in layers {
         let required = layer
             .iter()
             .map(|id| mermaid_node_width(&graph.nodes[id]))
@@ -158,11 +199,15 @@ fn layout(graph: &ir::MermaidGraph, width: usize) -> Option<canvas::MermaidCanva
             return None;
         }
     }
-    render_mermaid_canvas(graph, &layers, &feedback)
+    render_mermaid_canvas(graph, layers, feedback)
 }
 
-fn layout_horizontal(graph: &ir::MermaidGraph, width: usize) -> Option<canvas::MermaidCanvas> {
-    let (layers, feedback) = mermaid_topology(graph)?;
+fn layout_horizontal(
+    graph: &ir::MermaidGraph,
+    width: usize,
+    layers: &[Vec<String>],
+    feedback: &HashSet<usize>,
+) -> Option<canvas::MermaidCanvas> {
     if layers.len() > 16 || graph.nodes.len() > 32 {
         return None;
     }
@@ -246,7 +291,7 @@ fn layout_horizontal(graph: &ir::MermaidGraph, width: usize) -> Option<canvas::M
             row += node_height + 2;
         }
     }
-    route_horizontal_edges(&mut canvas, graph, &placements, &layer_of, &feedback)?;
+    route_horizontal_edges(&mut canvas, graph, &placements, &layer_of, feedback)?;
     Some(canvas)
 }
 
@@ -450,9 +495,12 @@ fn route_horizontal_edges(
         outgoing.entry(edge.from.as_str()).or_default().push(edge);
         incoming.entry(edge.to.as_str()).or_default().push(edge);
     }
+    let grouped = |edges: &[&ir::MermaidEdge]| {
+        edges.len() >= 2 && edges.iter().all(|edge| edge.label.is_none())
+    };
     let mut candidates = Vec::new();
     for (&from_id, edges) in &outgoing {
-        if edges.len() < 2 || edges.iter().any(|edge| edge.label.is_some()) {
+        if !grouped(edges) {
             continue;
         }
         let corridor = *layer_of.get(from_id)?;
@@ -464,6 +512,7 @@ fn route_horizontal_edges(
         let mut first_row = from_row;
         let mut last_row = from_row;
         let mut target_side = if left_to_right { usize::MAX } else { 0 };
+        let mut shared = false;
         for edge in edges {
             if *layer_of.get(edge.from.as_str())? != corridor {
                 return None;
@@ -474,8 +523,14 @@ fn route_horizontal_edges(
             let (edge_min, edge_max) = horizontal_channel_bounds(source_exit.0, target_entry.0)?;
             min_col = min_col.max(edge_min);
             max_col = max_col.min(edge_max);
-            first_row = first_row.min(to_row);
-            last_row = last_row.max(to_row);
+            let joint = if grouped(&incoming[edge.to.as_str()]) {
+                shared = true;
+                usize::midpoint(from_row, to_row)
+            } else {
+                to_row
+            };
+            first_row = first_row.min(joint);
+            last_row = last_row.max(joint);
             if left_to_right {
                 target_side = target_side.min(to.col);
             } else {
@@ -489,7 +544,11 @@ fn route_horizontal_edges(
             kind: HorizontalBeamKind::Source,
             id: from_id,
             corridor,
-            preferred: midpoint_toward(source_exit.0, target_side, target_side),
+            preferred: if shared {
+                source_exit.0
+            } else {
+                midpoint_toward(source_exit.0, target_side, target_side)
+            },
             min_col,
             max_col,
             first_row,
@@ -497,7 +556,7 @@ fn route_horizontal_edges(
         });
     }
     for (&to_id, edges) in &incoming {
-        if edges.len() < 2 || edges.iter().any(|edge| edge.label.is_some()) {
+        if !grouped(edges) {
             continue;
         }
         let corridor = *layer_of.get(edges[0].from.as_str())?;
@@ -515,6 +574,7 @@ fn route_horizontal_edges(
         let mut first_row = to_row;
         let mut last_row = to_row;
         let mut source_side = if left_to_right { 0 } else { usize::MAX };
+        let mut shared = false;
         for edge in edges {
             let from = placements.get(edge.from.as_str())?;
             let from_row = from.row + from.height / 2;
@@ -522,8 +582,14 @@ fn route_horizontal_edges(
             let (edge_min, edge_max) = horizontal_channel_bounds(source_exit.0, target_entry.0)?;
             min_col = min_col.max(edge_min);
             max_col = max_col.min(edge_max);
-            first_row = first_row.min(from_row);
-            last_row = last_row.max(from_row);
+            let joint = if grouped(&outgoing[edge.from.as_str()]) {
+                shared = true;
+                usize::midpoint(from_row, to_row)
+            } else {
+                from_row
+            };
+            first_row = first_row.min(joint);
+            last_row = last_row.max(joint);
             if left_to_right {
                 source_side = source_side.max(from.col + from.width - 1);
             } else {
@@ -537,7 +603,11 @@ fn route_horizontal_edges(
             kind: HorizontalBeamKind::Target,
             id: to_id,
             corridor,
-            preferred: midpoint_toward(source_side, target_entry.0, source_side),
+            preferred: if shared {
+                target_entry.0
+            } else {
+                midpoint_toward(source_side, target_entry.0, source_side)
+            },
             min_col,
             max_col,
             first_row,
@@ -626,7 +696,18 @@ fn route_horizontal_edges(
             HorizontalRouteOwner::Edge(edge_index)
         };
         let channel = match (source_beam, target_beam) {
-            (Some(_), Some(_)) => return None,
+            (Some(source), Some(target)) => {
+                let row = usize::midpoint(from_row, to_row);
+                push_horizontal_segment(&mut segments, source_exit, (source.col, from_row), owner);
+                push_horizontal_segment(&mut segments, (source.col, row), (target.col, row), owner);
+                push_horizontal_segment(
+                    &mut segments,
+                    (target.col, to_row),
+                    target_entry,
+                    HorizontalRouteOwner::Target(edge.to.as_str()),
+                );
+                source.col
+            }
             (Some(source), None) => {
                 push_horizontal_segment(&mut segments, source_exit, (source.col, from_row), owner);
                 push_horizontal_segment(&mut segments, (source.col, to_row), target_entry, owner);
@@ -920,36 +1001,38 @@ fn render_mermaid_node(
     row: usize,
     col: usize,
 ) {
-    for (offset, line) in render_mermaid_node_shape(node).iter().enumerate() {
-        canvas.blit(row + offset, col, line);
-    }
+    render_node_with_height(canvas, node, row, col, mermaid_node_height(node));
+}
+
+fn render_node_with_height(
+    canvas: &mut canvas::MermaidCanvas,
+    node: &ir::MermaidNode,
+    row: usize,
+    col: usize,
+    height: usize,
+) {
+    let padding = (height - mermaid_node_height(node)) / 2;
     let inner_width = mermaid_node_width(node) - 2;
+    canvas.blit(row, col, &format!("╭{}╮", "─".repeat(inner_width)));
+    for offset in 1..height - 1 {
+        canvas.put(col, row + offset, '│');
+        canvas.put(col + inner_width + 1, row + offset, '│');
+    }
+    canvas.blit(
+        row + height - 1,
+        col,
+        &format!("╰{}╯", "─".repeat(inner_width)),
+    );
+    let _ = node.shape;
     for (offset, label_line) in node.label.split('\n').enumerate() {
         let label_width = display_width(label_line);
         canvas.labels.push(canvas::MermaidCanvasLabel {
-            row: row + 1 + offset,
+            row: row + 1 + padding + offset,
             col: col + 1 + (inner_width - label_width) / 2,
             text: label_line.to_string(),
             source: MermaidSourceSpan::new(node.start, node.end),
         });
     }
-}
-
-fn render_mermaid_node_shape(node: &ir::MermaidNode) -> Vec<String> {
-    let width = mermaid_node_width(node);
-    let inner_width = width - 2;
-    let mut shape = Vec::with_capacity(mermaid_node_height(node));
-    shape.push(format!("╭{}╮", "─".repeat(inner_width)));
-    shape.extend(node.label.split('\n').map(|label_line| {
-        let label_width = display_width(label_line);
-        let extra = inner_width - label_width;
-        let left = 1 + extra.saturating_sub(2) / 2;
-        let right = extra - left;
-        format!("│{}{}{}│", " ".repeat(left), label_line, " ".repeat(right))
-    }));
-    shape.push(format!("╰{}╯", "─".repeat(inner_width)));
-    let _ = node.shape;
-    shape
 }
 
 fn mermaid_node_gap(graph: &ir::MermaidGraph) -> usize {
@@ -1564,7 +1647,7 @@ fn mermaid_topology(graph: &ir::MermaidGraph) -> Option<(Vec<Vec<String>>, HashS
 pub(super) fn mermaid_layers(graph: &ir::MermaidGraph) -> Option<Vec<Vec<String>>> {
     mermaid_topology(graph).map(|(layers, _)| layers)
 }
-#[cfg(test)]
+
 pub(super) fn mermaid_crossings(graph: &ir::MermaidGraph, layers: &[Vec<String>]) -> usize {
     let mut layer_of = HashMap::new();
     let mut col_of = HashMap::new();
