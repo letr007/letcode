@@ -5,6 +5,7 @@ import {
   openRemoteWorkspace,
   openWorkspace,
   startActiveWorkspace,
+  startNewSession,
   store,
   switchWorkspace,
 } from "../store";
@@ -103,6 +104,7 @@ export function WorkspaceStage() {
           >
             {(workspace) => {
               const failed = () => workspace().status === "failed";
+              const running = () => workspace().status === "running";
               const errorDetail = () => workspace().error ?? store.workspaceError;
               const statusLabel = () => {
                 switch (workspace().status) {
@@ -143,7 +145,7 @@ export function WorkspaceStage() {
                     when={errorDetail()}
                     fallback={
                       <p class="mt-2.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
-                        {t("workspace.stoppedHint")}
+                        {running() ? t("workspace.chooseSession") : t("workspace.stoppedHint")}
                       </p>
                     }
                   >
@@ -160,10 +162,11 @@ export function WorkspaceStage() {
                   <div class="mt-4 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => void startActiveWorkspace()}
+                      disabled={!!store.sessionTransition || workspace().status === "stopping"}
+                      onClick={() => running() ? void startNewSession() : void startActiveWorkspace()}
                       class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-2 text-[12px] font-medium text-[var(--btn-primary-fg)]"
                     >
-                      {failed() || errorDetail()
+                      {running() ? t("sidebar.newSession") : failed() || errorDetail()
                         ? t("workspace.retryStart")
                         : t("workspace.startWorkspace")}
                     </button>

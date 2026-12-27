@@ -10,7 +10,6 @@ import type { ActiveTurnStepView, HistoryAttachmentView, HistoryMessageView } fr
 import { AgentActivityCard } from "./AgentActivityCard";
 import { agentActivityKind } from "./agentActivity";
 import { LIST_EXIT_MS } from "./useLeavingList";
-import { LiveActivityRoll } from "./LiveActivityRoll";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { MessageReasoning } from "./MessageReasoning";
 import { filterActiveSteps, filterHistoryRows } from "./reasoning";
@@ -155,6 +154,17 @@ function MessageRow(props: {
                   $
                 </span>
                 <div class="min-w-0">
+                  <Show when={props.message.selected_skills?.length}>
+                    <div class="flex flex-wrap gap-1.5">
+                      <For each={props.message.selected_skills}>
+                        {(name) => (
+                          <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                            [Skill: {name}]
+                          </span>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
                   <Show when={attachments().length > 0}>
                     <div class="mb-2 flex flex-wrap gap-1.5">
                       <For each={attachments()}>
@@ -454,7 +464,6 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
   const showWaitingIndicator = () => {
     const turn = activeTurn();
     if (!turn || (store.snapshot?.pending_questions.length ?? 0) > 0) return false;
-    if (processMode() === "result") return false;
     const steps = turn.steps ?? [];
     if (steps.length === 0) return true;
     const last = steps[steps.length - 1];
@@ -524,10 +533,6 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
               );
             }}
           </For>
-
-          <Show when={activeTurn() !== null && (store.snapshot?.pending_questions.length ?? 0) === 0}>
-            <LiveActivityRoll steps={activeSteps()} />
-          </Show>
 
           <Show when={showWaitingIndicator()}>
             <div class="inline-flex items-center gap-2.5 py-1 text-xs">

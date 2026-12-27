@@ -84,17 +84,19 @@ test("remote workspace probe and connect stay on global routes", async () => {
 
 test("client settings follow the selected server while sessions stay workspace-scoped", async () => {
   const urls = [];
-  globalThis.fetch = async (input) => {
+  const edits = [];
+  globalThis.fetch = async (input, init) => {
     urls.push(String(input));
-    return Response.json({ models: [] });
+    if (init.method === "PATCH") edits.push(JSON.parse(init.body));
+    return Response.json({ models: [], revision: "file-" + urls.length });
   };
   try {
     setWorkspaceScope("remote-1", true);
-    await api.fetchConfig();
-    await api.updateConfig({ active_provider: "dev" });
+    const config = await api.fetchConfig();
+    await api.updateConfig({ revision: config.revision, active_provider: "dev" });
     await api.listProviderModels({});
-    await api.fetchAgents();
-    await api.updateAgentModels("review", ["any"]);
+    const agents = await api.fetchAgents();
+    await api.updateAgentModels("review", ["any"], agents.revision);
     await api.updateSettings({ redact_enabled: true });
     await api.connectRemoteClient({ url: "http://10.0.0.2:8787", token: "tok" });
     await api.syncRemoteClient("remote-2");
@@ -105,6 +107,10 @@ test("client settings follow the selected server while sessions stay workspace-s
   } finally {
     setWorkspaceScope(null);
   }
+  assert.deepEqual(edits.slice(0, 2), [
+    { revision: "file-1", active_provider: "dev" },
+    { revision: "file-4", model_ids: ["any"] },
+  ]);
   assert.deepEqual(urls, [
     "/w/remote-1/v1/config", "/w/remote-1/v1/config", "/w/remote-1/v1/config/provider-models",
     "/w/remote-1/v1/agents", "/w/remote-1/v1/agents/review/models", "/w/remote-1/v1/settings",
@@ -136,5 +142,61 @@ test("a saved client browses and opens its own directories and manages remote wo
     ["/v1/workspaces/mounted/remote/stop", "POST", undefined],
     ["/v1/workspaces/mounted/remote", "DELETE", undefined],
     ["/v1/workspaces/local", "DELETE", undefined],
+  ]);
+});
+
+test("runtime commands bind the captured instance without changing the session address", async () => {
+  const target = { session_id: "session", instance_id: "run+1" };
+  const calls = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(input, "http://localhost");
+    const body = init.body ? JSON.parse(init.body) : {};
+    calls.push([url.pathname, url.searchParams.get("instance_id"), url.searchParams.get("session_id"), body.session_id]);
+    return new Response(null, { status: 202 });
+  };
+  await api.submitPrompt("s", "hello", [], [], target);
+  await api.runShell("c", "pwd", target);
+  await api.cancelTask("shell", "t", target);
+  await api.cancelShell("c", target);
+  await api.cancelQueuedPrompt("s", target);
+  await api.interruptTurn(target);
+  await api.updateSettings({ model_id: "new" }, target);
+  await api.renameSession(target, "new title");
+  await api.retryMessage(target, "seq-1", "s");
+  await api.selectHistoryEntry(target, "entry-1");
+  await api.navigateHistory(target, "entry-1");
+  await api.undoTurn(target);
+  await api.redoTurn(target);
+  await api.compactSession(target);
+  await api.updateSettings({ toggle_mcp_server: "docs" }, target);
+  await api.respondPermission("request", "deny");
+  await api.answerQuestion("request", [["yes"]]);
+  assert.deepEqual(calls, [
+    ...["prompts", "shells"].map((path) => [`/v1/${path}`, "run+1", null, "session"]),
+    ...["tasks/shell/t", "shells/c", "prompts/s", "interrupt", "settings"]
+      .map((path) => [`/v1/${path}`, "run+1", "session", undefined]),
+    ...["", "/messages/seq-1/retry", "/history/select", "/navigate", "/undo", "/redo", "/compact"]
+      .map((path) => [`/v1/sessions/session${path}`, "run+1", null, undefined]),
+    ["/v1/settings", "run+1", "session", undefined],
+    ["/v1/permissions/request", null, null, undefined],
+    ["/v1/questions/request", null, null, undefined],
+  ]);
+});
+
+test("manual ChatGPT callbacks are posted to the selected server with their login ticket", async () => {
+  const calls = [];
+  globalThis.fetch = async (input, init) => {
+    calls.push([String(input), init.method, JSON.parse(init.body)]);
+    return Response.json(null);
+  };
+  const callback = "http://127.0.0.1:54127/auth/callback?code=one-time&state=abc";
+  try {
+    setWorkspaceScope("remote-1", true);
+    await api.chatgpt.poll("ticket", callback);
+  } finally {
+    setWorkspaceScope(null);
+  }
+  assert.deepEqual(calls, [
+    ["/w/remote-1/v1/config/chatgpt/poll", "POST", { ticket: "ticket", callback, cancel: false }],
   ]);
 });

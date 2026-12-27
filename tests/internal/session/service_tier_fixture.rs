@@ -1,5 +1,5 @@
 use crate::agent::{Agent, ConfiguredPrimaryRouteFactory, PrimaryRouteFactory};
-use crate::config::AppConfig;
+use crate::configuration::AppConfig;
 use std::sync::Arc;
 
 pub(super) fn routed_agent() -> Agent {

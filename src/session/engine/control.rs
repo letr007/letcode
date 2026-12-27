@@ -1,20 +1,20 @@
 //! Session engine command and control scheduling.
 
 use super::*;
+use std::collections::VecDeque;
 
-/// Backend-private command payload for the session executor.
-///
-/// This is intentionally crate-private: frontend code submits
-/// [`SessionCommand`] through [`SessionEngineIngress`] instead.
 #[derive(Debug)]
 pub(crate) enum SessionEngineCommand {
-    Prompt(crate::user_content::UserMessageSubmission),
+    Request(SessionCommand),
+    IdleRequest {
+        command: SessionCommand,
+        reply: tokio::sync::oneshot::Sender<Result<()>>,
+    },
+    ConfigUpdate(crate::configuration::ConfigUpdate),
     RunShell {
         id: String,
         command: String,
-    },
-    CancelShell {
-        id: String,
+        reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
     },
     UserShellFinished {
         session_id: String,
@@ -22,105 +22,71 @@ pub(crate) enum SessionEngineCommand {
     },
     SubmitPromptFromHistory {
         target_entry_id: String,
-        prompt: crate::user_content::UserMessageSubmission,
+        prompt: crate::projection::user_content::UserMessageSubmission,
+        reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
     },
-    CancelQueuedPrompt(String),
+    CancelQueuedPrompt(PromptWithdrawal),
     CancelPrompt(String),
-    PeerMessage(crate::peer::PeerMessage),
+    CancelManualCompaction,
+    PeerMessage(Arc<crate::session::peer::PeerMessage>),
     BackgroundSubagentCompleted {
         generation: Option<u64>,
+        launch_revision: u64,
         parent_session_id: String,
-        parent_tool_call_id: Option<String>,
-        result: Result<crate::subagent::SubagentRunSummary, String>,
+        result: Result<crate::session::subagent::SubagentRunSummary, String>,
     },
     BackgroundShellCompleted {
-        outcome: crate::tool::background::TaskOutcome,
+        outcome: crate::session::tasks::SessionShellOutcome,
     },
     SwarmMessageReady {
         root_session_id: String,
         generation: u64,
     },
-    ContinueSession,
-    Compact,
-    ShowHistoryTree,
-    Undo,
-    Redo,
-    NavigateHistory {
-        target_entry_id: String,
+    ContinueSession(BackgroundCompletion),
+    SelectHistoryEntry {
+        session_id: String,
+        entry_id: String,
+        reply: tokio::sync::oneshot::Sender<
+            Result<Option<crate::projection::user_content::UserMessageContent>>,
+        >,
     },
-    ViewChild {
-        navigation: crate::command::ChildNavigation,
-        anchor_child_session_id: Option<String>,
-    },
-    ViewParent,
-    SetPermissionMode(crate::permission::PermissionMode),
-    SetModel(String),
-    SetExpertAllowedModels {
-        agent_name: String,
-        model_ids: Vec<String>,
-        fallback_to_main: Option<bool>,
-    },
-    ToggleFastMode,
-    SetFastMode(Option<crate::fast_mode::FastModeTier>),
-    SetReasoningEffort(crate::request_builder::ModelReasoningEffort),
-    SetFakeClient(Option<crate::fake::FakeClient>),
-    ResumeSession(String),
-    RenameSession(String),
-    NewSession,
-    ToggleMcpServer(String),
+    DeleteCurrentSession,
     #[cfg(test)]
-    InspectHistory(tokio::sync::oneshot::Sender<Vec<crate::request_builder::HistoryItem>>),
+    InspectHistory(tokio::sync::oneshot::Sender<Vec<crate::agent::request_builder::HistoryItem>>),
 }
 
 impl SessionEngineCommand {
     pub(crate) fn from_session_command(command: SessionCommand) -> Self {
+        Self::with_receipt(command, None)
+    }
+
+    pub(crate) fn with_receipt(
+        command: SessionCommand,
+        reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
+    ) -> Self {
+        if command.active_turn_disposition() == crate::session::ActiveTurnCommandDisposition::Reject
+            && !matches!(command, SessionCommand::SubmitPromptFromHistory { .. })
+            && let Some(reply) = reply
+        {
+            return Self::IdleRequest { command, reply };
+        }
         match command {
-            SessionCommand::SubmitPrompt(prompt) => Self::Prompt(prompt),
-            SessionCommand::RunShell { id, command } => Self::RunShell { id, command },
-            SessionCommand::CancelShell { id } => Self::CancelShell { id },
+            SessionCommand::RunShell { id, command } => Self::RunShell { id, command, reply },
             SessionCommand::SubmitPromptFromHistory {
                 target_entry_id,
                 prompt,
             } => Self::SubmitPromptFromHistory {
                 target_entry_id,
                 prompt,
+                reply,
             },
-            SessionCommand::CancelQueuedPrompt(id) => Self::CancelQueuedPrompt(id),
-            SessionCommand::Compact => Self::Compact,
-            SessionCommand::ShowHistoryTree => Self::ShowHistoryTree,
-            SessionCommand::Undo => Self::Undo,
-            SessionCommand::Redo => Self::Redo,
-            SessionCommand::NavigateHistory { target_entry_id } => {
-                Self::NavigateHistory { target_entry_id }
+            SessionCommand::CancelQueuedPrompt(submission_id) => {
+                Self::CancelQueuedPrompt(PromptWithdrawal {
+                    submission_id,
+                    reply,
+                })
             }
-            SessionCommand::ViewChild {
-                navigation,
-                anchor_child_session_id,
-            } => Self::ViewChild {
-                navigation,
-                anchor_child_session_id,
-            },
-            SessionCommand::ViewParent => Self::ViewParent,
-            SessionCommand::SetPermissionMode(mode) => Self::SetPermissionMode(mode),
-            SessionCommand::SetModel(model) => Self::SetModel(model),
-            SessionCommand::SetExpertAllowedModels {
-                agent_name,
-                model_ids,
-                fallback_to_main,
-            } => Self::SetExpertAllowedModels {
-                agent_name,
-                model_ids,
-                fallback_to_main,
-            },
-            SessionCommand::ToggleFastMode => Self::ToggleFastMode,
-            SessionCommand::SetFastMode(tier) => Self::SetFastMode(tier),
-            SessionCommand::SetReasoningEffort(effort) => Self::SetReasoningEffort(effort),
-            SessionCommand::SetFakeClient(client) => Self::SetFakeClient(client),
-            SessionCommand::ResumeSession(session_id) => Self::ResumeSession(session_id),
-            SessionCommand::RenameSession(title) => Self::RenameSession(title),
-            SessionCommand::NewSession => Self::NewSession,
-            SessionCommand::ToggleMcpServer(server_name) => Self::ToggleMcpServer(server_name),
-            SessionCommand::Interrupt => unreachable!("interrupt has its own ingress intent"),
+            command => Self::Request(command),
         }
     }
 }
@@ -133,236 +99,150 @@ pub(crate) enum SessionEngineControl {
     Shutdown,
 }
 
-/// Map private session transport commands that the session coordinator owns as idle work.
-pub(crate) fn session_engine_command_as_session_command(
-    command: &SessionEngineCommand,
-) -> Option<crate::session::SessionCommand> {
-    match command {
-        SessionEngineCommand::ShowHistoryTree => {
-            Some(crate::session::SessionCommand::ShowHistoryTree)
-        }
-        SessionEngineCommand::Undo => Some(crate::session::SessionCommand::Undo),
-        SessionEngineCommand::Redo => Some(crate::session::SessionCommand::Redo),
-        SessionEngineCommand::NavigateHistory { target_entry_id } => {
-            Some(crate::session::SessionCommand::NavigateHistory {
-                target_entry_id: target_entry_id.clone(),
-            })
-        }
-        SessionEngineCommand::SetPermissionMode(mode) => {
-            Some(crate::session::SessionCommand::SetPermissionMode(*mode))
-        }
-        SessionEngineCommand::ToggleFastMode => {
-            Some(crate::session::SessionCommand::ToggleFastMode)
-        }
-        SessionEngineCommand::SetFastMode(tier) => {
-            Some(crate::session::SessionCommand::SetFastMode(*tier))
-        }
-        SessionEngineCommand::SetReasoningEffort(effort) => Some(
-            crate::session::SessionCommand::SetReasoningEffort(effort.clone()),
-        ),
-        SessionEngineCommand::SetFakeClient(client) => {
-            Some(crate::session::SessionCommand::SetFakeClient(*client))
-        }
-        SessionEngineCommand::ViewParent => Some(crate::session::SessionCommand::ViewParent),
-        SessionEngineCommand::ViewChild {
-            navigation,
-            anchor_child_session_id,
-        } => Some(crate::session::SessionCommand::ViewChild {
-            navigation: navigation.clone(),
-            anchor_child_session_id: anchor_child_session_id.clone(),
-        }),
-        SessionEngineCommand::RunShell { id, command } => Some(SessionCommand::RunShell {
-            id: id.clone(),
-            command: command.clone(),
-        }),
-        SessionEngineCommand::CancelShell { id } => {
-            Some(SessionCommand::CancelShell { id: id.clone() })
-        }
-        SessionEngineCommand::UserShellFinished { .. }
-        | SessionEngineCommand::BackgroundSubagentCompleted { .. }
-        | SessionEngineCommand::BackgroundShellCompleted { .. }
-        | SessionEngineCommand::ContinueSession => None,
-        SessionEngineCommand::Compact => Some(crate::session::SessionCommand::Compact),
-        SessionEngineCommand::SetModel(model) => {
-            Some(crate::session::SessionCommand::SetModel(model.clone()))
-        }
-        SessionEngineCommand::SetExpertAllowedModels {
-            agent_name,
-            model_ids,
-            fallback_to_main,
-        } => Some(crate::session::SessionCommand::SetExpertAllowedModels {
-            agent_name: agent_name.clone(),
-            model_ids: model_ids.clone(),
-            fallback_to_main: *fallback_to_main,
-        }),
-        SessionEngineCommand::ResumeSession(session_id) => Some(
-            crate::session::SessionCommand::ResumeSession(session_id.clone()),
-        ),
-        SessionEngineCommand::RenameSession(title) => {
-            Some(crate::session::SessionCommand::RenameSession(title.clone()))
-        }
-        SessionEngineCommand::NewSession => Some(crate::session::SessionCommand::NewSession),
-        SessionEngineCommand::ToggleMcpServer(server_name) => Some(
-            crate::session::SessionCommand::ToggleMcpServer(server_name.clone()),
-        ),
-        SessionEngineCommand::CancelQueuedPrompt(id) => Some(
-            crate::session::SessionCommand::CancelQueuedPrompt(id.clone()),
-        ),
-        SessionEngineCommand::Prompt(_)
-        | SessionEngineCommand::SubmitPromptFromHistory { .. }
-        | SessionEngineCommand::CancelPrompt(_)
-        | SessionEngineCommand::PeerMessage(_)
-        | SessionEngineCommand::SwarmMessageReady { .. } => None,
-        #[cfg(test)]
-        SessionEngineCommand::InspectHistory(_) => None,
-    }
-}
-
 pub(crate) fn send_setting_change_failed(
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
     command: crate::session::SessionCommand,
-    message: impl Into<String>,
+    error: ErrorEvent,
 ) {
-    let message = message.into();
     let _ = session_transport_tx.send(SessionTransportEvent::SettingChangeFailed { command });
-    let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(message)));
+    let _ = session_transport_tx.send(SessionTransportEvent::Error(error));
 }
 
-pub(crate) fn session_engine_command_as_idle_session_command(
-    command: &SessionEngineCommand,
-) -> Option<crate::session::SessionCommand> {
-    session_engine_command_as_session_command(command).filter(|command| command.schedule().idle)
-}
-
-pub(crate) enum ActiveSessionOperation<T> {
+pub(super) enum ActiveSessionOperation<T> {
     Interrupted,
     Shutdown,
     Completed(T),
     RunnerEvent(SessionTransportEvent),
-    Command(Option<SessionEngineCommand>),
+    Command(SessionEngineCommand),
 }
 
-pub(crate) fn handle_active_turn_command(
-    command: SessionEngineCommand,
-    parked_commands: &mut VecDeque<SessionEngineCommand>,
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+pub(super) fn rename_during_turn(
     transcript: &Arc<StdMutex<TranscriptRecorder>>,
-    subagent_runtime: &SubagentPool,
-    background_deliveries: &mut std::collections::HashMap<String, BackgroundDelivery>,
-    change_notice_sent: &mut bool,
+    session_transport_tx: &SessionTransportEventSender,
+    title: String,
 ) {
-    if let SessionEngineCommand::BackgroundSubagentCompleted {
-        generation,
-        parent_session_id,
-        parent_tool_call_id,
-        result,
-    } = &command
-    {
-        if *generation != subagent_runtime.swarm_generation(parent_session_id) {
-            return;
+    let recorded = transcript
+        .lock()
+        .map_err(|_| anyhow!("transcript recorder poisoned"))
+        .and_then(|mut recorder| {
+            let session_id = recorder.session_id().to_string();
+            recorder
+                .record_session_title(title.clone())
+                .map(|()| session_id)
+        });
+    match recorded {
+        Ok(session_id) => {
+            let _ = session_transport_tx
+                .send(SessionTransportEvent::SessionTitleUpdated { session_id, title });
         }
-        // Only the model delivery waits for this operation to finish.
-        observe_background_subagent_completion(
-            transcript,
-            subagent_runtime,
-            background_deliveries,
-            session_transport_tx,
-            parent_session_id,
-            parent_tool_call_id.clone(),
-            result,
-        );
-        enqueue_deferred_command(parked_commands, command);
-        return;
-    }
-
-    if let SessionEngineCommand::RenameSession(title) = &command {
-        let recorded = transcript
-            .lock()
-            .map_err(|_| anyhow!("transcript recorder poisoned"))
-            .and_then(|mut recorder| {
-                let session_id = recorder.session_id().to_string();
-                recorder
-                    .record_session_title(title.clone())
-                    .map(|()| session_id)
-            });
-        match recorded {
-            Ok(session_id) => {
-                let _ = session_transport_tx.send(SessionTransportEvent::SessionTitleUpdated {
-                    session_id,
-                    title: title.clone(),
-                });
-            }
-            Err(error) => {
-                let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
-                    format!("failed to rename session: {error}"),
-                )));
-            }
-        }
-        return;
-    }
-
-    // Reading a transcript does not touch the agent, but history navigation
-    // rewrites it, so it waits for the turn in every phase that parks commands.
-    match &command {
-        SessionEngineCommand::Undo | SessionEngineCommand::Redo => {
-            let _ = session_transport_tx.send(SessionTransportEvent::Notice(
-                NoticeEvent::info("history navigation is unavailable while a turn is active")
-                    .with_message_id(NoticeId::HistoryNavigationUnavailable),
-            ));
-            return;
-        }
-        SessionEngineCommand::ShowHistoryTree
-        | SessionEngineCommand::NavigateHistory { .. }
-        | SessionEngineCommand::SubmitPromptFromHistory { .. } => {
+        Err(error) => {
             let _ = session_transport_tx.send(SessionTransportEvent::Error(ErrorEvent::new(
-                "history navigation is unavailable while a turn is active",
+                format!("failed to rename session: {error}"),
             )));
-            return;
         }
-        _ => {}
     }
+}
 
-    let disposition = session_engine_command_as_session_command(&command)
-        .map(|command| command.active_turn_disposition())
-        .unwrap_or(crate::session::ActiveTurnCommandDisposition::Defer);
-    match disposition {
-        crate::session::ActiveTurnCommandDisposition::Defer => {
-            park_active_turn_command(
-                parked_commands,
-                command,
-                session_transport_tx,
-                change_notice_sent,
-            );
+fn active_disposition(
+    command: &SessionEngineCommand,
+) -> crate::session::ActiveTurnCommandDisposition {
+    use crate::session::ActiveTurnCommandDisposition;
+    match command {
+        SessionEngineCommand::Request(request)
+        | SessionEngineCommand::IdleRequest {
+            command: request, ..
+        } => request.active_turn_disposition(),
+        SessionEngineCommand::SubmitPromptFromHistory { .. }
+        | SessionEngineCommand::SelectHistoryEntry { .. }
+        | SessionEngineCommand::DeleteCurrentSession => ActiveTurnCommandDisposition::Reject,
+        SessionEngineCommand::RunShell { .. }
+        | SessionEngineCommand::CancelQueuedPrompt(_)
+        | SessionEngineCommand::UserShellFinished { .. } => ActiveTurnCommandDisposition::Immediate,
+        _ => ActiveTurnCommandDisposition::Defer,
+    }
+}
+
+pub(super) fn reject_busy(
+    command: SessionEngineCommand,
+    events: &SessionTransportEventSender,
+    compacting: bool,
+) {
+    let history = if compacting {
+        "history navigation is unavailable during manual compaction"
+    } else {
+        "history navigation is unavailable while a turn is active"
+    };
+    let busy = if compacting {
+        "Manual compaction is still running"
+    } else {
+        "Turn still running"
+    };
+    match command {
+        SessionEngineCommand::IdleRequest { reply, .. } => {
+            let _ = reply.send(Err(anyhow!(busy)));
         }
-        crate::session::ActiveTurnCommandDisposition::Reject => {
-            if matches!(command, SessionEngineCommand::Compact) {
-                let _ = session_transport_tx.send(SessionTransportEvent::ManualCompactionStarted);
-            }
-            let _ = session_transport_tx.send(SessionTransportEvent::Notice(
-                NoticeEvent::info("Turn still running").with_message_id(NoticeId::TurnRunning),
+        SessionEngineCommand::SubmitPromptFromHistory {
+            reply: Some(reply), ..
+        } => {
+            let _ = reply.send(Err(anyhow!(history)));
+        }
+        SessionEngineCommand::SelectHistoryEntry { reply, .. } => {
+            let _ = reply.send(Err(anyhow!(history)));
+        }
+        SessionEngineCommand::Request(SessionCommand::Undo | SessionCommand::Redo) => {
+            let notice = NoticeEvent::info(history);
+            let reason = if compacting {
+                NoticeId::HistoryDuringCompaction
+            } else {
+                NoticeId::HistoryNavigationUnavailable
+            };
+            let _ = events.send(SessionTransportEvent::Notice(
+                notice.with_message_id(reason),
             ));
         }
-        crate::session::ActiveTurnCommandDisposition::QueuePrompt
-        | crate::session::ActiveTurnCommandDisposition::Immediate
-        | crate::session::ActiveTurnCommandDisposition::Interrupt => {
-            unreachable!("active turn command is handled before the deferred fallback")
+        SessionEngineCommand::Request(
+            SessionCommand::ShowHistoryTree
+            | SessionCommand::NavigateHistory { .. }
+            | SessionCommand::SelectHistoryEntry { .. },
+        )
+        | SessionEngineCommand::SubmitPromptFromHistory { .. } => {
+            let _ = events.send(SessionTransportEvent::Error(ErrorEvent::new(history)));
+        }
+        _ => {
+            if matches!(
+                command,
+                SessionEngineCommand::Request(SessionCommand::Compact)
+            ) {
+                let _ = events.send(SessionTransportEvent::ManualCompactionStarted);
+            }
+            let notice = NoticeEvent::info(busy);
+            let reason = if compacting {
+                NoticeId::CompactionRunning
+            } else {
+                NoticeId::TurnRunning
+            };
+            let _ = events.send(SessionTransportEvent::Notice(
+                notice.with_message_id(reason),
+            ));
         }
     }
 }
 
 /// Transcript navigation request carried out while compaction is still running.
-pub(crate) enum ManualCompactionNavigation {
+pub(super) enum ManualCompactionNavigation {
     ViewChild {
-        navigation: crate::command::ChildNavigation,
+        navigation: crate::session::ChildNavigation,
         anchor_child_session_id: Option<String>,
     },
     ViewParent,
 }
 
-pub(crate) enum ManualCompactionOperation<T> {
+pub(super) enum ManualCompactionOperation<T> {
     Interrupted,
     Shutdown,
     Completed(T),
+    Rejected(SessionEngineCommand),
+    Withdrawal(PromptWithdrawal, bool),
     /// Serviced while the compaction future stays pinned: reading a transcript
     /// does not touch the agent, so manual compaction no longer has to finish
     /// before the child view can be opened.
@@ -370,275 +250,80 @@ pub(crate) enum ManualCompactionOperation<T> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum QueuedSessionEngineControlSignal {
+enum ControlSignal {
     NoSignal,
     Interrupt,
     Shutdown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum DeferredCommandKey {
-    PermissionMode,
-    Model,
-    ExpertAllowedModels(String),
-    ReasoningEffort,
-    FakeClient,
-}
-
-fn deferred_command_key(command: &SessionEngineCommand) -> Option<DeferredCommandKey> {
-    match command {
-        SessionEngineCommand::SetPermissionMode(_) => Some(DeferredCommandKey::PermissionMode),
-        SessionEngineCommand::SetModel(_) => Some(DeferredCommandKey::Model),
-        SessionEngineCommand::SetExpertAllowedModels { agent_name, .. } => {
-            Some(DeferredCommandKey::ExpertAllowedModels(agent_name.clone()))
-        }
-        SessionEngineCommand::SetReasoningEffort(_) => Some(DeferredCommandKey::ReasoningEffort),
-        SessionEngineCommand::SetFakeClient(_) => Some(DeferredCommandKey::FakeClient),
-        SessionEngineCommand::Prompt(_)
-        | SessionEngineCommand::RunShell { .. }
-        | SessionEngineCommand::CancelShell { .. }
-        | SessionEngineCommand::UserShellFinished { .. }
-        | SessionEngineCommand::SubmitPromptFromHistory { .. }
-        | SessionEngineCommand::CancelQueuedPrompt(_)
-        | SessionEngineCommand::CancelPrompt(_)
-        | SessionEngineCommand::PeerMessage(_)
-        | SessionEngineCommand::BackgroundSubagentCompleted { .. }
-        | SessionEngineCommand::BackgroundShellCompleted { .. }
-        | SessionEngineCommand::SwarmMessageReady { .. }
-        | SessionEngineCommand::ContinueSession
-        | SessionEngineCommand::Compact
-        | SessionEngineCommand::ShowHistoryTree
-        | SessionEngineCommand::Undo
-        | SessionEngineCommand::Redo
-        | SessionEngineCommand::NavigateHistory { .. }
-        | SessionEngineCommand::ViewChild { .. }
-        | SessionEngineCommand::ViewParent
-        | SessionEngineCommand::ToggleFastMode
-        | SessionEngineCommand::SetFastMode(_)
-        | SessionEngineCommand::ResumeSession(_)
-        | SessionEngineCommand::RenameSession(_)
-        | SessionEngineCommand::NewSession
-        | SessionEngineCommand::ToggleMcpServer(_) => None,
-        #[cfg(test)]
-        SessionEngineCommand::InspectHistory(_) => None,
-    }
-}
-
-pub(crate) fn enqueue_deferred_command(
-    commands: &mut VecDeque<SessionEngineCommand>,
-    command: SessionEngineCommand,
-) {
-    if matches!(command, SessionEngineCommand::CancelPrompt(_)) {
-        commands.push_front(command);
-        return;
-    }
-    if let SessionEngineCommand::CancelQueuedPrompt(id) = &command {
-        cancel_queued_prompt(commands, id);
-    }
-    if let Some(key) = deferred_command_key(&command) {
-        let batch_start = commands
-            .iter()
-            .rposition(|queued| deferred_command_key(queued).is_none())
-            .map_or(0, |index| index + 1);
-        if let Some(index) = commands
-            .iter()
-            .enumerate()
-            .skip(batch_start)
-            .rev()
-            .find_map(|(index, queued)| {
-                (deferred_command_key(queued).as_ref() == Some(&key)).then_some(index)
-            })
-        {
-            commands.remove(index);
-        }
-    }
-    commands.push_back(command);
-}
-
-pub(super) fn cancel_queued_prompt(
+fn cancel_prompt_before(
     commands: &mut VecDeque<SessionEngineCommand>,
     id: &str,
+    end: usize,
 ) -> bool {
-    let before = commands.len();
-    commands.retain(
-        |command| !matches!(command, SessionEngineCommand::Prompt(prompt) if prompt.id == id),
-    );
-    commands.len() != before
-}
-
-pub(super) fn discard_queued_peer_messages(commands: &mut VecDeque<SessionEngineCommand>) {
-    commands.retain(|command| !matches!(command, SessionEngineCommand::PeerMessage(_)));
-}
-
-pub(crate) fn park_active_turn_command(
-    parked_commands: &mut VecDeque<SessionEngineCommand>,
-    command: SessionEngineCommand,
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
-    change_notice_sent: &mut bool,
-) {
-    let first_parked = !*change_notice_sent;
-    enqueue_deferred_command(parked_commands, command);
-    if first_parked {
-        *change_notice_sent = true;
-        let _ = session_transport_tx.send(SessionTransportEvent::Notice(
-            NoticeEvent::info("Change queued for after the current turn")
-                .with_message_id(NoticeId::ChangeQueued),
-        ));
-    }
-}
-
-pub(crate) fn flush_parked_commands(
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
-    parked_commands: &mut VecDeque<SessionEngineCommand>,
-) {
-    let mut remaining = std::mem::take(deferred_commands);
-    while let Some(command) = parked_commands.pop_front() {
-        enqueue_deferred_command(deferred_commands, command);
-    }
-    while let Some(command) = remaining.pop_front() {
-        enqueue_deferred_command(deferred_commands, command);
-    }
-}
-
-fn drain_queued_session_controls(
-    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
-) -> QueuedSessionEngineControlSignal {
-    let mut interrupted = false;
-    loop {
-        match control_rx.try_recv() {
-            Ok(SessionEngineControl::Command(command)) => {
-                enqueue_deferred_command(deferred_commands, command)
-            }
-            Ok(SessionEngineControl::Interrupt) => {
-                discard_queued_peer_messages(deferred_commands);
-                interrupted = true;
-            }
-            Ok(SessionEngineControl::Shutdown) | Err(mpsc::error::TryRecvError::Disconnected) => {
-                return QueuedSessionEngineControlSignal::Shutdown;
-            }
-            Err(mpsc::error::TryRecvError::Empty) => {
-                return if interrupted {
-                    QueuedSessionEngineControlSignal::Interrupt
-                } else {
-                    QueuedSessionEngineControlSignal::NoSignal
-                };
-            }
-        }
-    }
+    let Some(index) = commands.iter().take(end).position(
+        |command| matches!(command, SessionEngineCommand::Request(SessionCommand::SubmitPrompt(prompt)) if prompt.id == id),
+    ) else {
+        return false;
+    };
+    commands.remove(index);
+    true
 }
 
 #[derive(Debug)]
-pub(crate) enum IdleSessionOperation {
+pub(crate) struct PromptWithdrawal {
+    pub(crate) submission_id: String,
+    pub(crate) reply: Option<tokio::sync::oneshot::Sender<Result<()>>>,
+}
+
+impl PromptWithdrawal {
+    pub(super) fn complete(self, removed: bool, events: &SessionTransportEventSender) {
+        let Self {
+            submission_id,
+            reply,
+        } = self;
+        if removed {
+            let result = events.send(SessionTransportEvent::PromptCancelled { submission_id });
+            if let Some(reply) = reply {
+                let _ = reply.send(result.map_err(Into::into));
+            }
+            return;
+        }
+        let message = format!("Prompt '{submission_id}' is no longer queued");
+        if let Some(reply) = reply {
+            let _ = reply.send(Err(anyhow!(message)));
+        } else {
+            let _ = events.send(SessionTransportEvent::Notice(NoticeEvent::new(
+                message,
+                NoticeKind::RecoverableError,
+            )));
+        }
+    }
+}
+
+fn take_queued_withdrawal(
+    commands: &mut VecDeque<SessionEngineCommand>,
+) -> Option<(PromptWithdrawal, bool)> {
+    let index = commands
+        .iter()
+        .position(|command| matches!(command, SessionEngineCommand::CancelQueuedPrompt(_)))?;
+    let SessionEngineCommand::CancelQueuedPrompt(request) = commands.remove(index)? else {
+        unreachable!("selected a withdrawal")
+    };
+    let removed = cancel_prompt_before(commands, &request.submission_id, index);
+    Some((request, removed))
+}
+
+#[derive(Debug)]
+pub(super) enum IdleSessionOperation {
     Command(SessionEngineCommand),
+    Withdrawal(PromptWithdrawal, bool),
     Interrupt,
 }
 
-pub(crate) async fn next_idle_session_operation(
-    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
-) -> Option<IdleSessionOperation> {
-    if deferred_commands.is_empty() {
-        match control_rx.recv().await? {
-            SessionEngineControl::Command(command @ SessionEngineCommand::PeerMessage(_)) => {
-                enqueue_deferred_command(deferred_commands, command);
-            }
-            SessionEngineControl::Command(command) => {
-                return Some(IdleSessionOperation::Command(command));
-            }
-            SessionEngineControl::Interrupt => return Some(IdleSessionOperation::Interrupt),
-            SessionEngineControl::Shutdown => return None,
-        }
-    }
-    match drain_queued_session_controls(control_rx, deferred_commands) {
-        QueuedSessionEngineControlSignal::Shutdown => return None,
-        QueuedSessionEngineControlSignal::Interrupt => {
-            return Some(IdleSessionOperation::Interrupt);
-        }
-        QueuedSessionEngineControlSignal::NoSignal => {}
-    }
-    deferred_commands
-        .pop_front()
-        .map(IdleSessionOperation::Command)
-}
-
-#[cfg(test)]
-pub(crate) async fn select_active_session_operation<T, F>(
-    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
-    operation: Pin<&mut F>,
-) -> ActiveSessionOperation<T>
-where
-    F: Future<Output = T> + ?Sized,
-{
-    select_active_session_operation_with_events(control_rx, deferred_commands, operation, None)
-        .await
-}
-
-pub(crate) async fn select_active_session_operation_with_events<T, F>(
-    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
-    mut operation: Pin<&mut F>,
-    mut runner_event_rx: Option<&mut mpsc::UnboundedReceiver<SessionTransportEvent>>,
-) -> ActiveSessionOperation<T>
-where
-    F: Future<Output = T> + ?Sized,
-{
-    loop {
-        // Keep commands queued while looking through the FIFO stream for an
-        // already-arrived interrupt. This retains cancellation priority for a
-        // live operation without losing commands that preceded the interrupt.
-        match drain_queued_session_controls(control_rx, deferred_commands) {
-            QueuedSessionEngineControlSignal::Interrupt => {
-                return ActiveSessionOperation::Interrupted;
-            }
-            QueuedSessionEngineControlSignal::Shutdown => return ActiveSessionOperation::Shutdown,
-            QueuedSessionEngineControlSignal::NoSignal => {}
-        }
-
-        if let Some(command) = deferred_commands.pop_front() {
-            return ActiveSessionOperation::Command(Some(command));
-        }
-
-        tokio::select! {
-            biased;
-            control = control_rx.recv() => match control {
-                Some(SessionEngineControl::Interrupt) => {
-                    discard_queued_peer_messages(deferred_commands);
-                    return match drain_queued_session_controls(control_rx, deferred_commands) {
-                        QueuedSessionEngineControlSignal::Shutdown => ActiveSessionOperation::Shutdown,
-                        QueuedSessionEngineControlSignal::Interrupt | QueuedSessionEngineControlSignal::NoSignal => {
-                            ActiveSessionOperation::Interrupted
-                        }
-                    };
-                }
-                Some(SessionEngineControl::Command(command)) => {
-                    enqueue_deferred_command(deferred_commands, command)
-                }
-                Some(SessionEngineControl::Shutdown) | None => {
-                    return ActiveSessionOperation::Shutdown;
-                }
-            },
-            event = async {
-                match runner_event_rx.as_deref_mut() {
-                    Some(receiver) => receiver.recv().await,
-                    None => std::future::pending().await,
-                }
-            } => match event {
-                Some(event) => return ActiveSessionOperation::RunnerEvent(event),
-                None => runner_event_rx = None,
-            },
-            result = operation.as_mut() => return ActiveSessionOperation::Completed(result),
-        }
-    }
-}
-
-/// Forwards all runner events that are already queued when its future settles,
-/// except its private completion marker. The engine emits the sole public Done
-/// after this drain.
 pub(crate) fn forward_queued_runner_events(
     runner_event_rx: &mut mpsc::UnboundedReceiver<SessionTransportEvent>,
-    session_transport_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    session_transport_tx: &SessionTransportEventSender,
 ) {
     loop {
         match runner_event_rx.try_recv() {
@@ -653,176 +338,334 @@ pub(crate) fn forward_queued_runner_events(
     }
 }
 
-/// Transcript navigation stays available while manual compaction runs. These are
-/// exactly the commands [`crate::session::SessionCommand::active_turn_disposition`]
-/// marks `Immediate`; everything else keeps waiting for the compaction outcome.
-fn manual_compaction_navigation(
-    command: &SessionEngineCommand,
-) -> Option<ManualCompactionNavigation> {
-    match command {
-        SessionEngineCommand::ViewChild {
-            navigation,
-            anchor_child_session_id,
-        } => Some(ManualCompactionNavigation::ViewChild {
-            navigation: navigation.clone(),
-            anchor_child_session_id: anchor_child_session_id.clone(),
-        }),
-        SessionEngineCommand::ViewParent => Some(ManualCompactionNavigation::ViewParent),
-        _ => None,
-    }
+pub(super) struct CommandQueue {
+    incoming: mpsc::UnboundedReceiver<SessionEngineControl>,
+    pending: VecDeque<SessionEngineCommand>,
+    parked: VecDeque<SessionEngineCommand>,
+    change_notice_sent: bool,
 }
 
-struct DrainedManualCompactionControls {
-    shutdown: bool,
-    interrupted: bool,
-    navigation: Option<ManualCompactionNavigation>,
-}
-
-/// Same FIFO deferral as [`drain_queued_session_controls`], except that queued
-/// navigation is returned instead of parked, so a request that arrived before
-/// the loop was entered is still serviced during compaction.
-fn drain_manual_compaction_controls(
-    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
-) -> DrainedManualCompactionControls {
-    let mut drained = DrainedManualCompactionControls {
-        shutdown: false,
-        interrupted: false,
-        navigation: None,
-    };
-    loop {
-        match control_rx.try_recv() {
-            Ok(SessionEngineControl::Command(command)) => {
-                match manual_compaction_navigation(&command) {
-                    Some(navigation) if drained.navigation.is_none() => {
-                        drained.navigation = Some(navigation)
-                    }
-                    _ => enqueue_deferred_command(deferred_commands, command),
-                }
-            }
-            Ok(SessionEngineControl::Interrupt) => {
-                discard_queued_peer_messages(deferred_commands);
-                drained.interrupted = true;
-            }
-            Ok(SessionEngineControl::Shutdown) | Err(mpsc::error::TryRecvError::Disconnected) => {
-                drained.shutdown = true;
-                return drained;
-            }
-            Err(mpsc::error::TryRecvError::Empty) => return drained,
+impl CommandQueue {
+    pub(super) fn new(incoming: mpsc::UnboundedReceiver<SessionEngineControl>) -> Self {
+        Self {
+            incoming,
+            pending: VecDeque::new(),
+            parked: VecDeque::new(),
+            change_notice_sent: false,
         }
     }
-}
 
-pub(crate) async fn select_manual_compaction_operation<T, F>(
-    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
-    mut operation: Pin<&mut F>,
-) -> ManualCompactionOperation<T>
-where
-    F: Future<Output = T> + ?Sized,
-{
-    loop {
-        let drained = drain_manual_compaction_controls(control_rx, deferred_commands);
-        if drained.shutdown {
-            return ManualCompactionOperation::Shutdown;
-        }
-        if drained.interrupted {
-            return ManualCompactionOperation::Interrupted;
-        }
-        if let Some(navigation) = drained.navigation {
-            return ManualCompactionOperation::Navigation(navigation);
-        }
+    pub(super) fn is_empty(&self) -> bool {
+        self.pending.is_empty() && self.parked.is_empty()
+    }
 
-        tokio::select! {
-            biased;
-            control = control_rx.recv() => match control {
-                Some(SessionEngineControl::Command(command)) => {
-                    match manual_compaction_navigation(&command) {
-                        Some(navigation) => {
-                            return ManualCompactionOperation::Navigation(navigation)
-                        }
-                        None => enqueue_deferred_command(deferred_commands, command),
+    pub(super) fn input_waiting(&self) -> bool {
+        self.parked.iter().any(|command| {
+            matches!(
+                command,
+                SessionEngineCommand::Request(SessionCommand::SubmitPrompt(_))
+                    | SessionEngineCommand::PeerMessage(_)
+            )
+        })
+    }
+
+    pub(super) fn prioritize_completion(&mut self, completion: BackgroundCompletion) {
+        self.pending
+            .push_front(SessionEngineCommand::ContinueSession(completion));
+    }
+
+    fn enqueue(&mut self, command: SessionEngineCommand) {
+        if matches!(command, SessionEngineCommand::CancelPrompt(_)) {
+            self.pending.push_front(command);
+        } else {
+            self.pending.push_back(command);
+        }
+    }
+
+    fn discard_peer_messages(&mut self) {
+        for commands in [&mut self.parked, &mut self.pending] {
+            commands.retain(|command| !matches!(command, SessionEngineCommand::PeerMessage(_)));
+        }
+    }
+
+    pub(super) fn cancel_prompt(&mut self, id: String, events: &SessionTransportEventSender) {
+        for commands in [&mut self.parked, &mut self.pending] {
+            let end = commands.len();
+            if cancel_prompt_before(commands, &id, end) {
+                let _ = events.send(SessionTransportEvent::PromptCancelled { submission_id: id });
+                break;
+            }
+        }
+    }
+
+    pub(super) fn handle_active(
+        &mut self,
+        command: SessionEngineCommand,
+        events: &SessionTransportEventSender,
+    ) {
+        match command {
+            SessionEngineCommand::CancelManualCompaction => {}
+            SessionEngineCommand::ConfigUpdate(_)
+            | SessionEngineCommand::SwarmMessageReady { .. }
+            | SessionEngineCommand::Request(SessionCommand::SubmitPrompt(_))
+            | SessionEngineCommand::PeerMessage(_) => self.parked.push_back(command),
+            SessionEngineCommand::CancelQueuedPrompt(request) => {
+                let end = self.parked.len();
+                let removed = cancel_prompt_before(&mut self.parked, &request.submission_id, end);
+                request.complete(removed, events);
+            }
+            _ => match active_disposition(&command) {
+                crate::session::ActiveTurnCommandDisposition::Defer => {
+                    self.parked.push_back(command);
+                    if !self.change_notice_sent {
+                        self.change_notice_sent = true;
+                        let _ = events.send(SessionTransportEvent::Notice(
+                            NoticeEvent::info("Change queued for after the current turn")
+                                .with_message_id(NoticeId::ChangeQueued),
+                        ));
                     }
                 }
-                Some(SessionEngineControl::Interrupt) => {
-                    discard_queued_peer_messages(deferred_commands);
-                    return match drain_queued_session_controls(control_rx, deferred_commands) {
-                        QueuedSessionEngineControlSignal::Shutdown => ManualCompactionOperation::Shutdown,
-                        QueuedSessionEngineControlSignal::Interrupt | QueuedSessionEngineControlSignal::NoSignal => {
-                            ManualCompactionOperation::Interrupted
-                        }
-                    };
+                crate::session::ActiveTurnCommandDisposition::Reject => {
+                    reject_busy(command, events, false)
                 }
-                Some(SessionEngineControl::Shutdown) | None => return ManualCompactionOperation::Shutdown,
+                _ => unreachable!("immediate commands are handled by the turn"),
             },
-            result = operation.as_mut() => return ManualCompactionOperation::Completed(result),
         }
     }
-}
 
-pub(crate) struct SubagentCancelSettle {
-    pub(crate) shutdown: bool,
-    pub(crate) settled: bool,
-    pub(crate) remaining_run_ids: Vec<String>,
-}
-
-pub(crate) async fn wait_for_subagent_cancel_settle<T, F>(
-    control_rx: &mut mpsc::UnboundedReceiver<SessionEngineControl>,
-    deferred_commands: &mut VecDeque<SessionEngineCommand>,
-    mut run: Pin<&mut F>,
-    subagent_runtime: &SubagentPool,
-    settle_timeout: Duration,
-) -> SubagentCancelSettle
-where
-    F: Future<Output = T> + ?Sized,
-{
-    let timeout = tokio::time::sleep(settle_timeout);
-    tokio::pin!(timeout);
-    let mut cancel_tick = tokio::time::interval(SUBAGENT_CANCEL_SETTLE_POLL_INTERVAL);
-    let mut shutdown = false;
-    let mut run_completed = false;
-    let mut control_open = true;
-
-    loop {
-        if !subagent_runtime.is_running() {
-            return SubagentCancelSettle {
-                shutdown,
-                settled: true,
-                remaining_run_ids: Vec::new(),
-            };
+    pub(super) fn finish_turn(&mut self) {
+        std::mem::swap(&mut self.pending, &mut self.parked);
+        while let Some(command) = self.parked.pop_front() {
+            self.enqueue(command);
         }
+        self.change_notice_sent = false;
+    }
 
-        tokio::select! {
-            biased;
-            _ = &mut timeout => {
-                return SubagentCancelSettle {
-                    shutdown, settled: !subagent_runtime.is_running(),
-                    remaining_run_ids: subagent_runtime.active_jobs().into_iter().map(|job| job.run_id).collect(),
+    pub(super) fn retire_session(&mut self) {
+        self.pending
+            .retain(|command| matches!(command, SessionEngineCommand::ConfigUpdate(_)));
+        for _ in 0..self.incoming.len() {
+            if let Ok(SessionEngineControl::Command(
+                command @ SessionEngineCommand::ConfigUpdate(_),
+            )) = self.incoming.try_recv()
+            {
+                self.pending.push_back(command);
+            }
+        }
+    }
+
+    fn drain(&mut self, mut received: Option<SessionEngineControl>) -> ControlSignal {
+        let mut signal = ControlSignal::NoSignal;
+        loop {
+            let next = match received.take() {
+                Some(control) => Ok(control),
+                None => self.incoming.try_recv(),
+            };
+            match next {
+                Ok(SessionEngineControl::Command(command)) => self.enqueue(command),
+                Ok(SessionEngineControl::Interrupt) => {
+                    self.discard_peer_messages();
+                    signal = ControlSignal::Interrupt;
+                }
+                Ok(SessionEngineControl::Shutdown)
+                | Err(mpsc::error::TryRecvError::Disconnected) => {
+                    return ControlSignal::Shutdown;
+                }
+                Err(mpsc::error::TryRecvError::Empty) => return signal,
+            }
+        }
+    }
+
+    pub(super) async fn next_ready(
+        &mut self,
+        subagents: &SubagentPool,
+        mcp_phase: mcp::Phase,
+    ) -> Option<IdleSessionOperation> {
+        loop {
+            match self.next_idle().await? {
+                IdleSessionOperation::Command(command)
+                    if mcp_phase == mcp::Phase::Updating
+                        || matches!(
+                            command,
+                            SessionEngineCommand::Request(SessionCommand::ToggleMcpServer(_))
+                        ) && (mcp_phase == mcp::Phase::Discovering
+                            || subagents.is_running()) =>
+                {
+                    self.pending.push_front(command);
+                }
+                operation => return Some(operation),
+            }
+            if let Some(index) = self.pending.iter().position(|command| {
+                active_disposition(command)
+                    == crate::session::ActiveTurnCommandDisposition::Immediate
+            }) {
+                return self
+                    .pending
+                    .remove(index)
+                    .map(IdleSessionOperation::Command);
+            }
+            tokio::select! {
+                biased;
+                control = self.incoming.recv() => match control? {
+                    SessionEngineControl::Command(command) => self.enqueue(command),
+                    SessionEngineControl::Interrupt => {
+                        self.discard_peer_messages();
+                        return Some(IdleSessionOperation::Interrupt);
+                    }
+                    SessionEngineControl::Shutdown => return None,
+                },
+                () = subagents.idle(), if mcp_phase == mcp::Phase::Ready => {}
+            }
+        }
+    }
+
+    async fn next_idle(&mut self) -> Option<IdleSessionOperation> {
+        if self.pending.is_empty() {
+            match self.incoming.recv().await? {
+                SessionEngineControl::Command(
+                    command @ (SessionEngineCommand::PeerMessage(_)
+                    | SessionEngineCommand::Request(
+                        SessionCommand::SubmitPrompt(_) | SessionCommand::ToggleMcpServer(_),
+                    )),
+                ) => {
+                    self.enqueue(command);
+                }
+                SessionEngineControl::Command(command) => {
+                    return Some(IdleSessionOperation::Command(command));
+                }
+                SessionEngineControl::Interrupt => return Some(IdleSessionOperation::Interrupt),
+                SessionEngineControl::Shutdown => return None,
+            }
+        }
+        match self.drain(None) {
+            ControlSignal::Shutdown => return None,
+            ControlSignal::Interrupt => {
+                return Some(IdleSessionOperation::Interrupt);
+            }
+            ControlSignal::NoSignal => {}
+        }
+        if !matches!(
+            self.pending.front(),
+            Some(SessionEngineCommand::CancelPrompt(_))
+        ) && let Some((request, removed)) = take_queued_withdrawal(&mut self.pending)
+        {
+            return Some(IdleSessionOperation::Withdrawal(request, removed));
+        }
+        self.pending.pop_front().map(IdleSessionOperation::Command)
+    }
+
+    pub(super) async fn next_active<T, F>(
+        &mut self,
+        mut operation: Pin<&mut F>,
+        mut runner_event_rx: Option<&mut mpsc::UnboundedReceiver<SessionTransportEvent>>,
+    ) -> ActiveSessionOperation<T>
+    where
+        F: Future<Output = T> + ?Sized,
+    {
+        let mut received = None;
+        loop {
+            // Keep commands queued while looking through the FIFO stream for an
+            // already-arrived interrupt. This retains cancellation priority for a
+            // live operation without losing commands that preceded the interrupt.
+            match self.drain(received.take()) {
+                ControlSignal::Interrupt => {
+                    return ActiveSessionOperation::Interrupted;
+                }
+                ControlSignal::Shutdown => return ActiveSessionOperation::Shutdown,
+                ControlSignal::NoSignal => {}
+            }
+
+            if let Some(command) = self.pending.pop_front() {
+                return ActiveSessionOperation::Command(command);
+            }
+
+            tokio::select! {
+                biased;
+                control = self.incoming.recv() => match control {
+                    Some(control) => received = Some(control),
+                    None => return ActiveSessionOperation::Shutdown,
+                },
+                event = async {
+                    match runner_event_rx.as_deref_mut() {
+                        Some(receiver) => receiver.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => match event {
+                    Some(event) => return ActiveSessionOperation::RunnerEvent(event),
+                    None => runner_event_rx = None,
+                },
+                result = operation.as_mut() => return ActiveSessionOperation::Completed(result),
+            }
+        }
+    }
+
+    pub(super) async fn next_compaction<T, F>(
+        &mut self,
+        mut operation: Pin<&mut F>,
+    ) -> ManualCompactionOperation<T>
+    where
+        F: Future<Output = T> + ?Sized,
+    {
+        let mut received = None;
+        loop {
+            match self.drain(received.take()) {
+                ControlSignal::Shutdown => {
+                    return ManualCompactionOperation::Shutdown;
+                }
+                ControlSignal::Interrupt => {
+                    return ManualCompactionOperation::Interrupted;
+                }
+                ControlSignal::NoSignal => {}
+            }
+            if let Some(index) = self.pending.iter().position(|command| {
+                matches!(
+                    command,
+                    SessionEngineCommand::Request(
+                        SessionCommand::ViewChild { .. } | SessionCommand::ViewParent
+                    ) | SessionEngineCommand::CancelQueuedPrompt(_)
+                        | SessionEngineCommand::CancelManualCompaction
+                ) || active_disposition(command)
+                    == crate::session::ActiveTurnCommandDisposition::Reject
+            }) {
+                return match self.pending.remove(index).unwrap() {
+                    SessionEngineCommand::CancelManualCompaction => {
+                        ManualCompactionOperation::Interrupted
+                    }
+                    SessionEngineCommand::Request(SessionCommand::ViewChild {
+                        navigation,
+                        anchor_child_session_id,
+                    }) => ManualCompactionOperation::Navigation(
+                        ManualCompactionNavigation::ViewChild {
+                            navigation,
+                            anchor_child_session_id,
+                        },
+                    ),
+                    SessionEngineCommand::Request(SessionCommand::ViewParent) => {
+                        ManualCompactionOperation::Navigation(
+                            ManualCompactionNavigation::ViewParent,
+                        )
+                    }
+                    SessionEngineCommand::CancelQueuedPrompt(request) => {
+                        let removed =
+                            cancel_prompt_before(&mut self.pending, &request.submission_id, index);
+                        ManualCompactionOperation::Withdrawal(request, removed)
+                    }
+                    command => ManualCompactionOperation::Rejected(command),
                 };
             }
-            control = control_rx.recv(), if control_open => match control {
-                Some(SessionEngineControl::Interrupt) => {
-                    discard_queued_peer_messages(deferred_commands);
-                }
-                Some(SessionEngineControl::Shutdown) => shutdown = true,
-                None => {
-                    control_open = false;
-                    shutdown = true;
-                }
-                Some(SessionEngineControl::Command(command)) => {
-                    enqueue_deferred_command(deferred_commands, command);
-                }
-            },
-            _ = cancel_tick.tick() => {
-                // Re-signal in case the parent turn briefly recovered and
-                // attempted to start another subagent during cancellation.
-                subagent_runtime.cancel_active();
+
+            tokio::select! {
+                biased;
+                control = self.incoming.recv() => match control {
+                    Some(control) => received = Some(control),
+                    None => return ManualCompactionOperation::Shutdown,
+                },
+                result = operation.as_mut() => return ManualCompactionOperation::Completed(result),
             }
-            _ = run.as_mut(), if !run_completed => run_completed = true,
         }
     }
 }
 
 #[cfg(test)]
-#[path = "../../../tests/internal/session/engine/control/tests.rs"]
+#[path = "../../../tests/internal/session/engine/control/control_tests.rs"]
 mod tests;

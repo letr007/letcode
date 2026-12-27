@@ -1,17 +1,20 @@
+mod backend;
+
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::args::{optional_usize, required_string};
 use super::{ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry};
-use crate::code_analysis::{AstReplacePreviewRequest, AstSearchRequest, CodeAnalysisRegistry};
+use backend::{AstReplacePreviewRequest, AstSearchRequest, CodeAnalysisRegistry};
 
 pub(super) fn register(registry: &mut ToolRegistry) {
-    registry.register(AstSearchTool);
-    registry.register(AstReplacePreviewTool);
+    let backends = CodeAnalysisRegistry::default_backends(registry.workspace().clone());
+    registry.register(AstSearchTool(backends.clone()));
+    registry.register(AstReplacePreviewTool(backends));
 }
 
-struct AstSearchTool;
+struct AstSearchTool(CodeAnalysisRegistry);
 
 #[async_trait]
 impl ToolHandler for AstSearchTool {
@@ -63,19 +66,20 @@ impl ToolHandler for AstSearchTool {
         args: Value,
         context: ToolExecutionContext,
     ) -> Result<Value> {
-        CodeAnalysisRegistry::default_backends()
+        self.0
             .ast_search(AstSearchRequest {
                 path: required_string(&args, "path")?.to_string(),
                 language: Some(required_string(&args, "language")?.to_string()),
                 pattern: required_string(&args, "pattern")?.to_string(),
                 max_results: optional_usize(&args, "max_results").unwrap_or(100),
                 allow_outside_workspace: context.allow_outside_workspace,
+                bound_path: context.bound_path,
             })
             .await
     }
 }
 
-struct AstReplacePreviewTool;
+struct AstReplacePreviewTool(CodeAnalysisRegistry);
 
 #[async_trait]
 impl ToolHandler for AstReplacePreviewTool {
@@ -123,13 +127,14 @@ impl ToolHandler for AstReplacePreviewTool {
         args: Value,
         context: ToolExecutionContext,
     ) -> Result<Value> {
-        CodeAnalysisRegistry::default_backends()
+        self.0
             .ast_replace_preview(AstReplacePreviewRequest {
                 path: required_string(&args, "path")?.to_string(),
                 language: Some(required_string(&args, "language")?.to_string()),
                 pattern: required_string(&args, "pattern")?.to_string(),
                 rewrite: required_string(&args, "rewrite")?.to_string(),
                 allow_outside_workspace: context.allow_outside_workspace,
+                bound_path: context.bound_path,
             })
             .await
     }

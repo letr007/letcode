@@ -2,6 +2,10 @@
 
 letcode 提供多种命令行运行方式。除默认的图形化终端界面（TUI）外，系统支持交互式 REPL、单次批处理调用、会话恢复、配置脱机校验、在线二进制更新以及外部协议服务。
 
+## 会话接入
+
+交互式 CLI 和单次执行在进程内调用 [Session](session.md)。交互式 CLI 从[会话事件](session.md#原子订阅)获取进度和用量，按交互标识答复审批和问答。单次执行遇到需要人工审批的调用时返回失败。
+
 ## 运行模式汇总
 
 ```sh
@@ -50,19 +54,19 @@ REPL 支持与 TUI 相同的会话命令：`/model`、`/permission`、`/reasonin
 
 - `/lang [en|zh-CN]`、`/language [en|zh-CN]`：切换界面语言，无参数时显示编号选择。
 - `/rename [title]`：无参数时提示输入标题。
-- `/undo`、`/redo`：按回合回退或恢复历史。
+- `/undo` 和 `/redo` 每次撤销或恢复一个回合或一次独立的 Shell 交互。回合内提交的 Shell 结果随回合一起撤销。
 - `/fake [auto|codex|anthropic|antigravity|off]`：查看或切换请求伪装。
 - `/tools [compact|detailed]`：控制后续工具输出是否展开。
 - `/agents`：先选专家，再输入模型编号列表；不输入编号表示恢复默认路由。
 - `/mcp`：选择服务器并切换启用状态。
 - `/skill`：列出可用技能。
 - `/config`：输出配置文件、当前模型、权限模式、会话与 MCP 概况。
-- `/redact`：切换请求脱敏。
+- `/redact` 切换全局写入脱敏设置。各会话按队列应用。
 - `/child list`：列出子会话。
 
 语言切换立即生效，并与 TUI 共用已保存的语言偏好。未设置时跟随系统语言，其他语言使用英文。模型回复、工具输出和原始诊断保留原文。
 
-仍只在 TUI 中提供：`/thoughts`、`/scrollbar`、`/panel`、`/theme`、`/context`，以及 `/child first|next|prev|<id>`。
+仍只在 TUI 中提供：`/thoughts`、`/scrollbar`、`/panel`、`/theme`、`/context`、`/status`，以及 `/child first|next|prev|<id>`。
 
 输入 `!git status` 执行单条命令。
 单独输入 `!` 进入 `shell>` 模式，之后每行执行一条命令。
@@ -106,11 +110,11 @@ letcode acp --fake auto
 letcode resume session-20260925-102400
 ```
 
-命令会加载该会话对应的 JSONL 日志，重建对话分支与运行时快照，并直接打开 TUI 界面供用户继续操作。
+SessionManager 恢复指定会话，Projection 根据已提交事件重建业务状态和分支视图。TUI 订阅会话后展示恢复结果。
 
 ### 4. 配置文件脱机校验
 
-在调整 `letcode.toml` 后，无需启动完整会话即可校验配置合法性：
+`letcode config validate` 直接调用 Configuration 校验配置，无需启动会话。
 
 ```sh
 # 校验默认路径 ~/.config/letcode/letcode.toml
@@ -169,16 +173,13 @@ letcode 在启动时读取以下环境变量：
 | `LETCODE_SERVER_BIND` | 覆盖 `[server].bind` 的默认监听地址 |
 | `LETCODE_SERVER_TOKEN` | 覆盖 `[server]` 中的主访问 Token |
 | `LETCODE_SERVER_PUBLIC_URL` | 覆盖 `[server].public_url` 的外部访问基址 |
-| `LETCODE_LANGFUSE_ENABLED` | 设置为 `true` 开启 Langfuse / OpenTelemetry 调用遥测 |
-| `LANGFUSE_PUBLIC_KEY` | Langfuse 遥测公钥 |
-| `LANGFUSE_SECRET_KEY` | Langfuse 遥测私钥 |
-| `LANGFUSE_HOST` | 自定义 Langfuse 服务端地址，默认连接官方云服务 |
 
 ## 源码索引
 
-- `src/main.rs`：负责解析命令行入参、匹配 `EntryMode` 并分发到具体前端。
-- `src/cli.rs`：实现交互式 REPL 与单次批处理调用的执行逻辑。
-- `src/updater.rs`：实现 GitHub Release 检查、平台包匹配、哈希校验与原子更新。
-- `src/config.rs`：实现配置校验器 `run_config_validate`。
-- `src/acp/mod.rs`：处理 `acp` 子命令启动。
-- `src/server.rs`：处理 `serve` 与 `web` 子命令启动与配置解析。
+- `src/main.rs` 根据启动模式选择前端或服务端。
+- `src/frontend/cli/options.rs` 解析命令行参数并确定启动模式。
+- `src/frontend/cli.rs` 实现交互式 REPL 与单次批处理调用的执行逻辑。
+- `src/frontend/updater.rs` 实现 GitHub Release 检查、平台包匹配、哈希校验与原子更新。
+- `src/configuration/document.rs` 提供配置文件校验入口。
+- `src/server/acp.rs` 处理 `acp` 子命令启动。
+- `src/server/web.rs` 提供 Web 服务的启动与配置入口。

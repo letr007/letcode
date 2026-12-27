@@ -1,4 +1,7 @@
-import { For, Show, batch, createMemo, createSignal } from "solid-js";
+import { For, Show, batch, createMemo, createResource, createSignal, onCleanup } from "solid-js";
+import { chatgpt } from "../api";
+import { chatGptStatus, providerDisplayName } from "./providerModelConfig";
+import { ChatGptLogin } from "./ChatGptLogin";
 import { createDirectoryReflow } from "./providerMotion";
 import { SelectMenu, type SelectOption } from "./SelectMenu";
 import { t } from "../i18n";
@@ -9,6 +12,7 @@ interface Props {
   busy: boolean;
   onInspect: (provider: string, model: ProviderModelConfigView, event: MouseEvent) => void;
   onCreateModel: (provider: string, event: MouseEvent) => void;
+  onChatGptConnect: (account: string, model: string) => Promise<ConfigSnapshotResponse>;
   onCreateProvider: (event: MouseEvent) => void;
   onEditProvider: (provider: ProviderConfigView, event: MouseEvent) => void;
   onActivate: (name: string) => void;
@@ -25,7 +29,7 @@ function formatContextWindow(tokens?: number | null): string | null {
     return `${Number.isInteger(value) ? value : value.toFixed(1)}M`;
   }
   if (tokens >= 1_000) {
-    return `${Math.round(tokens / 1_000)}k`;
+    return `${Math.round(tokens / 1_000)}K`;
   }
   return String(tokens);
 }
@@ -45,10 +49,20 @@ export function ProviderModelDirectory(props: Props) {
       props.config.providers[0],
   );
 
+  const [accounts, { mutate, refetch }] = createResource(
+    () => props.config,
+    () => chatgpt.accounts().catch(() => null),
+  );
+  const status = createMemo(() => chatGptStatus(provider()?.chatgpt_account, accounts()));
+  const signedIn = () => accounts()?.some((account) => account.signed_in);
+  const refreshAccounts = () => void refetch();
+  window.addEventListener("focus", refreshAccounts);
+  onCleanup(() => window.removeEventListener("focus", refreshAccounts));
+
   const providerOptions = createMemo<SelectOption[]>(() =>
     props.config.providers.map((p) => ({
       value: p.name,
-      label: p.name,
+      label: providerDisplayName(p.name),
       badge: p.name === props.config.active_provider ? t("settings.providers.active") : undefined,
     })),
   );
@@ -80,6 +94,23 @@ export function ProviderModelDirectory(props: Props) {
   const providers = createMemo(() => Array.from(modelsByProvider().keys()));
   const totalModels = createMemo(() => groups().reduce((sum, g) => sum + g.models.length, 0));
 
+  function selectProvider(name: string) {
+    reflow(() =>
+      batch(() => {
+        setProviderName(name);
+        setQuery("");
+        setDeleteTarget("");
+      }),
+    );
+  }
+
+  async function connectChatGpt(account: string, model: string) {
+    const previous = new Set(props.config.providers.map((p) => p.name));
+    const next = await props.onChatGptConnect(account, model);
+    const added = next.providers.find((p) => p.chatgpt_account === account && !previous.has(p.name));
+    if (added) selectProvider(added.name);
+  }
+
   function clearSearch() {
     reflow(() => setQuery(""));
     searchInput?.focus({ preventScroll: true });
@@ -95,17 +126,14 @@ export function ProviderModelDirectory(props: Props) {
             disabled={props.busy || props.config.providers.length === 0}
             ariaLabel={t("settings.tab.providers")}
             class="min-h-9"
-            onChange={(next) =>
-              reflow(() =>
-                batch(() => {
-                  setProviderName(next);
-                  setQuery("");
-                  setDeleteTarget("");
-                }),
-              )
-            }
+            onChange={selectProvider}
           />
         </div>
+        <ChatGptLogin
+          signedIn={signedIn()}
+          onAccountsChange={mutate}
+          onConnect={connectChatGpt}
+        />
         <button
           type="button"
           disabled={props.busy}
@@ -167,11 +195,26 @@ export function ProviderModelDirectory(props: Props) {
             <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
               <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                 <h3 class="break-all text-[13.5px] font-semibold text-[var(--text-primary)]">
-                  {p().name}
+                  {providerDisplayName(p().name)}
                 </h3>
                 <span class="rounded bg-[var(--bg-canvas)]/70 px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
                   {p().protocol ?? "completions"}
                 </span>
+                <Show keyed when={status()?.key}>
+                  {(key) => (
+                    <span
+                      role="status"
+                      class={`anim-inline-in inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
+                        key === "chatgpt.signed_in"
+                          ? "bg-[var(--ok-soft)] text-[var(--ok)]"
+                          : "bg-[var(--bg-surface-hover)] text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      <span aria-hidden="true" class="anim-check-in size-1.5 rounded-full bg-current" />
+                      {t(key)}
+                    </span>
+                  )}
+                </Show>
                 <Show when={p().name === props.config.active_provider}>
                   <span class="rounded bg-[var(--bg-surface-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
                     {t("settings.providers.active")}
@@ -179,16 +222,26 @@ export function ProviderModelDirectory(props: Props) {
                 </Show>
               </div>
               <div class="-mx-2 flex flex-wrap items-center gap-0.5">
-                <button
-                  type="button"
-                  class={ghostAction}
-                  disabled={props.busy}
-                  onClick={(event) => props.onEditProvider(p(), event)}
+                <Show
+                  keyed
+                  when={p().chatgpt_account}
+                  fallback={
+                    <button
+                      type="button"
+                      class={ghostAction}
+                      disabled={props.busy}
+                      onClick={(event) => props.onEditProvider(p(), event)}
+                    >
+                      <span data-connection-label class="inline-block">
+                        {t("settings.providers.connection")}
+                      </span>
+                    </button>
+                  }
                 >
-                  <span data-connection-label class="inline-block">
-                    {t("settings.providers.connection")}
-                  </span>
-                </button>
+                  {(account) => (
+                    <ChatGptLogin account={account} onAccountsChange={mutate} />
+                  )}
+                </Show>
                 <Show when={p().name !== props.config.active_provider}>
                   <button
                     type="button"
@@ -235,6 +288,13 @@ export function ProviderModelDirectory(props: Props) {
                 </Show>
               </div>
             </div>
+            <div class="accordion-grid" data-open={Boolean(status()?.label)}>
+              <div class="accordion-inner">
+                <Show keyed when={status()?.label}>
+                  {(label) => <p class="anim-inline-in pt-1 break-all text-xs text-[var(--text-secondary)]">{label}</p>}
+                </Show>
+              </div>
+            </div>
             <p class="mt-1 break-all font-mono text-[11px] text-[var(--text-muted)]">
               {p().base_url}
             </p>
@@ -248,17 +308,31 @@ export function ProviderModelDirectory(props: Props) {
         </h3>
         <Show when={!term() && provider()}>
           {(p) => (
-            <button
-              type="button"
-              class={ghostAction}
-              onClick={(event) => props.onCreateModel(p().name, event)}
-              disabled={props.busy}
-            >
-              <span class="me-1" aria-hidden="true">+</span>
-              <span data-create-model-label class="inline-block">
-                {t("settings.providers.addModel")}
-              </span>
-            </button>
+            <div class="flex flex-wrap items-center gap-1">
+              <Show when={p().chatgpt_account}>
+                <button
+                  type="button"
+                  class={ghostAction}
+                  disabled={props.busy}
+                  onClick={(event) => props.onEditProvider(p(), event)}
+                >
+                  <span data-connection-label class="inline-block">
+                    {t("settings.providers.fetchModels")}
+                  </span>
+                </button>
+              </Show>
+              <button
+                type="button"
+                class={ghostAction}
+                onClick={(event) => props.onCreateModel(p().name, event)}
+                disabled={props.busy}
+              >
+                <span class="me-1" aria-hidden="true">+</span>
+                <span data-create-model-label class="inline-block">
+                  {t("settings.providers.addModel")}
+                </span>
+              </button>
+            </div>
           )}
         </Show>
       </div>
@@ -276,8 +350,8 @@ export function ProviderModelDirectory(props: Props) {
             {(p) => (
               <div>
                 <Show when={term()}>
-                  <h4 class="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 px-3 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    {p.name}
+                  <h4 class="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 px-3 py-1.5 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)]">
+                    {providerDisplayName(p.name)}
                   </h4>
                 </Show>
                 <ul class="divide-y divide-[var(--border-subtle)]">

@@ -24,6 +24,9 @@ const ALPHA_CONTENT: &str = "alpha-worker-fixture-7291\n";
 const BETA_CONTENT: &str = "beta-worker-fixture-3814\n";
 const BETA_SECOND_CONTENT: &str = "beta-second-turn-fixture-5502\n";
 const READ_CALL: &str = "read-fixture-call";
+const WRITE_PROMPT: &str = "Write the approved fixture.";
+const WRITE_CALL: &str = "write-fixture-call";
+const WRITE_PATH: &str = "approved.txt";
 const ASSISTANT_PREFIX: &str = "workspace-read-result: ";
 const BANNER_TIMEOUT: Duration = Duration::from_secs(30);
 const IO_TIMEOUT: Duration = Duration::from_secs(20);
@@ -98,6 +101,11 @@ enabled = false
 [permissions]
 mode = "yolo"
 
+[mcp.docs]
+enabled = false
+[mcp.docs.local]
+command = [{missing_server}]
+
 [providers.local]
 protocol = "responses"
 model = "fixture-model"
@@ -111,10 +119,25 @@ base_url = "http://{address}/v1"
 
 [providers.local.models.fixture-model.capabilities]
 tools = true
+
+[providers.secondary]
+auth.type = "none"
+protocol = "responses"
+model = "session-model"
+base_url = "http://{address}/v1"
+
+[providers.secondary.models.session-model.capabilities]
+reasoning = true
+service_tier = true
+
+[providers.secondary.models.session-model.generation]
+reasoning_effort = "low"
+reasoning_efforts = ["low", "deep"]
 "#,
             sessions = json!(self.sessions.to_str().unwrap()),
             log = json!(self.home.join("letcode.log").to_str().unwrap()),
             credential = json!(PROVIDER_CREDENTIAL),
+            missing_server = json!(self.home.join("missing-mcp")),
         );
         std::fs::write(&self.config, config).unwrap();
     }
@@ -376,10 +399,11 @@ async fn submit_prompt(
     supervisor: &Supervisor,
     workspace: &str,
     session: &str,
+    instance_id: &str,
     submission: &str,
     text: &str,
 ) {
-    let path = format!("/w/{workspace}/v1/prompts");
+    let path = format!("/w/{workspace}/v1/prompts?instance_id={instance_id}");
     let body = json!({
         "submission_id": submission,
         "session_id": session,
@@ -387,6 +411,44 @@ async fn submit_prompt(
     });
     let (status, body) = http(supervisor.address, "POST", &path, Some(&body)).await;
     expect_status(status, 202, "submit prompt", &body);
+}
+
+async fn request_write(
+    supervisor: &Supervisor,
+    workspace: &str,
+    session: &str,
+    instance: &str,
+) -> String {
+    let (status, body) = http(
+        supervisor.address,
+        "PATCH",
+        &format!("/w/{workspace}/v1/settings?session_id={session}&instance_id={instance}"),
+        Some(&json!({"permission_mode": "default"})),
+    )
+    .await;
+    expect_status(status, 202, "request approval for writes", &body);
+    submit_prompt(
+        supervisor,
+        workspace,
+        session,
+        instance,
+        &format!("write-{instance}"),
+        WRITE_PROMPT,
+    )
+    .await;
+    timeout(TURN_TIMEOUT, async {
+        loop {
+            let state = workspace_state(supervisor, workspace).await;
+            let pending = &state["pending_permissions"][0];
+            if let Some(id) = pending["request_id"].as_str() {
+                assert_eq!(pending["call_id"], WRITE_CALL);
+                return id.to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("waiting for write approval")
 }
 
 async fn wait_for_message(
@@ -417,8 +479,13 @@ async fn wait_for_message(
     .unwrap_or_else(|_| panic!("timed out waiting for {marker:?}"))
 }
 
-async fn assert_sse_connected(supervisor: &Supervisor, workspace: &str) {
-    let path = format!("/w/{workspace}/v1/events");
+async fn assert_sse_connected(
+    supervisor: &Supervisor,
+    workspace: &str,
+    session: &str,
+    instance_id: &str,
+) {
+    let path = format!("/w/{workspace}/v1/events?session_id={session}&instance_id={instance_id}");
     let request = format!(
         "GET {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
         supervisor.address
@@ -447,10 +514,11 @@ async fn assert_sse_connected(supervisor: &Supervisor, workspace: &str) {
         text.contains("HTTP/1.1 200"),
         "SSE did not return 200: {text}"
     );
-    assert!(
-        text.contains("event: connected"),
-        "SSE did not emit connected: {text}"
-    );
+    let list = text
+        .find("event: session_list")
+        .expect("initial session list");
+    let connected = text.find("event: connected").expect("detail subscription");
+    assert!(list < connected, "{text}");
 }
 
 struct ModelServer {
@@ -605,6 +673,12 @@ fn model_response(request: &Value) -> Result<(&'static str, &'static str, String
         message("Workspace session")
     } else if let Some(content) = tool_content(request)? {
         message(&format!("{ASSISTANT_PREFIX}{content}"))
+    } else if latest_user_text(request).contains(WRITE_PROMPT) {
+        function_call(
+            WRITE_CALL,
+            "fs__write",
+            json!({"path": WRITE_PATH, "content": "approved"}),
+        )
     } else {
         let path = if latest_user_text(request).contains(SECOND_READ_PATH) {
             SECOND_READ_PATH
@@ -699,6 +773,9 @@ fn tool_content(request: &Value) -> Result<Option<String>, String> {
         serde_json::from_str(raw).map_err(|error| format!("tool output JSON: {error}: {raw}"))?;
     if result["ok"] != true {
         return Err(format!("tool failed: {result}"));
+    }
+    if output["call_id"] == WRITE_CALL {
+        return Ok(Some(WRITE_PATH.to_owned()));
     }
     let content = result["data"]["content"]
         .as_str()
@@ -822,14 +899,94 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         json_body(&body, "default state")["workspace_dir"],
         json!(dunce::canonicalize(&sandbox.cwd).unwrap())
     );
+    let default = json_body(&body, "default state");
+    let session = default["session"]["id"].as_str().unwrap();
+    let instance = default["instance_id"].as_str().unwrap();
     let (status, body) = http(
         supervisor.address,
         "PATCH",
-        "/v1/settings",
+        &format!("/v1/settings?session_id={session}&instance_id={instance}"),
         Some(&json!({"permission_mode": "yolo", "redact_enabled": false})),
     )
     .await;
     expect_status(status, 202, "default and global settings", &body);
+
+    let initial = json!({
+        "model_id": "secondary/session-model",
+        "permission_mode": "safe",
+        "reasoning_effort": "deep",
+        "fast_mode": "fast",
+        "fake_client": "codex",
+    });
+    let config_before = std::fs::read(&sandbox.config).unwrap();
+    for (field, value) in [
+        ("model_id", "missing/model"),
+        ("reasoning_effort", "medium"),
+    ] {
+        let mut invalid = initial.clone();
+        invalid[field] = json!(value);
+        let (status, body) = http(supervisor.address, "POST", "/v1/sessions", Some(&invalid)).await;
+        expect_status(status, 400, "invalid initial settings", &body);
+        assert!(
+            json_body(&body, "initial settings error")["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(field)
+        );
+    }
+    let (status, body) = http(supervisor.address, "GET", "/v1/state", None).await;
+    expect_status(
+        status,
+        200,
+        "default session after rejected creation",
+        &body,
+    );
+    assert_eq!(
+        json_body(&body, "unchanged default session")["instance_id"],
+        instance
+    );
+    let (status, body) = http(supervisor.address, "POST", "/v1/sessions", Some(&initial)).await;
+    expect_status(status, 201, "create with initial settings", &body);
+    let created = json_body(&body, "new session");
+    let settings = &created["snapshot"]["settings"];
+    for (field, value) in initial.as_object().unwrap() {
+        assert_eq!(&settings[field], value, "{field}");
+    }
+    assert_eq!(settings["model_label"], "session-model");
+    assert_eq!(std::fs::read(&sandbox.config).unwrap(), config_before);
+    let id = created["session_id"].as_str().unwrap();
+    let records: Vec<Value> = std::fs::read_to_string(sandbox.sessions.join(format!("{id}.jsonl")))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records[0]["kind"], "session_started");
+    assert_eq!(records[0]["model"], initial["model_id"]);
+    assert!(
+        records
+            .iter()
+            .any(|record| record["kind"] == "reasoning_effort_changed"
+                && record["model_id"] == initial["model_id"]
+                && record["effort"] == "deep")
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| record["kind"] == "fast_mode_changed"
+                && record["model_id"] == initial["model_id"]
+                && record["tier"] == initial["fast_mode"])
+    );
+    assert!(
+        records.iter().any(
+            |record| record["kind"] == "fake_client_changed" && record["new_client"] == "codex"
+        )
+    );
+    assert!(
+        records
+            .iter()
+            .any(|record| record["kind"] == "permission_mode_changed"
+                && record["new_mode"] == "safe")
+    );
 
     let alpha = open_workspace(&supervisor, &sandbox.alpha).await;
     let beta = open_workspace(&supervisor, &sandbox.beta).await;
@@ -847,12 +1004,14 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     let alpha_session = alpha_state["session"]["id"].as_str().unwrap().to_string();
     let beta_session = beta_state["session"]["id"].as_str().unwrap().to_string();
 
-    assert_sse_connected(&supervisor, &alpha).await;
+    let alpha_instance = alpha_state["instance_id"].as_str().unwrap();
+    let beta_instance = beta_state["instance_id"].as_str().unwrap();
+    assert_sse_connected(&supervisor, &alpha, &alpha_session, alpha_instance).await;
     let (status, body) = http(
         supervisor.address,
         "PATCH",
-        &format!("/w/{alpha}/v1/settings?session_id={alpha_session}"),
-        Some(&json!({"permission_mode": "yolo"})),
+        &format!("/w/{alpha}/v1/settings?session_id={alpha_session}&instance_id={alpha_instance}"),
+        Some(&json!({"permission_mode": "yolo", "toggle_mcp_server": "docs"})),
     )
     .await;
     expect_status(status, 202, "scoped session settings", &body);
@@ -861,6 +1020,7 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         &supervisor,
         &alpha,
         &alpha_session,
+        alpha_instance,
         "alpha-turn-1",
         ALPHA_PROMPT,
     )
@@ -869,12 +1029,23 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         &supervisor,
         &beta,
         &beta_session,
+        beta_instance,
         "beta-turn-1",
         BETA_PROMPT,
     )
     .await;
     wait_for_message(&supervisor, &alpha, &alpha_session, ALPHA_CONTENT).await;
     wait_for_message(&supervisor, &beta, &beta_session, BETA_CONTENT).await;
+    let alpha_settings = workspace_state(&supervisor, &alpha).await;
+    let beta_settings = workspace_state(&supervisor, &beta).await;
+    assert_eq!(
+        alpha_settings["settings"]["mcp_servers"][0]["enabled"],
+        true
+    );
+    assert_eq!(
+        beta_settings["settings"]["mcp_servers"][0]["enabled"],
+        false
+    );
 
     let requests = server.requests();
     assert!(
@@ -904,6 +1075,28 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         &body,
     );
 
+    let old_approval = request_write(&supervisor, &alpha, &alpha_session, alpha_instance).await;
+    let (status, body) = http(
+        supervisor.address,
+        "POST",
+        &format!("/w/{alpha}/v1/interrupt?session_id={alpha_session}&instance_id={alpha_instance}"),
+        None,
+    )
+    .await;
+    expect_status(status, 202, "interrupt pending write", &body);
+    timeout(TURN_TIMEOUT, async {
+        loop {
+            let state = workspace_state(&supervisor, &alpha).await;
+            if state["session"]["status"] == "idle" && state["pending_permissions"] == json!([]) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("pending write cancelled");
+    assert!(!sandbox.alpha.join(WRITE_PATH).exists());
+
     let path = format!("/v1/workspaces/{alpha}/stop");
     let (status, body) = http(supervisor.address, "POST", &path, None).await;
     expect_status(status, 204, "stop alpha workspace", &body);
@@ -918,11 +1111,69 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         &supervisor,
         &beta,
         &beta_session,
+        beta_instance,
         "beta-turn-2",
         BETA_SECOND_PROMPT,
     )
     .await;
     wait_for_message(&supervisor, &beta, &beta_session, BETA_SECOND_CONTENT).await;
+
+    let beta_url = format!("/w/{beta}/v1/sessions/{beta_session}");
+    let (status, body) = http(
+        supervisor.address,
+        "POST",
+        &format!("{beta_url}/close?instance_id={beta_instance}"),
+        None,
+    )
+    .await;
+    expect_status(status, 204, "close beta session", &body);
+    let (status, body) = http(
+        supervisor.address,
+        "GET",
+        &format!("/w/{beta}/v1/state"),
+        None,
+    )
+    .await;
+    expect_status(status, 404, "beta worker has no active session", &body);
+    let reopened = timeout(IO_TIMEOUT, async {
+        loop {
+            let (status, body) = http(
+                supervisor.address,
+                "POST",
+                &format!("{beta_url}/resume"),
+                None,
+            )
+            .await;
+            if status == 409 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            }
+            expect_status(status, 200, "resume beta in the same worker", &body);
+            break json_body(&body, "reopened beta");
+        }
+    })
+    .await
+    .expect("beta transcript writer should be released");
+    assert_eq!(reopened["session_id"], beta_session);
+    let reopened_instance = reopened["instance_id"].as_str().unwrap();
+    assert_ne!(reopened_instance, beta_instance);
+    wait_for_message(&supervisor, &beta, &beta_session, BETA_SECOND_CONTENT).await;
+    let (status, body) = http(
+        supervisor.address,
+        "POST",
+        &format!("{beta_url}/close?instance_id={reopened_instance}"),
+        None,
+    )
+    .await;
+    expect_status(status, 204, "close reopened beta", &body);
+    let (status, body) = http(supervisor.address, "DELETE", &beta_url, None).await;
+    expect_status(status, 204, "delete beta after close", &body);
+    assert!(
+        !sandbox
+            .sessions
+            .join(format!("{beta_session}.jsonl"))
+            .exists()
+    );
 
     let path = format!("/v1/workspaces/{alpha}/start");
     let (status, body) = http(supervisor.address, "POST", &path, None).await;
@@ -933,6 +1184,16 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     expect_status(status, 200, "resume alpha session after restart", &body);
     let resumed = json_body(&body, "resume alpha session");
     assert_eq!(resumed["session_id"].as_str().unwrap(), alpha_session);
+    assert_ne!(resumed["instance_id"].as_str().unwrap(), alpha_instance);
+    assert_eq!(resumed["instance_id"], resumed["snapshot"]["instance_id"]);
+    let stale =
+        format!("/w/{alpha}/v1/interrupt?session_id={alpha_session}&instance_id={alpha_instance}");
+    let (status, body) = http(supervisor.address, "POST", &stale, None).await;
+    expect_status(status, 409, "interrupt for the old instance", &body);
+    assert_eq!(
+        json_body(&body, "stale interrupt")["error"]["code"],
+        "instance_changed"
+    );
 
     let alpha_state = workspace_state(&supervisor, &alpha).await;
     assert_eq!(
@@ -940,6 +1201,28 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
         alpha_session
     );
     wait_for_message(&supervisor, &alpha, &alpha_session, ALPHA_CONTENT).await;
+
+    let instance = resumed["instance_id"].as_str().unwrap();
+    let approval = request_write(&supervisor, &alpha, &alpha_session, instance).await;
+    assert_ne!(old_approval, approval);
+    for (request, expected) in [(&old_approval, 409), (&approval, 200)] {
+        let pending = workspace_state(&supervisor, &alpha).await;
+        assert_eq!(pending["pending_permissions"][0]["request_id"], approval);
+        assert!(!sandbox.alpha.join(WRITE_PATH).exists());
+        let (status, body) = http(
+            supervisor.address,
+            "POST",
+            &format!("/w/{alpha}/v1/permissions/{request}"),
+            Some(&json!({"decision": "allow_once"})),
+        )
+        .await;
+        expect_status(status, expected, request, &body);
+    }
+    wait_for_message(&supervisor, &alpha, &alpha_session, WRITE_PATH).await;
+    assert_eq!(
+        std::fs::read_to_string(sandbox.alpha.join(WRITE_PATH)).unwrap(),
+        "approved"
+    );
 
     let (status, body) = http(
         supervisor.address,
@@ -957,6 +1240,16 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     )
     .await;
     expect_status(status, 204, "remove stopped workspace", &body);
+    let config = std::fs::read(&sandbox.config).unwrap();
+    let (status, body) = http(
+        supervisor.address,
+        "PATCH",
+        &format!("/w/{alpha}/v1/settings"),
+        Some(&json!({"redact_enabled": true})),
+    )
+    .await;
+    expect_status(status, 409, "settings for removed workspace", &body);
+    assert_eq!(std::fs::read(&sandbox.config).unwrap(), config);
     assert_eq!(
         std::fs::read_to_string(sandbox.alpha.join(READ_PATH)).unwrap(),
         ALPHA_CONTENT
@@ -985,4 +1278,64 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
 
     server.assert_clean();
     supervisor.terminate().await;
+}
+
+#[tokio::test]
+async fn chatgpt_callback_is_protected_and_scoped_to_the_pending_sign_in() {
+    let sandbox = Sandbox::new();
+    let server = Supervisor::start(&sandbox).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = format!("http://{}/v1/config/chatgpt", server.address);
+    let start = || client.post(format!("{base}/login")).json(&json!({}));
+    assert_eq!(start().send().await.unwrap().status(), 401);
+    let pending = start()
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let ticket = pending["ticket"].as_str().unwrap();
+    let url = reqwest::Url::parse(pending["url"].as_str().unwrap()).unwrap();
+    let query = url
+        .query_pairs()
+        .collect::<std::collections::HashMap<_, _>>();
+    let callback = format!(
+        "{}?state={}&error=access_denied",
+        query["redirect_uri"], query["state"]
+    );
+    let poll = |body: Value| {
+        client
+            .post(format!("{base}/poll"))
+            .bearer_auth(TOKEN)
+            .json(&body)
+    };
+    let invalid =
+        poll(json!({"ticket":ticket,"callback":"http://127.0.0.1:1234/auth/callback?code=wrong"}))
+            .send()
+            .await
+            .unwrap();
+    assert_eq!(invalid.status(), 400);
+    let mut reply = poll(json!({"ticket":ticket,"callback":callback}))
+        .send()
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + IO_TIMEOUT;
+    while reply.status().is_success() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "login did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        reply = poll(json!({"ticket":ticket})).send().await.unwrap();
+    }
+    assert_eq!(
+        reply.json::<Value>().await.unwrap()["error"]["message"],
+        "chatgpt.denied"
+    );
+    assert!(!sandbox.config.exists());
+    server.terminate().await;
 }

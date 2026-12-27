@@ -1,12 +1,14 @@
-use crate::historian::{HistorianOutput, HistorianOutputSink, HistorianRuntime};
+mod runtime;
+
+use crate::session::TranscriptRecorder;
 use crate::session::child_view::ChildLiveText;
 use crate::session::runner::{
     SessionTransportEvent, SessionTransportEventSender, subagent_event_sender,
 };
+use crate::session::subagent::{SubagentPool, SubagentRunSummary};
 use crate::session::{AssistantDeltaEvent, SessionEvent, TurnOutcome};
-use crate::subagent::{SubagentPool, SubagentRunSummary};
-use crate::transcript::TranscriptRecorder;
 use anyhow::Result;
+use runtime::{HistorianOutput, HistorianOutputSink, HistorianRuntime};
 use std::sync::{Arc, Mutex};
 
 pub(crate) fn historian_runtime(
@@ -52,6 +54,7 @@ pub(crate) fn historian_runtime(
         HistorianOutput::Report {
             child_session_id,
             report_json,
+            ..
         } => {
             send_child_event(
                 &output_tx,
@@ -97,6 +100,28 @@ pub(crate) fn historian_runtime(
     )
 }
 
+pub(crate) fn child_output(events: SessionTransportEventSender) -> HistorianOutputSink {
+    Arc::new(move |output| {
+        let event = match output {
+            HistorianOutput::Delta { text, .. } => {
+                SessionTransportEvent::AssistantDelta(AssistantDeltaEvent::new(text))
+            }
+            HistorianOutput::Clear { .. } => {
+                SessionTransportEvent::AssistantDone { message_id: None }
+            }
+            HistorianOutput::Report { sequence, .. } => SessionTransportEvent::AssistantPersisted {
+                sequence,
+                last_message: None,
+            },
+            HistorianOutput::Finished { .. } => SessionTransportEvent::Done,
+            HistorianOutput::Status { .. }
+            | HistorianOutput::Fallback(_)
+            | HistorianOutput::Dropped { .. } => unreachable!(),
+        };
+        let _ = events.send(event);
+    })
+}
+
 fn send_child_event(
     event_tx: &SessionTransportEventSender,
     child_session_id: String,
@@ -116,10 +141,10 @@ fn emit_historian_terminal_on_drop(
     result: &Result<SubagentRunSummary>,
 ) {
     if let Ok(summary) = result {
-        crate::session::engine::emit_dropped_child_terminal(event_tx, summary);
+        crate::session::tasks::delivery::emit_dropped_child_terminal(event_tx, summary);
     }
 }
 
 #[cfg(test)]
-#[path = "../../tests/internal/session/historian/tests.rs"]
+#[path = "../../tests/internal/session/historian/historian_tests.rs"]
 mod tests;

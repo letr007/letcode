@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::agent::PrimaryRouteFactory;
+use std::collections::HashMap;
 
 pub(crate) fn reload_has_runtime_delta(
     runtime_fingerprint_unchanged: bool,
@@ -26,7 +27,7 @@ pub(crate) fn model_catalog_updated_event(config: &AppConfig) -> ModelCatalogUpd
             .iter()
             .flat_map(|(provider_name, provider)| {
                 provider.models.iter().map(move |(model_id, model)| {
-                    let metadata = model.request_metadata();
+                    let metadata = crate::agent::request_builder::ModelRequestMetadata::from(model);
                     ModelCatalogEntry {
                         id: ModelRoute::new(provider_name, model_id).display_name(),
                         label: provider.model_label(model_id),
@@ -55,17 +56,37 @@ pub(crate) fn model_catalog_updated_event(config: &AppConfig) -> ModelCatalogUpd
 pub(crate) fn apply_config_reload(
     agent: &mut Agent,
     engine_config: &mut SessionEngineConfig,
-    config: AppConfig,
+    config: &AppConfig,
     route_api_key_configured: &mut indexmap::IndexMap<String, bool>,
     provider_api_key_hints: &mut indexmap::IndexMap<String, String>,
-    event_tx: &mpsc::UnboundedSender<SessionTransportEvent>,
+    event_tx: &SessionTransportEventSender,
 ) -> Result<()> {
-    crate::redact::install(
-        config.global.redact,
-        &config.config_dir,
-        &config.global.sessions_dir,
-    );
-    let catalog_event = model_catalog_updated_event(&config);
+    apply_model_settings(
+        agent,
+        engine_config,
+        config,
+        route_api_key_configured,
+        provider_api_key_hints,
+        event_tx,
+    )?;
+    engine_config.new_session_permission_mode = config.permissions.mode;
+    let enabled = config.global.redact;
+    if agent.redaction_enabled() != enabled {
+        agent.set_redaction_enabled(enabled);
+        let _ = event_tx.send(SessionTransportEvent::RedactionChanged { enabled });
+    }
+    Ok(())
+}
+
+fn apply_model_settings(
+    agent: &mut Agent,
+    engine_config: &mut SessionEngineConfig,
+    config: &AppConfig,
+    route_api_key_configured: &mut indexmap::IndexMap<String, bool>,
+    provider_api_key_hints: &mut indexmap::IndexMap<String, String>,
+    event_tx: &SessionTransportEventSender,
+) -> Result<()> {
+    let catalog_event = model_catalog_updated_event(config);
     let next_runtime_catalog = config.runtime_catalog.clone();
     let next_runtime_fingerprint = next_runtime_catalog.fingerprint().clone();
     let previous_active_route = agent
@@ -91,7 +112,7 @@ pub(crate) fn apply_config_reload(
         .flat_map(|(provider_name, provider)| {
             provider.models.keys().map(move |model| {
                 let route = ModelRoute::new(provider_name, model);
-                (route.display_name(), !provider.api_key.trim().is_empty())
+                (route.display_name(), provider.has_credentials())
             })
         })
         .collect::<indexmap::IndexMap<_, _>>();
@@ -99,17 +120,17 @@ pub(crate) fn apply_config_reload(
         let configured = engine_config
             .providers
             .get(&previous_active_route.provider)
-            .is_some_and(|provider| !provider.api_key.trim().is_empty());
+            .is_some_and(|provider| provider.has_credentials());
         next_route_api_key_configured.insert(previous_active_route.display_name(), configured);
     }
-    let next_expert_default_routes = crate::delegation::supported_agent_names()
+    let next_expert_default_routes = crate::configuration::supported_agent_names()
         .filter_map(|name| {
             config
                 .expert_route_for(name)
                 .map(|route| (name.to_string(), route))
         })
         .collect::<indexmap::IndexMap<_, _>>();
-    let next_expert_allowed_models = crate::delegation::supported_agent_names()
+    let next_expert_allowed_models = crate::configuration::supported_agent_names()
         .map(|name| {
             (
                 name.to_string(),
@@ -121,6 +142,7 @@ pub(crate) fn apply_config_reload(
             )
         })
         .collect::<indexmap::IndexMap<_, _>>();
+    let next_expert_follow_main = config.agents.following_main();
     let next_expert_reasoning_efforts = config.expert_reasoning_efforts();
     let next_provider_api_key_hints = config
         .providers
@@ -131,7 +153,7 @@ pub(crate) fn apply_config_reload(
                 format!(
                     "Set [providers.{name}.auth].credential in {} or set {} environment variable.",
                     config.config_path.display(),
-                    crate::config::provider_api_key_env_var(name)
+                    crate::configuration::provider_api_key_env_var(name)
                 ),
             )
         })
@@ -185,8 +207,8 @@ pub(crate) fn apply_config_reload(
     } else {
         None
     };
-    let expert_factory = crate::subagent::ExpertRouteFactory::new_with_policies(
-        crate::delegation::supported_agent_names().map(|name| {
+    let expert_factory = crate::session::subagent::ExpertRouteFactory::new_with_policies(
+        crate::configuration::supported_agent_names().map(|name| {
             (
                 name.to_string(),
                 next_expert_default_routes.get(name).cloned(),
@@ -200,6 +222,7 @@ pub(crate) fn apply_config_reload(
         &config.providers,
         &config.global.retry,
     )?
+    .with_follow_main(&next_expert_follow_main)
     .with_runtime_catalog(config.runtime_catalog.clone());
     let next_global_retry = config.global.retry.clone();
     let current_provider = current_route_available
@@ -226,6 +249,7 @@ pub(crate) fn apply_config_reload(
         && *route_api_key_configured == next_route_api_key_configured
         && engine_config.expert_default_routes == next_expert_default_routes
         && engine_config.expert_allowed_models == next_expert_allowed_models
+        && engine_config.expert_follow_main == next_expert_follow_main
         && engine_config.expert_reasoning_efforts == next_expert_reasoning_efforts
         && *provider_api_key_hints == next_provider_api_key_hints
         && engine_config.global_retry == next_global_retry;
@@ -251,7 +275,12 @@ pub(crate) fn apply_config_reload(
         provider
             .models
             .iter()
-            .map(|(id, model)| (id.clone(), model.request_metadata()))
+            .map(|(id, model)| {
+                (
+                    id.clone(),
+                    crate::agent::request_builder::ModelRequestMetadata::from(model),
+                )
+            })
             .collect::<HashMap<_, _>>()
     });
     let catalog_unchanged = current_provider.is_none_or(|provider| {
@@ -324,7 +353,7 @@ pub(crate) fn apply_config_reload(
         let retained_credential = engine_config
             .providers
             .get(&previous_active_route.provider)
-            .is_some_and(|provider| !provider.api_key.trim().is_empty());
+            .is_some_and(|provider| provider.has_credentials());
         route_api_key_configured
             .entry(previous_active_route.display_name())
             .or_insert(retained_credential);
@@ -339,6 +368,8 @@ pub(crate) fn apply_config_reload(
                 .map(Vec::as_slice)
                 .unwrap_or_default()
                 != routes.as_slice()
+                || engine_config.expert_follow_main.contains(*name)
+                    != next_expert_follow_main.contains(*name)
         })
         .map(|(name, routes)| {
             (
@@ -351,17 +382,32 @@ pub(crate) fn apply_config_reload(
         })
         .collect::<Vec<_>>();
     engine_config.expert_allowed_models = next_expert_allowed_models;
+    engine_config.expert_follow_main = next_expert_follow_main;
     engine_config.expert_reasoning_efforts = next_expert_reasoning_efforts;
     *provider_api_key_hints = next_provider_api_key_hints;
     engine_config.providers = session_providers;
     engine_config.global_retry = next_global_retry;
     engine_config.new_session_default_route = next_new_session_default_route;
-    engine_config.new_session_subagents_policy = config.subagents;
+    engine_config.new_session_subagents_policy = config.subagents.clone();
     agent.set_resolved_runtime_catalog(Some(next_runtime_catalog.clone()));
     engine_config.runtime_catalog = next_runtime_catalog;
-    let _ = event_tx.send(SessionTransportEvent::ModelCatalogUpdated(catalog_event));
+    let _ = event_tx.send_with_view(
+        SessionTransportEvent::ModelCatalogUpdated(catalog_event),
+        |view| {
+            view.projection.model_label = engine_config.model_label(agent);
+            view.projection.api_key_configured =
+                active_route_has_api_key(agent, route_api_key_configured);
+            view.reasoning_effort = agent.reasoning_effort();
+            view.expert_models = engine_config
+                .expert_default_routes
+                .iter()
+                .map(|(name, route)| (name.clone(), route.display_name()))
+                .collect();
+        },
+    );
     for (agent_name, model_ids) in changed_expert_allowed_models {
         let _ = event_tx.send(SessionTransportEvent::ExpertAllowedModelsChanged {
+            follow_main: engine_config.expert_follow_main.contains(&agent_name),
             agent_name,
             model_ids,
         });
@@ -370,8 +416,8 @@ pub(crate) fn apply_config_reload(
 }
 
 pub(crate) fn route_runtime_fingerprint_eq(
-    left: &crate::model_runtime::RuntimeFingerprint,
-    right: &crate::model_runtime::RuntimeFingerprint,
+    left: &crate::model::RuntimeFingerprint,
+    right: &crate::model::RuntimeFingerprint,
     route: &ModelRoute,
 ) -> bool {
     let left_provider = left.providers.get(&route.provider);
@@ -392,35 +438,6 @@ pub(crate) fn route_runtime_fingerprint_eq(
         && left_provider.connect_timeout_secs == right_provider.connect_timeout_secs
         && left_provider.no_proxy_loopback == right_provider.no_proxy_loopback
         && left_provider.models.get(&route.model) == right_provider.models.get(&route.model)
-}
-
-pub(crate) fn create_config_watcher(
-    config_path: &std::path::Path,
-    reload_tx: mpsc::UnboundedSender<()>,
-) -> Result<RecommendedWatcher> {
-    let target = crate::config::resolve_config_target(config_path)?;
-    let watch_dir = target
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .to_path_buf();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-        let Ok(event) = event else {
-            // Transient watcher errors should not force a reload storm.
-            return;
-        };
-        if matches!(
-            event.kind,
-            EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-        ) && event
-            .paths
-            .iter()
-            .any(|path| path.file_name() == target.file_name())
-        {
-            let _ = reload_tx.send(());
-        }
-    })?;
-    watcher.watch(&watch_dir, RecursiveMode::NonRecursive)?;
-    Ok(watcher)
 }
 
 pub(crate) fn route_has_api_key(

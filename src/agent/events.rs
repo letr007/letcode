@@ -1,14 +1,13 @@
+use crate::configuration::ApiProtocol;
+use crate::projection::workflow_state::TodoItem;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AdjacentRequestObservation, AutoContinueState, TodoItem};
-use crate::config::ApiProtocol;
-use crate::protocol_frames::AssistantPart;
+use crate::projection::protocol_frames::AssistantPart;
 use crate::tool::{ToolOutputStream, ToolResult};
 
-pub use crate::transcript::{
-    ContextCompactionEvent, LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase,
-    ProviderUsageCompleteness, TokenUsageEstimate, ToolExecutionSummaryEvent, TurnFinalizedEvent,
+pub use crate::event_store::{
+    ContextCompactionEvent, PromptCompositionEntry, ToolExecutionSummaryEvent, TurnFinalizedEvent,
     TurnStartedEvent, ValidationAdvisory,
 };
 
@@ -64,119 +63,130 @@ pub enum CompactionAttemptOutcome {
 /// Backwards-compatible name for the manual attempt outcome.
 pub type ManualCompactionOutcome = CompactionAttemptOutcome;
 
-pub use crate::langfuse_trace::CacheUsageReport;
+pub use crate::observability::CacheUsageReport;
 
-pub type PromptCompositionEntry = crate::request_builder::prompt_plan::PromptCompositionEntry;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenUsageEstimate {
+    pub used_tokens: u64,
+    pub context_window_tokens: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+}
 
-/// Safe, scalar-only provenance for one attempt of a logical model request.
-/// Prompt, tool, and provider payloads deliberately do not cross this boundary.
-impl LlmRequestTelemetry {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn prepared_from_build(
-        logical_request_id: String,
-        turn_id: u64,
-        iteration: usize,
-        attempt: usize,
-        model: String,
-        protocol: ApiProtocol,
-        build: &crate::request_builder::BuildResult,
-        tool_call_count_before: usize,
-        tool_definitions_count: usize,
-        observation: AdjacentRequestObservation,
-    ) -> Self {
-        let budget = build.budget;
-        let cache = CacheUsageReport::from_build(build);
-        let plan = build.prompt_plan.token_report();
-        Self {
-            logical_request_id,
-            turn_id,
-            iteration,
-            attempt,
-            phase: LlmRequestTelemetryPhase::Prepared,
-            model,
-            protocol,
-            context_window_tokens: budget.context_window_tokens,
-            input_budget_tokens: budget.input_budget_tokens,
-            estimated_request_tokens: budget.estimated_request_tokens,
-            estimated_prelude_tokens: budget.estimated_prelude_tokens,
-            estimated_protected_tokens: budget.estimated_protected_tokens,
-            protected_safe_ceiling_tokens: budget.protected_safe_ceiling_tokens,
-            protected_reserve_tokens: budget.protected_reserve_tokens,
-            estimated_unaddressable_protected_tokens: budget
-                .estimated_unaddressable_protected_tokens,
-            estimated_retained_history_tokens: budget.estimated_retained_history_tokens,
-            estimated_tools_tokens: budget.estimated_tools_tokens,
-            estimated_required_fallback_tokens: budget.estimated_required_fallback_tokens,
-            original_history_items: budget.original_history_items,
-            retained_history_items: budget.retained_history_items,
-            dropped_history_items: budget.dropped_history_items,
-            truncated: budget.truncated,
-            prompt_segment_count: build.prompt_plan.segments.len(),
-            prompt_contributor_count: build.prompt_plan.contributors.len(),
-            prompt_composition: build
-                .prompt_plan
-                .composition(budget.estimated_tool_breakdown),
-            prompt_stable_prefix_hash: build.prompt_plan.stable_prefix_hash().map(str::to_owned),
-            cache_first_volatile_index: plan.first_volatile_index,
-            cache_configured: false,
-            cache_hint_serialized: false,
-            cache_retention_sent: None,
-            cache_stable_prefix_segments: cache.stable_prefix_segments,
-            cache_stable_prompt_tokens: cache.stable_prompt_tokens,
-            cache_volatile_prompt_tokens: cache.volatile_prompt_tokens,
-            cacheable_prefix_tokens: cache.cacheable_prefix_tokens,
-            cache_stable_after_boundary_tokens: cache.stable_after_boundary_tokens,
-            local_prefix_fingerprint: None,
-            routing_key: None,
-            tool_call_count_before,
-            tool_definitions_count,
-            adjacent_lcp_units: observation
-                .cohort_comparable
-                .then_some(observation.lcp_units),
-            adjacent_lcp_bytes: observation
-                .cohort_comparable
-                .then_some(observation.lcp_bytes),
-            adjacent_lcp_estimated_tokens: observation
-                .cohort_comparable
-                .then_some(observation.lcp_estimated_tokens),
-            current_unit_count: observation.current_unit_count,
-            first_breaker: observation.first_breaker,
-            cohort_comparable: observation.cohort_comparable,
-            cohort_changed: observation.cohort_changed,
-            usage: None,
-            usage_completeness: ProviderUsageCompleteness::UsageMissing,
-            cache_write_tokens: None,
-            provider_response_id: None,
-            error_class: None,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderUsageCompleteness {
+    Complete,
+    UsageMissing,
+    Partial,
+    CacheDetailsMissing,
+}
+
+impl ProviderUsageCompleteness {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Complete => "complete",
+            Self::UsageMissing => "usage_missing",
+            Self::Partial => "partial",
+            Self::CacheDetailsMissing => "cache_details_missing",
         }
     }
+}
 
-    pub(crate) fn completed(
-        &self,
-        usage: Option<TokenUsageEstimate>,
-        provider_response_id: Option<String>,
-        usage_completeness: ProviderUsageCompleteness,
-    ) -> Self {
-        let mut telemetry = self.clone();
-        telemetry.phase = LlmRequestTelemetryPhase::Completed;
-        telemetry.usage = usage;
-        telemetry.provider_response_id = provider_response_id;
-        telemetry.usage_completeness = usage_completeness;
-        telemetry
+#[derive(Debug, Clone)]
+pub struct LlmRequestTelemetry {
+    pub logical_request_id: String,
+    pub turn_id: u64,
+    pub iteration: usize,
+    pub attempt: usize,
+    pub phase: LlmRequestTelemetryPhase,
+    pub duration_ms: Option<u64>,
+    pub model: String,
+    pub protocol: ApiProtocol,
+    pub context_window_tokens: u64,
+    pub input_budget_tokens: u64,
+    pub estimated_request_tokens: u64,
+    pub estimated_prelude_tokens: u64,
+    pub estimated_protected_tokens: u64,
+    pub protected_safe_ceiling_tokens: u64,
+    pub protected_reserve_tokens: u64,
+    pub estimated_unaddressable_protected_tokens: u64,
+    pub estimated_retained_history_tokens: u64,
+    pub estimated_tools_tokens: u64,
+    pub estimated_required_fallback_tokens: u64,
+    pub original_history_items: usize,
+    pub retained_history_items: usize,
+    pub dropped_history_items: usize,
+    pub truncated: bool,
+    pub prompt_segment_count: usize,
+    pub prompt_contributor_count: usize,
+    pub prompt_composition: Vec<PromptCompositionEntry>,
+    pub prompt_stable_prefix_hash: Option<String>,
+    pub cache_first_volatile_index: Option<usize>,
+    pub cache_configured: bool,
+    pub cache_hint_serialized: bool,
+    pub cache_retention_sent: Option<crate::configuration::PromptCacheRetention>,
+    pub cache_stable_prefix_segments: usize,
+    pub cache_stable_prompt_tokens: u64,
+    pub cache_volatile_prompt_tokens: u64,
+    pub cacheable_prefix_tokens: u64,
+    pub cache_stable_after_boundary_tokens: u64,
+    pub local_prefix_fingerprint: Option<String>,
+    pub routing_key: Option<String>,
+    pub tool_call_count_before: usize,
+    pub tool_definitions_count: usize,
+    pub adjacent_lcp_units: Option<usize>,
+    pub adjacent_lcp_bytes: Option<u64>,
+    pub adjacent_lcp_estimated_tokens: Option<u64>,
+    pub current_unit_count: usize,
+    pub first_breaker: Option<crate::agent::request_builder::LogicalRequestBreaker>,
+    pub cohort_comparable: bool,
+    pub cohort_changed: bool,
+    pub usage: Option<crate::model::ModelTokenUsage>,
+    pub cache_write_tokens: Option<u64>,
+    pub provider_response_id: Option<String>,
+    pub error_class: Option<LlmRequestErrorClass>,
+}
+
+impl LlmRequestTelemetry {
+    pub(crate) fn usage_completeness(&self) -> ProviderUsageCompleteness {
+        match self.usage {
+            None => ProviderUsageCompleteness::UsageMissing,
+            Some(usage) if usage.input_tokens.is_none() || usage.output_tokens.is_none() => {
+                ProviderUsageCompleteness::Partial
+            }
+            Some(usage) if usage.cached_input_tokens.is_none() => {
+                ProviderUsageCompleteness::CacheDetailsMissing
+            }
+            Some(_) => ProviderUsageCompleteness::Complete,
+        }
     }
+}
 
-    pub(crate) fn failed(&self, error_class: LlmRequestErrorClass) -> Self {
-        let mut telemetry = self.clone();
-        telemetry.phase = LlmRequestTelemetryPhase::Failed;
-        telemetry.error_class = Some(error_class);
-        telemetry
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmRequestTelemetryPhase {
+    Prepared,
+    Completed,
+    Failed,
+    Interrupted,
+}
 
-    pub(crate) fn interrupted(&self, error_class: LlmRequestErrorClass) -> Self {
-        let mut telemetry = self.clone();
-        telemetry.phase = LlmRequestTelemetryPhase::Interrupted;
-        telemetry.error_class = Some(error_class);
-        telemetry
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmRequestErrorClass {
+    RequestCreation,
+    StreamRead,
+    ProtocolValidation,
+    ProviderTerminal,
+}
+
+impl LlmRequestErrorClass {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::RequestCreation => "request_creation",
+            Self::StreamRead => "stream_read",
+            Self::ProtocolValidation => "protocol_validation",
+            Self::ProviderTerminal => "provider_terminal",
+        }
     }
 }
 
@@ -185,7 +195,7 @@ pub struct LlmRetryLifecycle {
     pub attempt: usize,
     pub max_attempts: usize,
     pub delay_secs: u64,
-    pub failure: crate::model_runtime::ModelFailure,
+    pub failure: crate::model::ModelFailure,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,36 +204,8 @@ pub enum ModelStreamIssueKind {
     LengthLimit,
 }
 
-impl CacheUsageReport {
-    pub(crate) fn from_build(build: &crate::request_builder::BuildResult) -> Self {
-        Self {
-            configured: false,
-            hint_serialized: false,
-            retention_sent: None,
-            stable_prefix_segments: build
-                .prompt_plan
-                .stable_prefix_end
-                .map_or(0, |index| index + 1),
-            stable_prompt_tokens: build.budget.plan_stable_prompt_tokens,
-            volatile_prompt_tokens: build.budget.plan_volatile_prompt_tokens,
-            cacheable_prefix_tokens: build.budget.plan_cacheable_prefix_tokens,
-            stable_after_boundary_tokens: build.budget.plan_stable_after_boundary_tokens,
-            local_prefix_fingerprint: None,
-            routing_key: None,
-            actual_cached_tokens: None,
-        }
-    }
-
-    pub(crate) fn with_actual_cached_tokens(&self, actual_cached_tokens: u64) -> Self {
-        let mut report = self.clone();
-        report.actual_cached_tokens = Some(actual_cached_tokens);
-        report
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
-    TurnStarted(TurnStartedEvent),
     ContextCompactionStarted {
         #[cfg_attr(not(test), allow(dead_code))]
         trigger: CompactionTrigger,
@@ -273,8 +255,9 @@ pub enum AgentEvent {
     },
     InternalContinuation {
         text: String,
-        source: crate::transcript::InternalContinuationSource,
+        source: crate::event_store::InternalContinuationSource,
     },
+    HostedToolDone(Box<crate::model::HostedToolCall>),
     ToolCallPending {
         call_id: String,
         name: String,
@@ -303,29 +286,21 @@ pub enum AgentEvent {
     TodoSnapshotUpdated {
         items: Vec<TodoItem>,
     },
-    AutoContinueChanged {
-        state: AutoContinueState,
-    },
     /// Global Fast Mode was persistently changed while preparing a request.
     /// This is a runtime projection only and is intentionally not journaled.
     FastModeChanged {
         enabled: bool,
-    },
-    TurnContinuationBoundary,
-    AutoContinuationScheduled {
-        continuation_count: usize,
-        remaining_unfinished: usize,
     },
     ValidationAdvisory(ValidationAdvisory),
     ToolExecutionSummary(ToolExecutionSummaryEvent),
     #[cfg_attr(not(test), allow(dead_code))]
     ContextCompacted(ContextCompactionEvent),
     HistoryPublished {
-        publication: crate::context_history::HistoryPublication,
+        publication: crate::projection::context_history::HistoryPublication,
         revision: u64,
     },
     HistoryApplied {
-        application: crate::context_history::HistoryApplication,
+        application: crate::projection::context_history::HistoryApplication,
         revision: u64,
         blocking: bool,
     },

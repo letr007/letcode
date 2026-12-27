@@ -1,12 +1,14 @@
 use super::*;
+use crate::agent::request_builder::{ModelRequestMetadata, PromptMessage};
+use serde_json::Value;
 
 #[test]
 fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
-    use crate::user_content::UserAttachment;
+    use crate::projection::user_content::UserAttachment;
     use serde_json::{Value, json};
     let image = UserAttachment::from_bytes("user image", "image/png", &vec![37; 120_000]);
     let tool_image = UserAttachment::from_bytes("tool image", "image/png", b"tool-image-data");
-    let replay = crate::model_runtime::OpaqueReplayState::from_anthropic_thinking_blocks_json(
+    let replay = crate::model::OpaqueReplayState::from_anthropic_thinking_blocks_json(
         &json!([{"type":"redacted_thinking","data":"OPAQUE-ONLY".repeat(20_000)}]).to_string(),
     )
     .unwrap();
@@ -14,13 +16,13 @@ fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
         HistoryItem::user_content(UserMessageContent::new("USER-TEXT", vec![image.clone()])),
         HistoryItem::AssistantTurn {
             parts: vec![
-                crate::protocol_frames::AssistantPart::Reasoning {
+                crate::projection::protocol_frames::AssistantPart::Reasoning {
                     item_id: None,
                     text: "READABLE-REASONING".into(),
                     replay: Some(replay),
                     progress_update: false,
                 },
-                crate::protocol_frames::AssistantPart::Text {
+                crate::projection::protocol_frames::AssistantPart::Text {
                     text: "ASSISTANT-TEXT".into(),
                 },
             ],
@@ -31,14 +33,14 @@ fn historian_preflight_uses_native_images_and_readable_text_in_all_protocols() {
             attachments: vec![tool_image.clone()],
         },
     ];
-    let content = crate::historian::history_input(&history, &[], &[]);
+    let content = crate::agent::historian::history_input(&history, &[], &[]);
     let prelude = [
-        PromptMessage::system(crate::historian::HISTORIAN_PROMPT),
+        PromptMessage::system(crate::agent::historian::HISTORIAN_PROMPT),
         PromptMessage::developer("DYNAMIC-CONTEXT"),
     ];
     for protocol in ["responses", "completions", "anthropic"] {
         for input_images in [true, false] {
-            let catalog = crate::model_runtime::RuntimeConfig::from_toml(&format!(
+            let catalog = crate::model::RuntimeConfig::from_toml(&format!(
                 r#"active_provider="p"
 [providers.p]
 protocol="{protocol}"
@@ -55,7 +57,7 @@ max_output_tokens=128
 "#
             ))
             .unwrap()
-            .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+            .resolve(&crate::model::ProtocolRegistry::builtins())
             .unwrap();
             let route = catalog.route("p", "m").unwrap();
             let metadata = ModelRequestMetadata {
@@ -71,29 +73,31 @@ max_output_tokens=128
                 metadata.clone(),
                 &prelude,
                 &content,
+                None,
                 false,
             );
             if !input_images {
-                let (build, input, _) = result.unwrap();
+                let (build, request) = result.unwrap();
                 let placeholders = UserMessageContent::from_parts(
                     content
                         .parts()
                         .into_iter()
                         .map(|part| match part {
-                            crate::user_content::UserMessagePart::Attachment { attachment } => {
-                                crate::user_content::UserMessagePart::Text {
-                                    text: attachment.placeholder_summary(),
-                                }
-                            }
+                            crate::projection::user_content::UserMessagePart::Attachment {
+                                attachment,
+                            } => crate::projection::user_content::UserMessagePart::Text {
+                                text: attachment.placeholder_summary(),
+                            },
                             part => part,
                         })
                         .collect(),
                 );
-                let (text_build, _, _) = protocol_stream::prepare_resolved_oneshot_request(
+                let (text_build, _) = protocol_stream::prepare_resolved_oneshot_request(
                     route,
                     metadata,
                     &prelude,
                     &placeholders,
+                    None,
                     false,
                 )
                 .unwrap();
@@ -101,18 +105,13 @@ max_output_tokens=128
                     build.budget.estimated_request_tokens,
                     text_build.budget.estimated_request_tokens
                 );
-                assert!(
-                    input
-                        .messages
-                        .iter()
-                        .all(|message| message.content.iter().all(|part| {
-                            !matches!(part, crate::model_runtime::ContentPart::Image { .. })
-                        }))
-                );
-                route.binding.prepare_request(&input).unwrap();
+                let body = std::str::from_utf8(&request.wire_for_test().body).unwrap();
+                for attachment in [&image, &tool_image] {
+                    assert!(!body.contains(attachment.data_url.split_once(',').unwrap().1));
+                }
                 continue;
             }
-            let (build, input, _) = result.unwrap();
+            let (build, request) = result.unwrap();
             assert!(!build.budget.truncated);
             assert!(build.budget.estimated_request_tokens < 20_000);
             assert!(
@@ -130,12 +129,13 @@ max_output_tokens=128
                     )],
                 );
             }
-            let larger = crate::historian::history_input(&larger_history, &[], &[]);
-            let (larger_build, _, _) = protocol_stream::prepare_resolved_oneshot_request(
+            let larger = crate::agent::historian::history_input(&larger_history, &[], &[]);
+            let (larger_build, _) = protocol_stream::prepare_resolved_oneshot_request(
                 route,
                 metadata.clone(),
                 &prelude,
                 &larger,
+                None,
                 false,
             )
             .unwrap();
@@ -153,8 +153,7 @@ max_output_tokens=128
                 )
                 .is_err()
             );
-            let prepared = route.binding.prepare_request(&input).unwrap();
-            let body: Value = serde_json::from_slice(&prepared.body).unwrap();
+            let body: Value = serde_json::from_slice(&request.wire_for_test().body).unwrap();
             let messages = if protocol == "responses" {
                 &body["input"]
             } else {
@@ -226,7 +225,7 @@ max_output_tokens=128
 #[test]
 fn three_protocols_replay_frozen_slots_and_keep_baseline_before_delta() {
     for protocol in ["responses", "completions", "anthropic"] {
-        let config = crate::model_runtime::RuntimeConfig::from_toml(&format!(
+        let config = crate::model::RuntimeConfig::from_toml(&format!(
             r#"active_provider="p"
 [providers.p]
 protocol="{protocol}"
@@ -243,7 +242,7 @@ max_output_tokens=128
 "#
         ))
         .unwrap()
-        .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+        .resolve(&crate::model::ProtocolRegistry::builtins())
         .unwrap();
         let route = config.route("p", "m").unwrap();
         let model = ModelRequestMetadata {
@@ -263,8 +262,8 @@ max_output_tokens=128
                 PromptMessage::system("SYSTEM-AUTHORITY"),
                 PromptMessage::developer("DYNAMIC-CONTEXT"),
             ];
-            let build = crate::request_builder::build_test_request(
-                crate::request_builder::TestRequestBuilderInput {
+            let build = crate::agent::request_builder::build_test_request(
+                crate::agent::request_builder::TestRequestBuilderInput {
                     model_id: "m",
                     model: model.clone(),
                     prelude: &prelude,
@@ -274,7 +273,7 @@ max_output_tokens=128
                 },
             )
             .unwrap();
-            let input = crate::model_runtime::projection::model_request_from_prompt_plan(
+            let input = crate::agent::model_request::model_request_from_prompt_plan(
                 route,
                 &model,
                 &build.prompt_plan,

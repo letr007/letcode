@@ -23,6 +23,7 @@ const SLASH_LIST: { cmd: string; descKey: I18nKey }[] = [
   { cmd: "/display", descKey: "composer.slash.display" },
   { cmd: "/diff", descKey: "composer.slash.diff" },
   { cmd: "/settings", descKey: "composer.slash.settings" },
+  { cmd: "/status", descKey: "composer.slash.status" },
   { cmd: "/help", descKey: "composer.slash.help" },
   { cmd: "!<cmd>", descKey: "composer.slash.shell" },
 ];
