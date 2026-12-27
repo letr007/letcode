@@ -9,10 +9,14 @@ use serde_json::Value;
 
 use super::{choice, layout, picker};
 use crate::frontend::tui::{
+    i18n::Translator,
     measure::{display_width, wrap_text_to_width},
     presentation::provider_display_name,
     render::question_full_row_count,
-    state::{COMPOSER_ATTACHMENT_MARKER, ComposerTokenLabeler, PermissionChoice, TuiState},
+    state::{
+        COMPOSER_ATTACHMENT_MARKER, ComposerToken, ComposerTokenLabeler, PendingQuestionState,
+        PermissionChoice, TranscriptViewState, TuiState,
+    },
     surface,
     theme::{ComposerLayout, Theme},
     timeline::PermissionView,
@@ -81,45 +85,147 @@ pub(crate) fn composer_metrics(
     ComposerMetrics { row_count, cursor }
 }
 
+#[derive(Clone, Copy)]
+pub struct ComposerChild<'a> {
+    pub agent_name: &'a str,
+    pub pool_ordinal: u32,
+    pub index: usize,
+    pub total: usize,
+    pub model: Option<&'a str>,
+}
+
+pub struct ComposerView<'a> {
+    pub input_buffer: &'a str,
+    pub input_cursor: usize,
+    pub composer_tokens: &'a [ComposerToken],
+    pub pending_queue: &'a str,
+    pub pending_question: Option<&'a PendingQuestionState>,
+    pub pending_permission: Option<(&'a PermissionView, usize)>,
+    pub read_only_child: bool,
+    pub child: Option<ComposerChild<'a>>,
+    pub slash_panel_open: bool,
+    pub dialog_open: bool,
+    pub child_navigation_prefix: bool,
+    pub shell_mode: bool,
+    pub redact_enabled: bool,
+    pub model_label: &'a str,
+    pub provider_label: &'a str,
+    pub reasoning_effort_label: Option<&'a str>,
+    pub permission_mode_label: &'a str,
+    pub fast_mode_tier: Option<&'a str>,
+    pub fake_client: Option<&'a str>,
+    pub animation_frame: usize,
+    pub translator: Translator,
+}
+
+impl<'a> From<&'a TuiState> for ComposerView<'a> {
+    fn from(state: &'a TuiState) -> Self {
+        let child = match &state.transcript_view {
+            TranscriptViewState::Parent => None,
+            TranscriptViewState::Child {
+                pool_ordinal,
+                index,
+                total,
+                ..
+            } => state
+                .child_presentation()
+                .map(|(agent_name, model)| ComposerChild {
+                    agent_name,
+                    model,
+                    pool_ordinal: *pool_ordinal,
+                    index: *index,
+                    total: *total,
+                }),
+        };
+        Self {
+            input_buffer: &state.input_buffer,
+            input_cursor: state.input_cursor,
+            composer_tokens: &state.composer_tokens,
+            pending_queue: &state.pending_queue,
+            pending_question: state.pending_question.as_ref(),
+            pending_permission: state
+                .pending_permission
+                .as_ref()
+                .map(|permission| (permission, state.pending_permission_choice.index())),
+            read_only_child: state.is_read_only_child_view(),
+            child,
+            slash_panel_open: state.slash_panel_is_open(),
+            dialog_open: state.dialog_is_open(),
+            child_navigation_prefix: state.child_navigation_prefix,
+            shell_mode: state.shell_mode,
+            redact_enabled: state.redact_enabled,
+            model_label: &state.model_label,
+            provider_label: &state.provider_label,
+            reasoning_effort_label: state.reasoning_effort_label.as_deref(),
+            permission_mode_label: &state.permission_mode_label,
+            fast_mode_tier: state
+                .fast_mode_enabled
+                .then_some(state.fast_mode_tier.as_deref().unwrap_or("fast")),
+            fake_client: state.fake_client.map(|client| client.as_str()),
+            animation_frame: state.status_spinner_frame,
+            translator: state.translator(),
+        }
+    }
+}
+
 pub fn measure(state: &TuiState, workspace: Rect, theme: Theme) -> u16 {
+    measure_view(&ComposerView::from(state), workspace, theme)
+}
+
+pub fn measure_dashboard(state: &TuiState, width: u16, height: u16, theme: Theme) -> u16 {
+    measure_dashboard_view(&ComposerView::from(state), width, height, theme)
+}
+
+pub fn render_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+    if let Some(position) = render_view(frame, &ComposerView::from(&*state), area, theme) {
+        state.composer_cursor_position = Some(position);
+    }
+}
+
+pub fn measure_view(view: &ComposerView<'_>, workspace: Rect, theme: Theme) -> u16 {
     let height = workspace.height;
     let framed = theme.skin.frame_style.is_framed();
-    if let Some(question) = &state.pending_question {
+    if let Some(question) = view.pending_question {
         let width = composer_textarea_width(workspace.width)
             .saturating_sub(usize::from(framed))
             .max(1);
-        let rows = question_full_row_count(question, width, &state.t("question.confirm"));
+        let rows = question_full_row_count(question, width, &view.translator.t("question.confirm"));
         return question_height(height, rows, framed);
     }
 
     let with_frame =
         |base: u16| (base + u16::from(framed && base > 0)).min(height.saturating_sub(1));
-    if state.pending_permission.is_some() {
+    if view.pending_permission.is_some() {
         return with_frame(approval_height(height));
     }
-    if state.is_read_only_child_view() && state.input_buffer.is_empty() {
+    if view.read_only_child && view.input_buffer.is_empty() {
         return with_frame(read_only_height(height));
     }
 
     let layout = theme.skin.composer_layout;
-    let mut base = input_height(state, workspace.width, height, layout);
+    let mut base = input_height(view, workspace.width, height, layout);
     if layout == ComposerLayout::Standard {
         base = with_frame(base);
     }
-    let queue = pending_queue_rows(state, workspace.width, layout);
+    let queue = pending_queue_rows(view, workspace.width, layout);
     let spare = layout::workspace_content_height(height).saturating_sub(base + 1);
     base + (queue.len() as u16).min(spare)
 }
 
-pub fn measure_dashboard(state: &TuiState, width: u16, height: u16, theme: Theme) -> u16 {
+pub fn measure_dashboard_view(
+    view: &ComposerView<'_>,
+    width: u16,
+    height: u16,
+    theme: Theme,
+) -> u16 {
     let layout = theme.skin.composer_layout;
     let framed = theme.skin.frame_style.is_framed() && layout == ComposerLayout::Standard;
-    let queue = pending_queue_rows(state, width, layout);
-    (input_height(state, width, height, layout) + u16::from(framed) + queue.len() as u16)
+    let queue = pending_queue_rows(view, width, layout);
+    (input_height(view, width, height, layout) + u16::from(framed) + queue.len() as u16)
         .clamp(1, height)
 }
 
-fn input_height(state: &TuiState, width: u16, height: u16, layout: ComposerLayout) -> u16 {
+fn input_height(view: &ComposerView<'_>, width: u16, height: u16, layout: ComposerLayout) -> u16 {
     let chrome = match (layout, height) {
         (_, 0..=2) => return 0,
         (ComposerLayout::Standard, 3..=5) | (ComposerLayout::Compact, 3..=4) => return 1,
@@ -134,18 +240,17 @@ fn input_height(state: &TuiState, width: u16, height: u16, layout: ComposerLayou
         (ComposerLayout::Compact, _) => 2,
     };
     let width = composer_textarea_width_for(width, layout).max(1);
-    let rows = input_rows(state, width) as u16;
+    let rows = input_rows(view, width) as u16;
     let rows = rows.clamp(surface::TEXTAREA_MIN_ROWS, surface::TEXTAREA_MAX_ROWS);
     (chrome + rows).min(height - 2)
 }
 
-fn input_rows(state: &TuiState, width: usize) -> usize {
-    state.assert_composer_token_invariant();
-    let mut tokens = state.composer_tokens.iter();
+fn input_rows(view: &ComposerView<'_>, width: usize) -> usize {
+    let mut tokens = view.composer_tokens.iter();
     let mut labeler = ComposerTokenLabeler::default();
     let mut rows = 1;
     let mut column = 0;
-    for ch in state.input_buffer.chars() {
+    for ch in view.input_buffer.chars() {
         let cell_width = match ch {
             '\n' => {
                 rows += 1;
@@ -254,19 +359,18 @@ pub(crate) fn compact_composer_geometry(
     }
 }
 
-fn composer_metrics_with_attachments(state: &TuiState, width: usize) -> ComposerMetrics {
-    state.assert_composer_token_invariant();
+fn composer_metrics_with_attachments(view: &ComposerView<'_>, width: usize) -> ComposerMetrics {
     let width = width.max(1);
     let mut row = 0usize;
     let mut col = 0usize;
     let mut cursor = None;
-    let mut tokens = state.composer_tokens.iter();
+    let mut tokens = view.composer_tokens.iter();
     let mut labeler = ComposerTokenLabeler::default();
     let mut byte_index = 0usize;
     let mut ended_by_exact_fill = false;
 
-    for ch in state.input_buffer.chars() {
-        if byte_index == state.input_cursor && cursor.is_none() {
+    for ch in view.input_buffer.chars() {
+        if byte_index == view.input_cursor && cursor.is_none() {
             cursor = Some(ComposerCursor { row, column: col });
         }
 
@@ -300,7 +404,7 @@ fn composer_metrics_with_attachments(state: &TuiState, width: usize) -> Composer
         }
     }
 
-    if byte_index == state.input_cursor && cursor.is_none() {
+    if byte_index == view.input_cursor && cursor.is_none() {
         cursor = Some(ComposerCursor { row, column: col });
     }
     let cursor = cursor.unwrap_or(ComposerCursor { row, column: col });
@@ -318,76 +422,83 @@ fn composer_scroll_row(metrics: ComposerMetrics, visible_rows: u16) -> usize {
         .saturating_sub(visible_rows.saturating_sub(1))
 }
 
-pub fn render_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+/// Returns the absolute terminal cursor position for IME pre-editing.
+pub fn render_view(
+    frame: &mut Frame<'_>,
+    view: &ComposerView<'_>,
+    area: Rect,
+    theme: Theme,
+) -> Option<(u16, u16)> {
     if area.is_empty() {
-        return;
+        return None;
     }
 
-    if let Some(permission) = &state.pending_permission {
-        let translator = state.translator();
-        let highlighted = state.pending_permission_choice.index();
-        let anchor = if area.height < 3 || area.width < 16 {
-            render_pending_approval_tiny(frame, permission, area, theme, &translator)
+    if let Some((permission, highlighted)) = view.pending_permission {
+        return if area.height < 3 || area.width < 16 {
+            render_pending_approval_tiny(frame, permission, area, theme, &view.translator)
         } else {
-            render_pending_approval_panel(frame, permission, highlighted, area, theme, &translator)
+            render_pending_approval_panel(
+                frame,
+                permission,
+                highlighted,
+                area,
+                theme,
+                &view.translator,
+            )
         };
-        state.composer_cursor_position = anchor;
-        return;
     }
 
-    if state.is_read_only_child_view() && state.input_buffer.is_empty() {
+    if view.read_only_child && view.input_buffer.is_empty() {
         if area.height < 4 || area.width < 16 {
-            render_child_read_only_tiny(frame, state, area, theme);
+            render_child_read_only_tiny(frame, view.child, area, theme);
         } else {
-            render_child_read_only_panel(frame, state, area, theme);
+            render_child_read_only_panel(frame, view.child, area, theme);
         }
-        return;
+        return None;
     }
 
     let mut theme = theme;
     theme.palette.user = theme.composer_accent.unwrap_or(theme.user);
     match theme.skin.composer_layout {
-        ComposerLayout::Compact => {
-            if area.height < 2 || area.width < 16 {
-                render_composer_tiny(frame, state, area, theme);
-            } else {
-                render_compact_composer(frame, state, area, theme);
-            }
+        ComposerLayout::Compact if area.height >= 2 && area.width >= 16 => {
+            render_compact_composer(frame, view, area, theme)
         }
-        ComposerLayout::Standard => {
-            if area.height < 3 || area.width < 16 {
-                render_composer_tiny(frame, state, area, theme);
-            } else {
-                render_composer_panel(frame, state, area, theme);
-            }
+        ComposerLayout::Standard if area.height >= 3 && area.width >= 16 => {
+            render_composer_panel(frame, view, area, theme)
         }
+        _ => render_composer_tiny(frame, view, area, theme),
     }
 }
 
-fn composer_prompt_emphasis(state: &TuiState) -> surface::SurfaceEmphasis {
-    if state.child_navigation_prefix || state.shell_mode {
+fn composer_prompt_emphasis(view: &ComposerView<'_>) -> surface::SurfaceEmphasis {
+    if view.child_navigation_prefix || view.shell_mode {
         surface::SurfaceEmphasis::Notice
     } else {
         surface::SurfaceEmphasis::User
     }
 }
 
-fn render_compact_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
-    let mut pending = pending_queue_rows(state, area.width, theme.skin.composer_layout);
+fn render_compact_composer(
+    frame: &mut Frame<'_>,
+    view: &ComposerView<'_>,
+    area: Rect,
+    theme: Theme,
+) -> Option<(u16, u16)> {
+    let mut pending = pending_queue_rows(view, area.width, theme.skin.composer_layout);
     pending.truncate(area.height.saturating_sub(3) as usize);
     let geometry = compact_composer_geometry(
         Rect {
             height: area.height - pending.len() as u16,
             ..area
         },
-        state.slash_panel_is_open(),
+        view.slash_panel_open,
     );
     let root_style = theme.app_style();
     frame.render_widget(Block::new().style(root_style), area);
 
     let arrow_style = surface::accent_style(
         theme,
-        composer_prompt_emphasis(state),
+        composer_prompt_emphasis(view),
         surface::SurfaceKind::Root,
     )
     .add_modifier(Modifier::BOLD);
@@ -396,10 +507,10 @@ fn render_compact_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Re
         Rect::new(area.x, area.y, 2.min(area.width), 1),
     );
 
-    let metrics = composer_metrics_with_attachments(state, geometry.textarea_area.width as usize);
+    let metrics = composer_metrics_with_attachments(view, geometry.textarea_area.width as usize);
     let scroll_row = composer_scroll_row(metrics, geometry.textarea_area.height);
     let content = Text::from(composer_inline_lines_on(
-        state,
+        view,
         geometry.textarea_area.width as usize,
         theme,
         surface::SurfaceKind::Root,
@@ -412,33 +523,35 @@ fn render_compact_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Re
         geometry.textarea_area,
     );
 
-    if state.pending_permission.is_none() && !state.dialog_is_open() {
-        render_panel_composer_cursor_on(
-            frame,
-            state,
-            metrics,
-            scroll_row,
-            geometry.textarea_area,
-            theme,
-            surface::SurfaceKind::Root,
-        );
-    }
+    let cursor = render_composer_cursor_block(
+        frame,
+        view,
+        panel_composer_cursor_area(metrics, scroll_row, geometry.textarea_area),
+        theme,
+        surface::SurfaceKind::Root,
+    );
 
     if let Some(mut metadata_area) = geometry.metadata_area {
         metadata_area.height += pending.len() as u16;
-        let metadata = prompt_metadata_lines(state, theme, surface::SurfaceKind::Root, pending);
+        let metadata = prompt_metadata_lines(view, theme, surface::SurfaceKind::Root, pending);
         frame.render_widget(Paragraph::new(metadata).style(root_style), metadata_area);
     }
+    cursor
 }
 
-fn render_composer_tiny(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+fn render_composer_tiny(
+    frame: &mut Frame<'_>,
+    view: &ComposerView<'_>,
+    area: Rect,
+    theme: Theme,
+) -> Option<(u16, u16)> {
     let compact = theme.skin.composer_layout == ComposerLayout::Compact;
     let surface_kind = if compact {
         surface::SurfaceKind::Root
     } else {
         surface::SurfaceKind::Element
     };
-    let prompt_emphasis = composer_prompt_emphasis(state);
+    let prompt_emphasis = composer_prompt_emphasis(view);
     let bar_style = if compact {
         surface::accent_style(theme, prompt_emphasis, surface::SurfaceKind::Root)
             .add_modifier(Modifier::BOLD)
@@ -448,7 +561,7 @@ fn render_composer_tiny(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect,
     let surface_style = surface::surface_style(theme, surface_kind);
 
     let inline = composer_inline_lines_on(
-        state,
+        view,
         area.width.saturating_sub(2) as usize,
         theme,
         surface_kind,
@@ -457,7 +570,7 @@ fn render_composer_tiny(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect,
     .next()
     .unwrap_or_else(|| {
         Line::from(Span::styled(
-            state.t("ui.message_placeholder"),
+            view.translator.t("ui.message_placeholder"),
             surface_style,
         ))
     });
@@ -474,36 +587,38 @@ fn render_composer_tiny(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect,
     let line = Line::from(spans);
     frame.render_widget(Paragraph::new(line).style(surface_style), area);
 
-    if state.pending_permission.is_none() && !state.dialog_is_open() {
-        render_tiny_composer_cursor_on(frame, state, area, theme, surface_kind);
-    }
+    render_composer_cursor_block(
+        frame,
+        view,
+        tiny_composer_cursor_area(view, area),
+        theme,
+        surface_kind,
+    )
 }
 
-fn pending_queue_rows(state: &TuiState, width: u16, layout: ComposerLayout) -> Vec<String> {
-    if state.pending_queue.is_empty()
-        || state.slash_panel_is_open()
-        || state.is_read_only_child_view()
-    {
+fn pending_queue_rows(view: &ComposerView<'_>, width: u16, layout: ComposerLayout) -> Vec<String> {
+    if view.pending_queue.is_empty() || view.slash_panel_open || view.read_only_child {
         return Vec::new();
     }
     let mut rows = wrap_text_to_width(
-        &state.pending_queue,
+        view.pending_queue,
         composer_textarea_width_for(width, layout).max(1),
     );
     rows.truncate(surface::TEXTAREA_MAX_ROWS as usize);
     rows
 }
 
-fn render_composer_panel(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+fn render_composer_panel(
+    frame: &mut Frame<'_>,
+    view: &ComposerView<'_>,
+    area: Rect,
+    theme: Theme,
+) -> Option<(u16, u16)> {
     let framed = theme.skin.frame_style.is_framed() && area.width >= 3 && area.height >= 3;
     let top_pad = surface::PROMPT_INNER_PAD_TOP;
 
     // Accent bar at the left edge.
-    let prompt_emphasis = if state.child_navigation_prefix || state.shell_mode {
-        surface::SurfaceEmphasis::Notice
-    } else {
-        surface::SurfaceEmphasis::User
-    };
+    let prompt_emphasis = composer_prompt_emphasis(view);
     let bar_style = surface::accent_style(theme, prompt_emphasis, surface::SurfaceKind::Root);
     render_accent_bar(frame, area, bar_style);
 
@@ -521,7 +636,7 @@ fn render_composer_panel(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
     );
     frame.render_widget(Block::new().style(element_style), surface_area);
 
-    let mut pending = pending_queue_rows(state, area.width, theme.skin.composer_layout);
+    let mut pending = pending_queue_rows(view, area.width, theme.skin.composer_layout);
     pending.truncate(area.height.saturating_sub(5 + u16::from(framed)) as usize);
 
     // Textarea area inside the element surface.
@@ -541,10 +656,10 @@ fn render_composer_panel(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
             .max(1),
     );
 
-    let metrics = composer_metrics_with_attachments(state, textarea_area.width as usize);
+    let metrics = composer_metrics_with_attachments(view, textarea_area.width as usize);
     let scroll_row = composer_scroll_row(metrics, textarea_area.height);
     let content = Text::from(composer_inline_lines(
-        state,
+        view,
         textarea_area.width as usize,
         theme,
     ));
@@ -557,15 +672,20 @@ fn render_composer_panel(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
         textarea_area,
     );
 
-    if state.pending_permission.is_none() && !state.dialog_is_open() {
-        render_panel_composer_cursor(frame, state, metrics, scroll_row, textarea_area, theme);
-    }
+    let cursor = render_composer_cursor_block(
+        frame,
+        view,
+        panel_composer_cursor_area(metrics, scroll_row, textarea_area),
+        theme,
+        surface::SurfaceKind::Element,
+    );
 
-    if !state.slash_panel_is_open() {
-        render_prompt_metadata(frame, state, area, theme, pending);
+    if !view.slash_panel_open {
+        render_prompt_metadata(frame, view, area, theme, pending);
     }
     render_prompt_cap(frame, area, theme, prompt_emphasis);
     picker::render_three_sided_frame(frame, area, theme);
+    cursor
 }
 
 pub(crate) fn render_connected_prompt_shell(
@@ -752,14 +872,19 @@ fn render_pending_approval_panel(
     Some((shell.content_area.x, shell.content_area.y))
 }
 
-fn render_child_read_only_tiny(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
+fn render_child_read_only_tiny(
+    frame: &mut Frame<'_>,
+    child: Option<ComposerChild<'_>>,
+    area: Rect,
+    theme: Theme,
+) {
     let element_style = surface::surface_style(theme, surface::SurfaceKind::Element);
     let bar_style = surface::accent_style(
         theme,
         surface::SurfaceEmphasis::Notice,
         surface::SurfaceKind::Root,
     );
-    let summary = child_read_only_primary_text(state, area.width.saturating_sub(2) as usize);
+    let summary = child_read_only_primary_text(child, area.width.saturating_sub(2) as usize);
 
     let line = Line::from(vec![
         Span::styled(surface::ACCENT_BAR_GLYPH, bar_style),
@@ -769,7 +894,12 @@ fn render_child_read_only_tiny(frame: &mut Frame<'_>, state: &TuiState, area: Re
     frame.render_widget(Paragraph::new(line).style(element_style), area);
 }
 
-fn render_child_read_only_panel(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
+fn render_child_read_only_panel(
+    frame: &mut Frame<'_>,
+    child: Option<ComposerChild<'_>>,
+    area: Rect,
+    theme: Theme,
+) {
     let emphasis = surface::SurfaceEmphasis::Notice;
     let bar_style = surface::accent_style(theme, emphasis, surface::SurfaceKind::Root);
     let symmetric_caps = area.height >= 5;
@@ -808,7 +938,7 @@ fn render_child_read_only_panel(frame: &mut Frame<'_>, state: &TuiState, area: R
             .max(1),
         surface_area.height,
     );
-    let lines = child_read_only_lines(state, theme, content_area.width as usize);
+    let lines = child_read_only_lines(child, theme);
     let line_y = content_area.y + content_area.height / 2;
     let (left_area, right_area) = if content_area.width >= 48 {
         let right_width = content_area.width.min(28);
@@ -874,14 +1004,14 @@ fn render_child_prompt_top_cap(
     }
 }
 
-fn child_read_only_lines(state: &TuiState, theme: Theme, _width: usize) -> Vec<Line<'static>> {
-    let Some(child) = state.child_view_metadata() else {
+fn child_read_only_lines(child: Option<ComposerChild<'_>>, theme: Theme) -> Vec<Line<'_>> {
+    let Some(child) = child else {
         return vec![Line::from(Span::raw("Child transcript"))];
     };
 
     let sep = theme.skin.separator_style.inline();
     let mut top = vec![
-        Span::styled(child.agent_name.clone(), muted_pending(theme)),
+        Span::styled(child.agent_name, muted_pending(theme)),
         Span::styled(sep, muted_pending(theme)),
         Span::styled(
             format!(
@@ -916,8 +1046,8 @@ fn child_read_only_lines(state: &TuiState, theme: Theme, _width: usize) -> Vec<L
     }
 }
 
-fn child_read_only_primary_text(state: &TuiState, width: usize) -> String {
-    let Some(child) = state.child_view_metadata() else {
+fn child_read_only_primary_text(child: Option<ComposerChild<'_>>, width: usize) -> String {
+    let Some(child) = child else {
         return "Child transcript".into();
     };
 
@@ -932,45 +1062,45 @@ fn child_read_only_primary_text(state: &TuiState, width: usize) -> String {
     )
 }
 
-fn composer_inline_lines(state: &TuiState, width: usize, theme: Theme) -> Vec<Line<'static>> {
-    composer_inline_lines_on(state, width, theme, surface::SurfaceKind::Element)
+fn composer_inline_lines<'a>(view: &ComposerView<'a>, width: usize, theme: Theme) -> Vec<Line<'a>> {
+    composer_inline_lines_on(view, width, theme, surface::SurfaceKind::Element)
 }
 
-fn composer_inline_lines_on(
-    state: &TuiState,
+fn composer_inline_lines_on<'a>(
+    view: &ComposerView<'a>,
     width: usize,
     theme: Theme,
     surface_kind: surface::SurfaceKind,
-) -> Vec<Line<'static>> {
-    state.assert_composer_token_invariant();
+) -> Vec<Line<'a>> {
     let width = width.max(1);
     let surface_style = surface::surface_style(theme, surface_kind);
     let placeholder_style =
         surface::muted_style(theme, surface_kind).add_modifier(Modifier::ITALIC);
-    if state.input_buffer.is_empty() && state.composer_tokens.is_empty() {
+    if view.input_buffer.is_empty() && view.composer_tokens.is_empty() {
         return vec![Line::from(Span::styled(
-            state.t("ui.message_placeholder"),
+            view.translator.t("ui.message_placeholder"),
             placeholder_style,
         ))];
     }
 
-    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut lines = vec![Vec::new()];
     let mut line_width = 0usize;
-    let mut text = String::new();
-    let mut tokens = state.composer_tokens.iter();
+    let mut start = 0;
+    let mut tokens = view.composer_tokens.iter();
     let mut labeler = ComposerTokenLabeler::default();
-    let flush_text = |lines: &mut Vec<Vec<Span<'static>>>, text: &mut String| {
-        if !text.is_empty() {
+    let flush_text = |lines: &mut Vec<Vec<Span<'a>>>, start: usize, end: usize| {
+        if start < end {
             lines
                 .last_mut()
                 .expect("composer line")
-                .push(Span::styled(std::mem::take(text), surface_style));
+                .push(Span::styled(&view.input_buffer[start..end], surface_style));
         }
     };
 
-    for ch in state.input_buffer.chars() {
+    for (index, ch) in view.input_buffer.char_indices() {
         if ch == COMPOSER_ATTACHMENT_MARKER {
-            flush_text(&mut lines, &mut text);
+            flush_text(&mut lines, start, index);
+            start = index + ch.len_utf8();
             let token = tokens.next().expect("composer marker has matching token");
             let token_text = labeler.label(token);
             let token_width = display_width(&token_text);
@@ -984,21 +1114,22 @@ fn composer_inline_lines_on(
             ));
             line_width += token_width;
         } else if ch == '\n' {
-            flush_text(&mut lines, &mut text);
+            flush_text(&mut lines, start, index);
+            start = index + ch.len_utf8();
             lines.push(Vec::new());
             line_width = 0;
         } else {
             let ch_width = display_width(&ch.to_string());
             if ch_width > 0 && line_width > 0 && line_width + ch_width > width {
-                flush_text(&mut lines, &mut text);
+                flush_text(&mut lines, start, index);
+                start = index;
                 lines.push(Vec::new());
                 line_width = 0;
             }
-            text.push(ch);
             line_width += ch_width;
         }
     }
-    flush_text(&mut lines, &mut text);
+    flush_text(&mut lines, start, view.input_buffer.len());
     if line_width >= width {
         lines.push(Vec::new());
     }
@@ -1036,14 +1167,14 @@ fn panel_composer_cursor_area(
     ))
 }
 
-fn tiny_composer_cursor_area(state: &TuiState, area: Rect) -> Option<Rect> {
+fn tiny_composer_cursor_area(view: &ComposerView<'_>, area: Rect) -> Option<Rect> {
     if area.width < 3 || area.height == 0 {
         return None;
     }
 
     // Layout is: [bar][space][content...]. Cursor starts in the content region.
     let available = area.width.saturating_sub(2) as usize;
-    let cursor = composer_metrics_with_attachments(state, available).cursor;
+    let cursor = composer_metrics_with_attachments(view, available).cursor;
     let desired_x = area
         .x
         .saturating_add(2)
@@ -1052,75 +1183,23 @@ fn tiny_composer_cursor_area(state: &TuiState, area: Rect) -> Option<Rect> {
     Some(Rect::new(desired_x.min(max_x), area.y, 1, 1))
 }
 
-fn render_tiny_composer_cursor_on(
-    frame: &mut Frame<'_>,
-    state: &mut TuiState,
-    area: Rect,
-    theme: Theme,
-    surface_kind: surface::SurfaceKind,
-) {
-    if let Some(cursor_area) = tiny_composer_cursor_area(state, area) {
-        render_composer_cursor_block(
-            frame,
-            state,
-            cursor_area,
-            theme,
-            composer_cursor_style_on(state, theme, surface_kind),
-        );
-    }
-}
-
-fn render_panel_composer_cursor(
-    frame: &mut Frame<'_>,
-    state: &mut TuiState,
-    metrics: ComposerMetrics,
-    scroll_row: usize,
-    textarea_area: Rect,
-    theme: Theme,
-) {
-    render_panel_composer_cursor_on(
-        frame,
-        state,
-        metrics,
-        scroll_row,
-        textarea_area,
-        theme,
-        surface::SurfaceKind::Element,
-    );
-}
-
-fn render_panel_composer_cursor_on(
-    frame: &mut Frame<'_>,
-    state: &mut TuiState,
-    metrics: ComposerMetrics,
-    scroll_row: usize,
-    textarea_area: Rect,
-    theme: Theme,
-    surface_kind: surface::SurfaceKind,
-) {
-    if let Some(cursor_area) = panel_composer_cursor_area(metrics, scroll_row, textarea_area) {
-        render_composer_cursor_block(
-            frame,
-            state,
-            cursor_area,
-            theme,
-            composer_cursor_style_on(state, theme, surface_kind),
-        );
-    }
-}
-
 fn render_composer_cursor_block(
     frame: &mut Frame<'_>,
-    state: &mut TuiState,
-    cursor_area: Rect,
+    view: &ComposerView<'_>,
+    cursor_area: Option<Rect>,
     theme: Theme,
-    pulse: ComposerCursorPulse,
-) {
-    let _ = theme;
-    state.composer_cursor_position = Some((cursor_area.x, cursor_area.y));
-    if let Some(cell) = frame.buffer_mut().cell_mut((cursor_area.x, cursor_area.y)) {
+    surface_kind: surface::SurfaceKind,
+) -> Option<(u16, u16)> {
+    if view.dialog_open {
+        return None;
+    }
+    let area = cursor_area?;
+    let position = (area.x, area.y);
+    if let Some(cell) = frame.buffer_mut().cell_mut(position) {
+        let pulse = composer_cursor_pulse_on(theme, view.animation_frame, surface_kind);
         cell.set_style(Style::default().bg(pulse.bg).fg(pulse.fg));
     }
+    Some(position)
 }
 
 /// Soft pulse driven by the shared tick clock. Spinner only advances on Tick now,
@@ -1128,14 +1207,6 @@ fn render_composer_cursor_block(
 #[cfg(test)]
 fn composer_cursor_pulse(theme: Theme, animation_frame: usize) -> ComposerCursorPulse {
     composer_cursor_pulse_on(theme, animation_frame, surface::SurfaceKind::Element)
-}
-
-fn composer_cursor_style_on(
-    state: &TuiState,
-    theme: Theme,
-    surface_kind: surface::SurfaceKind,
-) -> ComposerCursorPulse {
-    composer_cursor_pulse_on(theme, state.status_spinner_frame, surface_kind)
 }
 
 fn composer_cursor_pulse_on(
@@ -1236,12 +1307,12 @@ fn reasoning_effort_style(effort: &str, theme: Theme, bg: Color) -> Style {
     }
 }
 
-fn prompt_metadata_lines(
-    state: &TuiState,
+fn prompt_metadata_lines<'a>(
+    view: &ComposerView<'a>,
     theme: Theme,
     surface_kind: surface::SurfaceKind,
     pending: Vec<String>,
-) -> Vec<Line<'_>> {
+) -> Vec<Line<'a>> {
     let bg = surface::surface_bg(theme, surface_kind);
     let base_style = surface::surface_style(theme, surface_kind);
     let pending_style = Style::default()
@@ -1253,24 +1324,22 @@ fn prompt_metadata_lines(
     let dim = surface::muted_style(theme, surface_kind);
     let sep = theme.skin.separator_style.inline();
 
-    let mode = if state.pending_permission.is_some() {
-        state.t("permission.pending")
-    } else if state.shell_mode {
-        state.t("ui.shell")
-    } else if state.redact_enabled {
-        state.t("ui.redact")
+    let mode = if view.shell_mode {
+        view.translator.t("ui.shell")
+    } else if view.redact_enabled {
+        view.translator.t("ui.redact")
     } else {
-        state.t("ui.prompt")
+        view.translator.t("ui.prompt")
     };
 
     let mut spans = vec![
         Span::styled(mode, accent),
         Span::styled(sep, dim),
-        Span::styled(&state.model_label, base_style),
+        Span::styled(view.model_label, base_style),
         Span::styled(sep, dim),
-        Span::styled(provider_display_name(&state.provider_label), base_style),
+        Span::styled(provider_display_name(view.provider_label), base_style),
     ];
-    if let Some(label) = &state.reasoning_effort_label {
+    if let Some(label) = view.reasoning_effort_label {
         spans.push(Span::styled(sep, dim));
         spans.push(Span::styled(
             label,
@@ -1278,27 +1347,24 @@ fn prompt_metadata_lines(
         ));
     }
     let permission_style = Style::default()
-        .fg(theme.permission_color(&state.permission_mode_label))
+        .fg(theme.permission_color(view.permission_mode_label))
         .bg(bg)
         .add_modifier(Modifier::BOLD);
     spans.extend([
         Span::styled(sep, dim),
-        Span::styled(&state.permission_mode_label, permission_style),
+        Span::styled(view.permission_mode_label, permission_style),
     ]);
-    if state.fast_mode_enabled {
+    if let Some(tier) = view.fast_mode_tier {
         spans.push(Span::styled(sep, dim));
-        spans.push(Span::styled(
-            state.fast_mode_tier.as_deref().unwrap_or("fast"),
-            accent,
-        ));
+        spans.push(Span::styled(tier, accent));
     }
-    if let Some(client) = state.fake_client {
+    if let Some(client) = view.fake_client {
         let fake_style = Style::default()
             .fg(theme.fake)
             .bg(bg)
             .add_modifier(Modifier::BOLD);
         spans.push(Span::styled(sep, dim));
-        spans.push(Span::styled(client.as_str(), fake_style));
+        spans.push(Span::styled(client, fake_style));
     }
 
     let mut metadata = vec![Line::from(spans)];
@@ -1312,7 +1378,7 @@ fn prompt_metadata_lines(
 
 fn render_prompt_metadata(
     frame: &mut Frame<'_>,
-    state: &TuiState,
+    view: &ComposerView<'_>,
     area: Rect,
     theme: Theme,
     pending: Vec<String>,
@@ -1327,7 +1393,7 @@ fn render_prompt_metadata(
     }
 
     let element_style = surface::surface_style(theme, surface::SurfaceKind::Element);
-    let metadata = prompt_metadata_lines(state, theme, surface::SurfaceKind::Element, pending);
+    let metadata = prompt_metadata_lines(view, theme, surface::SurfaceKind::Element, pending);
 
     let metadata_area = Rect::new(
         area.x + surface::ACCENT_BAR_WIDTH + surface::PROMPT_INNER_PAD_X,

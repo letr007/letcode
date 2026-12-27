@@ -1,5 +1,5 @@
 use super::components::layout::SIDEBAR_MIN_TERMINAL_WIDTH;
-use super::components::transcript::TranscriptRenderCache;
+use super::components::transcript::{TranscriptRenderCache, TranscriptView};
 use super::help::HelpState;
 use super::measure;
 use super::skin::SkinState;
@@ -2087,8 +2087,15 @@ impl TuiState {
     }
 
     pub fn is_historian_child_view(&self) -> bool {
-        self.child_view_metadata()
-            .is_some_and(|meta| meta.agent_name == "historian")
+        self.child_presentation()
+            .is_some_and(|(agent, _)| agent == "historian")
+    }
+
+    pub(super) fn child_presentation(&self) -> Option<(&str, Option<&str>)> {
+        let TranscriptViewState::Child { agent_name, .. } = &self.transcript_view else {
+            return None;
+        };
+        Some((agent_name, self.child_timeline.as_ref()?.model.as_deref()))
     }
 
     pub fn set_historian_report_options(
@@ -2111,12 +2118,7 @@ impl TuiState {
     }
 
     pub(super) fn tool_output_is_expanded(&self, call_id: &str) -> bool {
-        if let Some(&expanded) = self.tool_output_overrides.get(call_id) {
-            return expanded;
-        }
-        self.tool_output_expanded
-            || (self.tools_display == ToolsDisplayMode::Result
-                && self.active_timeline().is_file_change(call_id))
+        TranscriptView::new(self).tool_output_is_expanded(call_id)
     }
 
     pub fn toggle_tool_output(&mut self, call_id: &str) {
@@ -2125,10 +2127,6 @@ impl TuiState {
             .insert(call_id.to_string(), expanded);
         self.invalidate_transcript_cache();
         self.last_transcript_total_rows = None;
-    }
-
-    pub fn is_reasoning_toggled(&self, uid: u64) -> bool {
-        self.reasoning_display_overrides.contains(&uid)
     }
 
     pub fn toggle_reasoning_display(&mut self, uid: u64) {
@@ -2977,7 +2975,7 @@ impl TuiState {
         };
 
         if self.slash_panel_query != query {
-            self.slash_panel_query = query;
+            query.clone_into(&mut self.slash_panel_query);
             self.slash_panel_selected = 0;
             self.slash_panel_dismissed = false;
         }

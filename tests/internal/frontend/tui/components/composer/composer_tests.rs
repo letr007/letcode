@@ -162,7 +162,7 @@ fn composer_inline_lines_wrap_wide_char_before_overflow() {
     let mut state = TuiState::default();
     state.set_input("abc你d");
 
-    let lines = composer_inline_lines(&state, 4, Theme::dark())
+    let lines = composer_inline_lines(&ComposerView::from(&state), 4, Theme::dark())
         .into_iter()
         .map(|line| {
             line.spans
@@ -180,7 +180,7 @@ fn pasted_text_token_renders_as_a_compact_chip() {
     let mut state = TuiState::default();
     state.add_composer_pasted_text("one\ntwo\nthree".into());
 
-    let rendered = composer_inline_lines(&state, 80, Theme::dark())
+    let rendered = composer_inline_lines(&ComposerView::from(&state), 80, Theme::dark())
         .into_iter()
         .flat_map(|line| line.spans)
         .map(|span| span.content.into_owned())
@@ -256,8 +256,9 @@ fn narrow_attachment_tokens_reserve_the_same_rows_as_the_renderer() {
     state.input_cursor = 2;
     state.add_composer_attachment(attachment.clone());
 
-    assert_eq!(composer_inline_lines(&state, 5, Theme::dark()).len(), 3);
-    assert_eq!(composer_metrics_with_attachments(&state, 5).row_count, 3);
+    let view = ComposerView::from(&state);
+    assert_eq!(composer_inline_lines(&view, 5, Theme::dark()).len(), 3);
+    assert_eq!(composer_metrics_with_attachments(&view, 5).row_count, 3);
     assert_eq!(measure(&state, Rect::new(0, 0, 9, 16), Theme::dark()), 7);
 }
 
@@ -268,7 +269,7 @@ fn composer_metrics_keep_cursor_at_the_inline_attachment_boundary() {
     state.add_composer_attachment(test_attachment("img-1", "clipboard"));
     state.input_cursor = "测试".len();
 
-    let metrics = composer_metrics_with_attachments(&state, 80);
+    let metrics = composer_metrics_with_attachments(&ComposerView::from(&state), 80);
     assert_eq!(metrics.cursor.row, 0);
     assert_eq!(metrics.cursor.column, display_width("测试"));
 }
@@ -281,9 +282,28 @@ fn composer_metrics_wrap_attachment_tokens_atomically() {
     state.add_composer_attachment(test_attachment("img-2", "clipboard"));
     state.input_cursor = "ab".len();
 
-    let metrics = composer_metrics_with_attachments(&state, 14);
+    let metrics = composer_metrics_with_attachments(&ComposerView::from(&state), 14);
     assert!(metrics.row_count >= 2, "{metrics:?}");
     assert_eq!(metrics.cursor, ComposerCursor { row: 0, column: 2 });
+}
+
+#[test]
+fn composer_view_returns_the_screen_cursor_to_the_caller() {
+    let mut state = TuiState::default();
+    state.set_input("界");
+    let mut view = ComposerView::from(&state);
+    let mut theme = Theme::dark();
+    theme.skin.composer_layout = ComposerLayout::Compact;
+    let area = Rect::new(5, 2, 40, 3);
+    let mut terminal = Terminal::new(TestBackend::new(50, 6)).expect("terminal");
+    terminal
+        .draw(|frame| {
+            assert_eq!(render_view(frame, &view, area, theme), Some((9, 2)));
+            view.dialog_open = true;
+            assert_eq!(render_view(frame, &view, area, theme), None);
+        })
+        .expect("draw");
+    assert_eq!(state.composer_cursor_position, None);
 }
 
 #[test]

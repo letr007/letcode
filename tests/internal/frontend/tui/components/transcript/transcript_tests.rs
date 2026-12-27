@@ -1600,6 +1600,35 @@ fn cached_visible_transcript_matches_full_transcript_window() {
 }
 
 #[test]
+fn fixed_height_tool_animation_reuses_history_geometry() {
+    let mut state = TuiState::default();
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Detailed);
+    for _ in 0..100 {
+        state
+            .timeline
+            .push_restored_message(MessageRole::Assistant, "history".into());
+    }
+    state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent::new(
+        "call-1",
+        "shell__exec",
+        "cargo check",
+    )));
+    let theme = Theme::dark();
+    let height = cached_transcript_row_count(&mut state, theme, 100);
+    let rebuilds = state.transcript_render_cache.row_count_rebuilds;
+    for frame in [1, 4, 8] {
+        state.status_spinner_frame = frame;
+        let top = height.saturating_sub(8);
+        let visible = visible_cached_transcript_lines(&mut state, theme, 100, 8, top);
+        assert_eq!(
+            visible,
+            visible_transcript_lines(&transcript_lines(&state, theme, 100), 8, top)
+        );
+        assert_eq!(state.transcript_render_cache.row_count_rebuilds, rebuilds);
+    }
+}
+
+#[test]
 fn cached_row_count_refreshes_after_timeline_mutation() {
     let mut state = TuiState::default();
     state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(

@@ -21,16 +21,16 @@ pub fn slash_commands() -> Vec<SlashCommandEntry> {
         .collect()
 }
 
-pub fn slash_query(input: &str) -> Option<String> {
+pub fn slash_query(input: &str) -> Option<&str> {
     let trimmed_start = input.trim_start();
     if !trimmed_start.starts_with('/') {
         return None;
     }
 
-    Some(trimmed_start.trim_end().to_string())
+    Some(trimmed_start.trim_end())
 }
 
-pub fn completion_query(input: &str) -> Option<String> {
+pub fn completion_query(input: &str) -> Option<&str> {
     slash_query(input)
 }
 
@@ -41,7 +41,7 @@ pub fn matching_slash_commands(input: &str) -> Vec<SlashCommandEntry> {
 
     slash_commands()
         .into_iter()
-        .filter(|entry| entry.command.starts_with(query.as_str()))
+        .filter(|entry| entry.command.starts_with(query))
         .collect()
 }
 

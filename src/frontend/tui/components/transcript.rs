@@ -38,11 +38,58 @@ use crate::frontend::tui::{
 use crate::projection::user_content::UserAttachment;
 use crate::session::subagent::try_parse_structured_subagent_result;
 
-use super::super::state::{AttachmentNumbering, AttachmentOrdinal, TuiState};
+use super::super::state::{AttachmentNumbering, AttachmentOrdinal, TextSelection, TuiState};
+use super::super::timeline::Timeline;
 use super::{
     composer::one_line_snippet, delegation_card, historian_report, reviewer_cards,
     structured_subagent, todo_card, tool_card,
 };
+
+pub struct TranscriptView<'a> {
+    pub timeline: &'a Timeline,
+    pub model_label: &'a str,
+    pub thoughts_display: ThoughtsDisplayMode,
+    pub tools_display: ToolsDisplayMode,
+    pub translator: Translator,
+    reviewer_view: bool,
+    historian_view: Option<historian_report::ReportOptions>,
+    status_spinner_frame: usize,
+    tool_output_expanded: bool,
+    tool_output_overrides: &'a std::collections::HashMap<String, bool>,
+    reasoning_toggles: &'a std::collections::HashSet<u64>,
+    terminal_bg: Option<crate::frontend::tui::terminal_bg::Rgb>,
+}
+
+impl<'a> TranscriptView<'a> {
+    pub fn new(state: &'a TuiState) -> Self {
+        let (agent, model) = state.child_presentation().unwrap_or_default();
+        Self {
+            timeline: state.active_timeline(),
+            model_label: model.unwrap_or(&state.model_label),
+            thoughts_display: state.thoughts_display,
+            tools_display: state.tools_display,
+            translator: state.translator(),
+            reviewer_view: agent == "reviewer",
+            historian_view: (agent == "historian").then_some(state.historian_report_options),
+            status_spinner_frame: state.status_spinner_frame,
+            tool_output_expanded: state.tool_output_expanded,
+            tool_output_overrides: &state.tool_output_overrides,
+            reasoning_toggles: &state.reasoning_display_overrides,
+            terminal_bg: state.terminal_background(),
+        }
+    }
+
+    pub fn tool_output_is_expanded(&self, call_id: &str) -> bool {
+        self.tool_output_overrides
+            .get(call_id)
+            .copied()
+            .unwrap_or_else(|| {
+                self.tool_output_expanded
+                    || (self.tools_display == ToolsDisplayMode::Result
+                        && self.timeline.is_file_change(call_id))
+            })
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct TranscriptRenderCache {
@@ -50,6 +97,7 @@ pub struct TranscriptRenderCache {
     theme: Option<Theme>,
     timeline_cache_id: Option<u64>,
     row_metadata_revision: Option<u64>,
+    animated_items: Vec<usize>,
     total_rows: Option<usize>,
     entries: Vec<TranscriptRenderCacheEntry>,
     row_starts: Vec<usize>,
@@ -78,6 +126,7 @@ impl TranscriptRenderCache {
         self.theme = None;
         self.timeline_cache_id = None;
         self.row_metadata_revision = None;
+        self.animated_items.clear();
         self.total_rows = None;
         self.entries.clear();
         self.row_starts.clear();
@@ -112,6 +161,7 @@ impl TranscriptRenderCache {
             self.theme = Some(theme);
             self.timeline_cache_id = Some(timeline_cache_id);
             self.row_metadata_revision = None;
+            self.animated_items.clear();
             self.total_rows = None;
             self.entries.clear();
             self.row_starts.clear();
@@ -160,6 +210,7 @@ impl TranscriptRenderCache {
     /// Invalidate row geometry while retaining item documents for incremental updates.
     pub(crate) fn invalidate_row_metadata(&mut self) {
         self.row_metadata_revision = None;
+        self.animated_items.clear();
         self.total_rows = None;
         self.row_starts.clear();
         self.row_counts.clear();
@@ -217,13 +268,20 @@ pub fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
     );
     state.last_transcript_scroll_top = scroll;
 
-    let ranges = transcript_viewport_ranges(state, visible_rows, scroll);
-    let visible_lines =
-        visible_cached_transcript_lines_with_ranges(state, theme, &ranges, visible_rows, scroll);
+    let ranges = transcript_viewport_ranges(&state.transcript_render_cache, visible_rows, scroll);
+    let visible_lines = visible_cached_transcript_lines_with_ranges(
+        &state.transcript_render_cache,
+        state.text_selection.as_ref(),
+        theme,
+        &ranges,
+        visible_rows,
+        scroll,
+    );
     let paragraph = Paragraph::new(Text::from(visible_lines)).style(theme.app_style());
 
     frame.render_widget(paragraph, content_area);
-    let visible_lines = visible_document_lines_with_ranges(state, &ranges, visible_rows);
+    let visible_lines =
+        visible_document_lines_with_ranges(&state.transcript_render_cache, &ranges, visible_rows);
     state.frame_hyperlink_cells = transcript_ratatui::collect_hyperlink_cells(
         frame.buffer_mut(),
         content_area,
@@ -274,54 +332,45 @@ pub fn transcript_row_count(state: &TuiState, theme: Theme, width: usize) -> usi
 
 #[cfg(test)]
 pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> Vec<Line<'static>> {
+    let view = &TranscriptView::new(state);
     let mut lines = Vec::new();
-    let items = state.active_timeline().items();
+    let items = view.timeline.items();
 
     if !items.is_empty() {
         lines.extend((0..surface::TRANSCRIPT_TOP_SPACER).map(|_| Line::from("")));
     }
 
     for (index, item) in items.iter().enumerate() {
-        if !timeline_item_is_visible(state, index) {
+        if !timeline_item_is_visible(view, index) {
             continue;
         }
-        if timeline_item_needs_separator_before(state, index) {
+        if timeline_item_needs_separator_before(view, index) {
             lines.push(Line::from(""));
         }
 
         let next_reasoning =
             index + 1 < items.len() && matches!(items[index + 1], TimelineItem::Reasoning(_));
         let reasoning_toggled = match item {
-            TimelineItem::Reasoning(reasoning) => state.is_reasoning_toggled(reasoning.uid),
+            TimelineItem::Reasoning(reasoning) => view.reasoning_toggles.contains(&reasoning.uid),
             _ => false,
         };
-        let child_meta = state.child_view_metadata();
-        let reviewer_view = child_meta
-            .as_ref()
-            .is_some_and(|meta| meta.agent_name == "reviewer");
-        let model_label = child_meta
-            .as_ref()
-            .and_then(|meta| meta.model.as_deref())
-            .unwrap_or(state.model_label.as_str());
         let (document, _) = render_timeline_item(
             item,
             theme,
             width,
-            state.status_spinner_frame,
-            tool_output_expanded_for_item(state, item),
-            reviewer_view,
-            state
-                .is_historian_child_view()
-                .then_some(state.historian_report_options),
-            state.thoughts_display,
+            view.status_spinner_frame,
+            tool_output_expanded_for_item(view, item),
+            view.reviewer_view,
+            view.historian_view,
+            view.thoughts_display,
             reasoning_toggled,
             next_reasoning,
-            state.tools_display,
+            view.tools_display,
             index + 1 < items.len()
-                && is_compact_tool_group_item(&items[index + 1], state.tools_display),
-            compact_tool_group_stats(items, index, state.tools_display),
+                && is_compact_tool_group_item(&items[index + 1], view.tools_display),
+            compact_tool_group_stats(items, index, view.tools_display),
             if matches!(
-                state.thoughts_display,
+                view.thoughts_display,
                 ThoughtsDisplayMode::Compact | ThoughtsDisplayMode::Result
             ) && !next_reasoning
             {
@@ -331,9 +380,9 @@ pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> 
             },
             std::time::Instant::now(),
             theme.canvas(),
-            &state.translator(),
+            &view.translator,
             None,
-            Some(model_label),
+            Some(view.model_label),
         );
         lines.extend(transcript_ratatui::document_to_ratatui(&document));
     }
@@ -351,96 +400,110 @@ fn cached_transcript_row_count_with_reflow(
     theme: Theme,
     width: usize,
 ) -> (usize, bool) {
-    let item_count = state.active_timeline().items().len();
-    if item_count == 0 {
+    let timeline = state.active_timeline();
+    if timeline.items().is_empty() {
         return (0, false);
     }
-
-    let timeline = state.active_timeline();
-    let timeline_cache_id = timeline.cache_id();
-    let mutation_revision = timeline.mutation_revision();
-    let width_changed = state
-        .transcript_render_cache
-        .prepare(width, theme, timeline_cache_id);
+    let revision = timeline.mutation_revision();
+    let id = timeline.cache_id();
+    let cache = &mut state.transcript_render_cache;
+    let width_changed = cache.prepare(width, theme, id);
+    let current_rows = cache
+        .total_rows
+        .filter(|_| cache.row_metadata_revision == Some(revision));
+    if let Some(rows) = current_rows
+        && cache.animated_items.first().is_none_or(|&index| {
+            cache.live_render_frames[index] == Some(state.status_spinner_frame)
+        })
+    {
+        return (rows, width_changed);
+    }
     if width_changed {
         state.on_timeline_changed();
     }
+    let mut cache = std::mem::take(&mut state.transcript_render_cache);
+    let view = TranscriptView::new(state);
+    let rows = match current_rows {
+        Some(rows) if refresh_animations(&view, &mut cache, theme, width) => rows,
+        _ => rebuild_rows(&view, &mut cache, theme, width),
+    };
+    state.transcript_render_cache = cache;
+    (rows, width_changed)
+}
 
-    if transcript_row_metadata_is_current(state) {
-        return (
-            state
-                .transcript_render_cache
-                .total_rows
-                .expect("current transcript row metadata has a total row count"),
-            width_changed,
-        );
-    }
+fn refresh_animations(
+    view: &TranscriptView<'_>,
+    cache: &mut TranscriptRenderCache,
+    theme: Theme,
+    width: usize,
+) -> bool {
+    let mut animated = std::mem::take(&mut cache.animated_items);
+    let mut same_heights = true;
+    animated.retain(|&index| {
+        refresh_cached_item_document(view, cache, index, theme, width);
+        same_heights &= cache.entries[index].document.lines.len() == cache.row_counts[index];
+        cache.live_render_frames[index].is_some()
+    });
+    cache.animated_items = animated;
+    same_heights
+}
 
+fn rebuild_rows(
+    view: &TranscriptView<'_>,
+    cache: &mut TranscriptRenderCache,
+    theme: Theme,
+    width: usize,
+) -> usize {
+    let items = view.timeline.items();
+    let item_count = items.len();
     #[cfg(test)]
     {
-        state.transcript_render_cache.row_count_rebuilds += 1;
+        cache.row_count_rebuilds += 1;
     }
 
-    state
-        .transcript_render_cache
+    cache
         .entries
         .resize_with(item_count, || TranscriptRenderCacheEntry {
             revision: None,
             document: Document::default(),
         });
-    state
-        .transcript_render_cache
-        .live_render_frames
-        .resize(item_count, None);
-    state
-        .transcript_render_cache
-        .reasoning_toggleable
-        .resize(item_count, false);
+    cache.live_render_frames.resize(item_count, None);
+    cache.reasoning_toggleable.resize(item_count, false);
 
+    cache.animated_items.clear();
     let mut rows = surface::TRANSCRIPT_TOP_SPACER;
-    state.transcript_render_cache.row_starts.clear();
-    state.transcript_render_cache.row_counts.clear();
+    cache.row_starts.clear();
+    cache.row_counts.clear();
     let mut previous_visible_index = None;
 
     for index in 0..item_count {
-        let (visible, separator_rows) = {
-            let items = state.active_timeline().items();
-            let visible = timeline_item_is_visible(state, index);
-            let separator_rows = if visible
-                && previous_visible_index.is_some_and(|previous| {
-                    !matches!(
-                        (&items[previous], &items[index]),
-                        (TimelineItem::Todo(_), TimelineItem::Todo(_))
-                    )
-                }) {
-                1
-            } else {
-                0
-            };
-            (visible, separator_rows)
-        };
-        rows = rows.saturating_add(separator_rows);
-        state.transcript_render_cache.row_starts.push(rows);
-        let line_count = cached_item_line_count(state, index, theme, width);
-        state.transcript_render_cache.row_counts.push(line_count);
+        let visible = timeline_item_is_visible(view, index);
+        if visible
+            && previous_visible_index.is_some_and(|previous| {
+                !matches!(
+                    (&items[previous], &items[index]),
+                    (TimelineItem::Todo(_), TimelineItem::Todo(_))
+                )
+            })
+        {
+            rows = rows.saturating_add(1);
+        }
+        cache.row_starts.push(rows);
+        refresh_cached_item_document(view, cache, index, theme, width);
+        let line_count = cache.entries[index].document.lines.len();
+        cache.row_counts.push(line_count);
         rows = rows.saturating_add(line_count);
+        if cache.live_render_frames[index].is_some() {
+            cache.animated_items.push(index);
+        }
         if visible {
             previous_visible_index = Some(index);
         }
     }
 
-    state.transcript_render_cache.entries.truncate(item_count);
-    state
-        .transcript_render_cache
-        .row_starts
-        .truncate(item_count);
-    state
-        .transcript_render_cache
-        .row_counts
-        .truncate(item_count);
-    state.transcript_render_cache.row_metadata_revision = Some(mutation_revision);
-    state.transcript_render_cache.total_rows = Some(rows);
-    (rows, width_changed)
+    cache.row_metadata_revision = Some(view.timeline.mutation_revision());
+    cache.total_rows = Some(rows);
+    rows
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -458,7 +521,7 @@ enum TranscriptViewportRange {
 }
 
 fn transcript_viewport_ranges(
-    state: &TuiState,
+    cache: &TranscriptRenderCache,
     visible_rows: u16,
     top_scroll: usize,
 ) -> Vec<TranscriptViewportRange> {
@@ -467,7 +530,7 @@ fn transcript_viewport_ranges(
         return Vec::new();
     }
 
-    let total_rows = state.transcript_render_cache.total_rows.unwrap_or(0);
+    let total_rows = cache.total_rows.unwrap_or(0);
     let start = top_scroll.min(total_rows);
     let end = start.saturating_add(visible_rows).min(total_rows);
     if start >= end {
@@ -483,16 +546,16 @@ fn transcript_viewport_ranges(
         });
     }
 
-    let items = state.active_timeline().items();
-    let first_item = state
-        .transcript_render_cache
+    let first_item = cache
         .row_starts
         .partition_point(|row_start| *row_start < start)
         .saturating_sub(1);
-    for index in first_item..items.len() {
-        let item_start = state.transcript_render_cache.row_starts[index];
-        let item_count = state.transcript_render_cache.row_counts[index];
-        let separator_rows = usize::from(timeline_item_needs_separator_before(state, index));
+    for index in first_item..cache.row_starts.len() {
+        let item_start = cache.row_starts[index];
+        let item_count = cache.row_counts[index];
+        let separator_rows = usize::from(
+            index > 0 && item_start > cache.row_starts[index - 1] + cache.row_counts[index - 1],
+        );
         let separator_start = item_start.saturating_sub(separator_rows);
         let item_end = item_start.saturating_add(item_count);
 
@@ -528,28 +591,28 @@ fn visible_cached_transcript_lines(
     visible_rows: u16,
     top_scroll: usize,
 ) -> Vec<Line<'static>> {
-    let width_changed =
-        state
-            .transcript_render_cache
-            .prepare(width, theme, state.active_timeline().cache_id());
-    if width_changed {
-        state.on_timeline_changed();
-    }
-    if !transcript_row_metadata_is_current(state) {
-        cached_transcript_row_count(state, theme, width);
-    }
-    let ranges = transcript_viewport_ranges(state, visible_rows, top_scroll);
-    visible_cached_transcript_lines_with_ranges(state, theme, &ranges, visible_rows, top_scroll)
+    cached_transcript_row_count(state, theme, width);
+    let ranges =
+        transcript_viewport_ranges(&state.transcript_render_cache, visible_rows, top_scroll);
+    visible_cached_transcript_lines_with_ranges(
+        &state.transcript_render_cache,
+        state.text_selection.as_ref(),
+        theme,
+        &ranges,
+        visible_rows,
+        top_scroll,
+    )
 }
 
 fn visible_cached_transcript_lines_with_ranges(
-    state: &mut TuiState,
+    cache: &TranscriptRenderCache,
+    selection: Option<&TextSelection>,
     theme: Theme,
     ranges: &[TranscriptViewportRange],
     visible_rows: u16,
     top_scroll: usize,
 ) -> Vec<Line<'static>> {
-    if ranges.is_empty() || state.active_timeline().items().is_empty() {
+    if ranges.is_empty() {
         return Vec::new();
     }
     let mut visible = Vec::with_capacity(visible_rows as usize);
@@ -565,7 +628,7 @@ fn visible_cached_transcript_lines_with_ranges(
                 line_end,
             } => {
                 // Slice the same document used to calculate the viewport geometry.
-                let document = &state.transcript_render_cache.entries[index].document;
+                let document = &cache.entries[index].document;
                 if line_start == 0 && line_end == document.lines.len() {
                     visible.extend(transcript_ratatui::document_to_ratatui(document));
                 } else {
@@ -580,8 +643,8 @@ fn visible_cached_transcript_lines_with_ranges(
     }
 
     // 应用选择高亮
-    if let Some(selection) = &state.text_selection {
-        apply_selection_highlight(&mut visible, selection, state, theme, top_scroll);
+    if let Some(selection) = selection {
+        apply_selection_highlight(&mut visible, selection, cache, theme, top_scroll);
     }
 
     visible
@@ -593,12 +656,13 @@ fn visible_document_lines(
     visible_rows: u16,
     top_scroll: usize,
 ) -> Vec<Option<&RenderLine<Style>>> {
-    let ranges = transcript_viewport_ranges(state, visible_rows, top_scroll);
-    visible_document_lines_with_ranges(state, &ranges, visible_rows)
+    let ranges =
+        transcript_viewport_ranges(&state.transcript_render_cache, visible_rows, top_scroll);
+    visible_document_lines_with_ranges(&state.transcript_render_cache, &ranges, visible_rows)
 }
 
 fn visible_document_lines_with_ranges<'a>(
-    state: &'a TuiState,
+    cache: &'a TranscriptRenderCache,
     ranges: &[TranscriptViewportRange],
     visible_rows: u16,
 ) -> Vec<Option<&'a RenderLine<Style>>> {
@@ -614,25 +678,13 @@ fn visible_document_lines_with_ranges<'a>(
                 line_start,
                 line_end,
             } => rows.extend(
-                state.transcript_render_cache.entries[index].document.lines[line_start..line_end]
+                cache.entries[index].document.lines[line_start..line_end]
                     .iter()
                     .map(Some),
             ),
         }
     }
     rows
-}
-
-fn transcript_row_metadata_is_current(state: &TuiState) -> bool {
-    let timeline = state.active_timeline();
-    state.transcript_render_cache.row_metadata_revision == Some(timeline.mutation_revision())
-        && state.transcript_render_cache.total_rows.is_some()
-        && state
-            .transcript_render_cache
-            .live_render_frames
-            .iter()
-            .flatten()
-            .all(|frame| *frame == state.status_spinner_frame)
 }
 
 fn tool_keeps_card(tool: &ToolView, mode: ToolsDisplayMode) -> bool {
@@ -645,16 +697,16 @@ fn is_compact_tool_group_item(item: &TimelineItem, mode: ToolsDisplayMode) -> bo
     matches!(item, TimelineItem::Tool(tool) if !tool_keeps_card(tool, mode))
 }
 
-fn timeline_item_is_visible(state: &TuiState, index: usize) -> bool {
-    let timeline = state.active_timeline();
-    if state.thoughts_display == ThoughtsDisplayMode::Result && timeline.hidden_in_result(index) {
+fn timeline_item_is_visible(view: &TranscriptView<'_>, index: usize) -> bool {
+    let timeline = view.timeline;
+    if view.thoughts_display == ThoughtsDisplayMode::Result && timeline.hidden_in_result(index) {
         return false;
     }
     let items = timeline.items();
     match &items[index] {
         TimelineItem::Reasoning(_)
             if matches!(
-                state.thoughts_display,
+                view.thoughts_display,
                 ThoughtsDisplayMode::Compact | ThoughtsDisplayMode::Result
             ) =>
         {
@@ -662,30 +714,31 @@ fn timeline_item_is_visible(state: &TuiState, index: usize) -> bool {
         }
         TimelineItem::Tool(tool)
             if matches!(
-                state.tools_display,
+                view.tools_display,
                 ToolsDisplayMode::Compact | ToolsDisplayMode::Result
             ) =>
         {
-            tool_keeps_card(tool, state.tools_display)
+            tool_keeps_card(tool, view.tools_display)
                 || !items
                     .get(index + 1)
-                    .is_some_and(|item| is_compact_tool_group_item(item, state.tools_display))
+                    .is_some_and(|item| is_compact_tool_group_item(item, view.tools_display))
         }
         _ => true,
     }
 }
 
-fn timeline_item_needs_separator_before(state: &TuiState, index: usize) -> bool {
-    if index == 0 || !timeline_item_is_visible(state, index) {
+#[cfg(test)]
+fn timeline_item_needs_separator_before(view: &TranscriptView<'_>, index: usize) -> bool {
+    if index == 0 || !timeline_item_is_visible(view, index) {
         return false;
     }
     let Some(prev_index) = (0..index)
         .rev()
-        .find(|&previous| timeline_item_is_visible(state, previous))
+        .find(|&previous| timeline_item_is_visible(view, previous))
     else {
         return false;
     };
-    let items = state.active_timeline().items();
+    let items = view.timeline.items();
     !matches!(
         (&items[prev_index], &items[index]),
         (TimelineItem::Todo(_), TimelineItem::Todo(_))
@@ -786,22 +839,14 @@ fn compact_reasoning_group_revision(
     revisions.get(start..=index)?.iter().copied().max()
 }
 
-fn tool_output_expanded_for_item(state: &TuiState, item: &TimelineItem) -> bool {
+fn tool_output_expanded_for_item(view: &TranscriptView<'_>, item: &TimelineItem) -> bool {
     match item {
-        TimelineItem::Tool(tool) => state.tool_output_is_expanded(&tool.call_id),
+        TimelineItem::Tool(tool) => view.tool_output_is_expanded(&tool.call_id),
         TimelineItem::AutoReview(decision) => {
-            state.tool_output_is_expanded(&format!("auto-review:{}", decision.call_id))
+            view.tool_output_is_expanded(&format!("auto-review:{}", decision.call_id))
         }
-        _ => state.tool_output_expanded,
+        _ => view.tool_output_expanded,
     }
-}
-
-fn cached_item_line_count(state: &mut TuiState, index: usize, theme: Theme, width: usize) -> usize {
-    refresh_cached_item_document(state, index, theme, width);
-    state.transcript_render_cache.entries[index]
-        .document
-        .lines
-        .len()
 }
 
 #[cfg(test)]
@@ -811,46 +856,30 @@ fn cached_item_lines(
     theme: Theme,
     width: usize,
 ) -> Vec<Line<'static>> {
-    refresh_cached_item_document(state, index, theme, width);
+    cached_transcript_row_count(state, theme, width);
     transcript_ratatui::document_to_ratatui(&state.transcript_render_cache.entries[index].document)
 }
 
-fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme, width: usize) {
-    if state.transcript_render_cache.entries.len() <= index {
-        state
-            .transcript_render_cache
-            .entries
-            .resize_with(index + 1, || TranscriptRenderCacheEntry {
-                revision: None,
-                document: Document::default(),
-            });
-    }
-    if state.transcript_render_cache.live_render_frames.len() <= index {
-        state
-            .transcript_render_cache
-            .live_render_frames
-            .resize(index + 1, None);
-    }
-    if state.transcript_render_cache.reasoning_toggleable.len() <= index {
-        state
-            .transcript_render_cache
-            .reasoning_toggleable
-            .resize(index + 1, false);
-    }
-
-    if !timeline_item_is_visible(state, index) {
-        state.transcript_render_cache.entries[index].revision = None;
-        state.transcript_render_cache.entries[index].document = Document::default();
-        state.transcript_render_cache.live_render_frames[index] = None;
-        state.transcript_render_cache.reasoning_toggleable[index] = false;
+fn refresh_cached_item_document(
+    view: &TranscriptView<'_>,
+    cache: &mut TranscriptRenderCache,
+    index: usize,
+    theme: Theme,
+    width: usize,
+) {
+    if !timeline_item_is_visible(view, index) {
+        cache.entries[index].revision = None;
+        cache.entries[index].document = Document::default();
+        cache.live_render_frames[index] = None;
+        cache.reasoning_toggleable[index] = false;
         return;
     }
 
     let streaming = matches!(
-        state.active_timeline().items().get(index),
+        view.timeline.items().get(index),
         Some(TimelineItem::Assistant(message)) if message.streaming
     );
-    let mut streaming_slot = state.transcript_render_cache.streaming_markdown.take();
+    let mut streaming_slot = cache.streaming_markdown.take();
     if streaming {
         let md_width = assistant_markdown_content_width(width, theme);
         let slot = streaming_slot.get_or_insert_with(|| StreamingMarkdownSlot {
@@ -869,31 +898,31 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
     }
 
     let now = std::time::Instant::now();
-    let fade_backdrop = assistant_fade::fade_backdrop(theme, state.terminal_background());
+    let fade_backdrop = assistant_fade::fade_backdrop(theme, view.terminal_bg);
     let (revision, live, item, next_reasoning, next_tool, tool_group_stats) = {
-        let timeline = state.active_timeline();
+        let timeline = view.timeline;
         let items = timeline.items();
         let revisions = timeline.item_revisions();
         let item = &items[index];
         let next_reasoning =
             index + 1 < items.len() && matches!(items[index + 1], TimelineItem::Reasoning(_));
         let next_tool = index + 1 < items.len()
-            && is_compact_tool_group_item(&items[index + 1], state.tools_display);
+            && is_compact_tool_group_item(&items[index + 1], view.tools_display);
         let grouped_tools = matches!(
-            state.tools_display,
+            view.tools_display,
             ToolsDisplayMode::Compact | ToolsDisplayMode::Result
         );
         let group_tail =
-            grouped_tools && !next_tool && is_compact_tool_group_item(item, state.tools_display);
+            grouped_tools && !next_tool && is_compact_tool_group_item(item, view.tools_display);
         let tool_group_stats = if group_tail {
-            compact_tool_group_stats(items, index, state.tools_display)
+            compact_tool_group_stats(items, index, view.tools_display)
         } else {
             tool_card::ToolGroupStats::default()
         };
         let revision = if group_tail {
-            compact_tool_group_revision(items, revisions, index, state.tools_display)
+            compact_tool_group_revision(items, revisions, index, view.tools_display)
         } else if matches!(
-            state.thoughts_display,
+            view.thoughts_display,
             ThoughtsDisplayMode::Compact | ThoughtsDisplayMode::Result
         ) && matches!(item, TimelineItem::Reasoning(_))
             && !next_reasoning
@@ -928,55 +957,45 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
             tool_group_stats,
         )
     };
-    let frame = state.status_spinner_frame;
-    if state.transcript_render_cache.entries[index].revision == revision
-        && (!live || state.transcript_render_cache.live_render_frames[index] == Some(frame))
+    let frame = view.status_spinner_frame;
+    if cache.entries[index].revision == revision
+        && cache.live_render_frames[index] == live.then_some(frame)
     {
-        state.transcript_render_cache.streaming_markdown = streaming_slot;
+        cache.streaming_markdown = streaming_slot;
         return;
     }
     let reasoning_toggled = match item {
-        TimelineItem::Reasoning(reasoning) => state.is_reasoning_toggled(reasoning.uid),
+        TimelineItem::Reasoning(reasoning) => view.reasoning_toggles.contains(&reasoning.uid),
         _ => false,
     };
-    let child_meta = state.child_view_metadata();
-    let reviewer_view = child_meta
-        .as_ref()
-        .is_some_and(|meta| meta.agent_name == "reviewer");
-    let model_label = child_meta
-        .as_ref()
-        .and_then(|meta| meta.model.as_deref())
-        .unwrap_or(state.model_label.as_str());
     let (document, reasoning_toggleable) = render_timeline_item(
         item,
         theme,
         width,
-        state.status_spinner_frame,
-        tool_output_expanded_for_item(state, item),
-        reviewer_view,
-        state
-            .is_historian_child_view()
-            .then_some(state.historian_report_options),
-        state.thoughts_display,
+        view.status_spinner_frame,
+        tool_output_expanded_for_item(view, item),
+        view.reviewer_view,
+        view.historian_view,
+        view.thoughts_display,
         reasoning_toggled,
         next_reasoning,
-        state.tools_display,
+        view.tools_display,
         next_tool,
         tool_group_stats,
         if matches!(
-            state.thoughts_display,
+            view.thoughts_display,
             ThoughtsDisplayMode::Compact | ThoughtsDisplayMode::Result
         ) && !next_reasoning
         {
-            compact_reasoning_group_elapsed_ms(state.active_timeline().items(), index)
+            compact_reasoning_group_elapsed_ms(view.timeline.items(), index)
         } else {
             None
         },
         now,
         fade_backdrop,
-        &state.translator(),
+        &view.translator,
         streaming_slot.as_mut().map(|slot| &mut slot.renderer),
-        Some(model_label),
+        Some(view.model_label),
     );
     #[cfg(test)]
     let assistant_markdown_chars = match item {
@@ -987,16 +1006,16 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
         TimelineItem::Assistant(message) => message_text(message).len(),
         _ => 0,
     };
-    state.transcript_render_cache.streaming_markdown = streaming_slot;
+    cache.streaming_markdown = streaming_slot;
     #[cfg(test)]
     {
-        state.transcript_render_cache.assistant_markdown_chars += assistant_markdown_chars;
+        cache.assistant_markdown_chars += assistant_markdown_chars;
     }
-    let entry = &mut state.transcript_render_cache.entries[index];
+    let entry = &mut cache.entries[index];
     entry.revision = revision;
     entry.document = document;
-    state.transcript_render_cache.live_render_frames[index] = live.then_some(frame);
-    state.transcript_render_cache.reasoning_toggleable[index] = reasoning_toggleable;
+    cache.live_render_frames[index] = live.then_some(frame);
+    cache.reasoning_toggleable[index] = reasoning_toggleable;
 }
 
 struct TimelineDocument {
@@ -3496,14 +3515,13 @@ fn reasoning_text_style(theme: Theme) -> ratatui::style::Style {
 fn apply_selection_highlight(
     lines: &mut [Line<'static>],
     selection: &crate::frontend::tui::state::TextSelection,
-    state: &crate::frontend::tui::state::TuiState,
+    cache: &TranscriptRenderCache,
     theme: Theme,
     scroll_offset: usize,
 ) {
     use ratatui::style::Style;
 
     let (start, end) = selection.normalize();
-    let cache = &state.transcript_render_cache;
 
     // 计算选择范围的绝对行号
     if start.item_index >= cache.row_starts().len() || end.item_index >= cache.row_starts().len() {
