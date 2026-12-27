@@ -94,3 +94,39 @@ fn utf16_surrogate_pairs_are_encoded_across_input_chunks() {
     assert!(decoder.push(0xd83d).is_empty());
     assert_eq!(decoder.push(0xde42), "🙂".as_bytes());
 }
+
+#[test]
+fn bare_lf_decodes_as_ctrl_j_while_cr_and_alt_enter_stay_distinct() {
+    assert!(
+        matches!(vt::parse_vt_chunks(&[b"\r"]).as_slice(), [Event::Key(key)] if key.code == KeyCode::Enter && key.modifiers == KeyModifiers::NONE)
+    );
+    assert!(
+        matches!(vt::parse_vt_chunks(&[b"\n"]).as_slice(), [Event::Key(key)] if key.code == KeyCode::Char('j') && key.modifiers == KeyModifiers::CONTROL)
+    );
+    assert!(
+        matches!(vt::parse_vt_chunks(&[b"\x1b\r"]).as_slice(), [Event::Key(key)] if key.code == KeyCode::Enter && key.modifiers == KeyModifiers::ALT)
+    );
+    assert!(
+        matches!(vt::parse_vt_chunks(&[b"\x1b", b"\n"]).as_slice(), [Event::Key(key)] if key.code == KeyCode::Enter && key.modifiers == KeyModifiers::ALT)
+    );
+
+    // A flushed standalone Escape must not swallow a later Ctrl+J LF.
+    let mut parser = vt::parser();
+    assert!(parser.feed(b"\x1b", true).is_empty());
+    assert!(matches!(parser.flush().as_slice(), [Event::Key(key)] if key.code == KeyCode::Esc));
+    assert!(
+        matches!(parser.feed(b"\n", false).as_slice(), [Event::Key(key)] if key.code == KeyCode::Char('j') && key.modifiers == KeyModifiers::CONTROL)
+    );
+
+    // Bare LF immediately before/after CSI and bracketed-paste boundaries stays distinct.
+    let boundary_events = vt::parse_vt_chunks(&[b"\x1b[A\n\x1b[200~p1\np2\x1b[201~\n"]);
+    assert_eq!(boundary_events.len(), 4);
+    assert!(matches!(boundary_events[0], Event::Key(key) if key.code == KeyCode::Up));
+    assert!(
+        matches!(boundary_events[1], Event::Key(key) if key.code == KeyCode::Char('j') && key.modifiers == KeyModifiers::CONTROL)
+    );
+    assert_eq!(boundary_events[2], Event::Paste("p1\np2".to_owned()));
+    assert!(
+        matches!(boundary_events[3], Event::Key(key) if key.code == KeyCode::Char('j') && key.modifiers == KeyModifiers::CONTROL)
+    );
+}

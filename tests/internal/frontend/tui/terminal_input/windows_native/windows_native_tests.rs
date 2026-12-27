@@ -255,3 +255,35 @@ fn native_records_preserve_key_mouse_and_resize_events() {
     assert_eq!(input.pending.pop_front(), Some(Event::Resize(80, 24)));
     std::mem::forget(input);
 }
+
+#[test]
+fn conpty_vt_translated_ctrl_and_alt_enter_preserve_newline_events() {
+    let mut input = test_input();
+    // Under ENABLE_VIRTUAL_TERMINAL_INPUT, ConPTY translates Ctrl+Enter / Ctrl+J
+    // to LF (0x0A) and Alt+Enter to ESC CR, while plain Enter is CR (0x0D).
+    input.process_records(&[
+        key_record(u16::from(b'\n'), 0, true, 0),
+        key_record(0x1b, 0, true, 0),
+        key_record(u16::from(b'\r'), 0, true, 0),
+        key_record(u16::from(b'\r'), 0, true, 0),
+    ]);
+    assert_eq!(
+        input.pending.pop_front(),
+        Some(Event::Key(KeyEvent::new(
+            KeyCode::Char('j'),
+            KeyModifiers::CONTROL
+        )))
+    );
+    assert_eq!(
+        input.pending.pop_front(),
+        Some(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)))
+    );
+    assert_eq!(
+        input.pending.pop_front(),
+        Some(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE
+        )))
+    );
+    assert!(input.pending.is_empty());
+}

@@ -34,7 +34,7 @@ Add any arguments before submitting the completed command.
 
 These keys apply outside dialogs, questions, approval requests, and completion lists.
 
-- `Enter` submits input. `Shift+Enter` inserts a newline.
+- `Enter` submits input. `Shift+Enter`, `Alt+Enter`, `Ctrl+Enter`, or `Ctrl+J` inserts a newline.
 - `←` / `→` move the cursor. `Backspace` / `Delete` remove text.
 - `Home` / `Ctrl+A` move to the start of the input.
 - `End` / `Ctrl+E` move to the end of the input.
@@ -50,7 +50,7 @@ These keys apply outside dialogs, questions, approval requests, and completion l
   confirmation during a running turn and quits when the main turn is idle.
 
 Terminals must report the key combination for it to work.
-In particular, some terminals cannot distinguish `Ctrl+Backspace` from `Backspace`.
+In particular, some terminals cannot distinguish `Ctrl+Backspace` from `Backspace`, and Windows ConPTY collapses `Shift+Enter` into `Enter` (use `Ctrl+Enter`, `Alt+Enter`, or `Ctrl+J` instead).
 
 **Ctrl+X shortcuts**
 

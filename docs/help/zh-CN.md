@@ -34,7 +34,7 @@ letcode
 
 输入区没有弹窗、提问、审批请求或补全列表时，适用以下按键。
 
-- `Enter` 提交输入。`Shift+Enter` 插入换行。
+- `Enter` 提交输入。`Shift+Enter`、`Alt+Enter`、`Ctrl+Enter` 或 `Ctrl+J` 插入换行。
 - `←` / `→` 移动光标。`Backspace` / `Delete` 删除文字。
 - `Home` / `Ctrl+A` 移到输入开头。
 - `End` / `Ctrl+E` 移到输入末尾。
@@ -50,7 +50,7 @@ letcode
   主回合空闲时，`Ctrl+C` 退出。
 
 终端需要能识别对应组合键。
-部分终端无法区分 `Ctrl+Backspace` 和普通退格。
+例如部分终端无法区分 `Ctrl+Backspace` 和普通退格；Windows ConPTY 下 `Shift+Enter` 会被合并为普通 `Enter`，请改用 `Ctrl+Enter`、`Alt+Enter` 或 `Ctrl+J` 换行。
 
 **Ctrl+X 快捷键**
 

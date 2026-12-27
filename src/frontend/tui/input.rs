@@ -345,7 +345,7 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
                 KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     InputAction::QuestionMoveCursorEnd
                 }
-                KeyCode::Enter => InputAction::QuestionActivate,
+                KeyCode::Enter if key.modifiers.is_empty() => InputAction::QuestionActivate,
                 KeyCode::Esc => InputAction::QuestionCancel,
                 KeyCode::Char(ch) if !has_non_shift_modifiers(key.modifiers) => {
                     InputAction::QuestionInsert(ch)
@@ -363,13 +363,14 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
             KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('K') => {
                 InputAction::QuestionPrevOption
             }
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('J') => {
+            KeyCode::Down => InputAction::QuestionNextOption,
+            KeyCode::Char('j') | KeyCode::Char('J') if !has_non_shift_modifiers(key.modifiers) => {
                 InputAction::QuestionNextOption
             }
             KeyCode::Char(ch) if ('1'..='9').contains(&ch) => {
                 InputAction::QuestionPickOption(ch as u8 - b'0')
             }
-            KeyCode::Enter => {
+            KeyCode::Enter if key.modifiers.is_empty() => {
                 if question.is_confirm_tab() {
                     InputAction::QuestionSubmit
                 } else {
@@ -396,11 +397,14 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
                 InputAction::PermissionNextOption
             }
             KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('K') => InputAction::ScrollUp,
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('J') => InputAction::ScrollDown,
+            KeyCode::Down => InputAction::ScrollDown,
+            KeyCode::Char('j') | KeyCode::Char('J') if !has_non_shift_modifiers(key.modifiers) => {
+                InputAction::ScrollDown
+            }
             KeyCode::PageUp => InputAction::ScrollPageUp,
             KeyCode::PageDown => InputAction::ScrollPageDown,
             KeyCode::End => InputAction::ScrollToBottom,
-            KeyCode::Enter => InputAction::PermissionActivate,
+            KeyCode::Enter if key.modifiers.is_empty() => InputAction::PermissionActivate,
             KeyCode::Char('y') | KeyCode::Char('Y') | KeyCode::Char('o') | KeyCode::Char('O') => {
                 InputAction::ApprovePermission
             }
@@ -489,12 +493,16 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
     }
 
     if key.modifiers.contains(KeyModifiers::ALT) {
-        return match key.code {
-            KeyCode::Right => InputAction::ChildNext,
-            KeyCode::Left => InputAction::ChildPrev,
-            KeyCode::Up => InputAction::ChildParent,
-            _ => InputAction::NoOp,
-        };
+        match key.code {
+            KeyCode::Right => return InputAction::ChildNext,
+            KeyCode::Left => return InputAction::ChildPrev,
+            KeyCode::Up => return InputAction::ChildParent,
+            KeyCode::Enter
+                if key.modifiers == KeyModifiers::ALT
+                    && !state.dialog_is_open()
+                    && !state.is_read_only_child_view() => {}
+            _ => return InputAction::NoOp,
+        }
     }
 
     if state.dialog_is_open() {
@@ -576,7 +584,12 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
         } else {
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('K') => InputAction::DialogPrev,
-                KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('J') => InputAction::DialogNext,
+                KeyCode::Down => InputAction::DialogNext,
+                KeyCode::Char('j') | KeyCode::Char('J')
+                    if !has_non_shift_modifiers(key.modifiers) =>
+                {
+                    InputAction::DialogNext
+                }
                 KeyCode::Enter => InputAction::DialogAccept,
                 KeyCode::Esc => InputAction::DialogCancel,
                 _ => InputAction::NoOp,
@@ -607,7 +620,18 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
             KeyCode::Down => InputAction::SlashPanelNext,
             KeyCode::Tab => InputAction::SlashPanelAccept,
             KeyCode::Esc => InputAction::SlashPanelDismiss,
-            KeyCode::Enter => InputAction::Submit,
+            KeyCode::Enter
+                if key.modifiers.intersects(
+                    KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT,
+                ) =>
+            {
+                InputAction::InsertNewline
+            }
+            KeyCode::Enter if key.modifiers.is_empty() => InputAction::Submit,
+            KeyCode::Enter => InputAction::NoOp,
+            KeyCode::Char('j' | 'J') if key.modifiers == KeyModifiers::CONTROL => {
+                InputAction::InsertNewline
+            }
             KeyCode::Backspace => InputAction::Backspace,
             KeyCode::Delete => InputAction::Delete,
             KeyCode::Left => InputAction::MoveCursorLeft,
@@ -662,8 +686,18 @@ pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
         KeyCode::Left => InputAction::MoveCursorLeft,
         KeyCode::Right => InputAction::MoveCursorRight,
         KeyCode::Delete => InputAction::Delete,
-        KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => InputAction::InsertNewline,
-        KeyCode::Enter => InputAction::Submit,
+        KeyCode::Enter
+            if key
+                .modifiers
+                .intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        {
+            InputAction::InsertNewline
+        }
+        KeyCode::Enter if key.modifiers.is_empty() => InputAction::Submit,
+        KeyCode::Enter => InputAction::NoOp,
+        KeyCode::Char('j' | 'J') if key.modifiers == KeyModifiers::CONTROL => {
+            InputAction::InsertNewline
+        }
         KeyCode::Backspace => InputAction::Backspace,
         KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             InputAction::MoveCursorHome
