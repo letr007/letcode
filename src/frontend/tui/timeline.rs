@@ -518,6 +518,7 @@ pub struct CompactionView {
 pub struct Timeline {
     items: Vec<TimelineItem>,
     turn_start: Option<usize>,
+    handoff_start: Option<usize>,
     result_hidden: Vec<bool>,
     last_message: Option<String>,
     revisions: Vec<u64>,
@@ -549,6 +550,7 @@ impl Default for Timeline {
         Self {
             items: Vec::new(),
             turn_start: None,
+            handoff_start: None,
             result_hidden: Vec::new(),
             last_message: None,
             revisions: Vec::new(),
@@ -682,6 +684,8 @@ impl Timeline {
             return;
         };
         let last_message = self.last_message.take();
+        // 交接会结束模型回合，但下一条通信仍可能接续尚未答复的工作。
+        self.handoff_start = completed.then_some(start);
         if !completed {
             return;
         }
@@ -705,14 +709,14 @@ impl Timeline {
         {
             return;
         }
+        self.handoff_start = None;
         message.result_text = last_message;
         self.result_hidden.resize(end, false);
         for index in start..end {
             self.result_hidden[index] = index != answer
                 && !matches!(
                     self.items[index],
-                    TimelineItem::User(_)
-                        | TimelineItem::UserShell(_)
+                    TimelineItem::UserShell(_)
                         | TimelineItem::Error(_)
                         | TimelineItem::Delegation(_)
                 );
@@ -854,10 +858,13 @@ impl Timeline {
     fn remove_item(&mut self, index: usize) {
         if index < self.items.len() {
             self.items.remove(index);
-            if let Some(start) = &mut self.turn_start
-                && index < *start
+            for start in [&mut self.turn_start, &mut self.handoff_start]
+                .into_iter()
+                .flatten()
             {
-                *start -= 1;
+                if index < *start {
+                    *start -= 1;
+                }
             }
             if index < self.result_hidden.len() {
                 self.result_hidden.remove(index);
@@ -942,8 +949,11 @@ impl Timeline {
     }
 
     pub fn push_user_message(&mut self, event: UserMessageEvent) {
-        if !event.queued {
-            self.begin_turn();
+        let prompt = !event.queued && !event.content.agent_message;
+        if event.content.agent_message && !event.queued {
+            self.turn_start = self.handoff_start.take().or(self.turn_start);
+            self.start_or_resume_turn();
+            self.last_message = None;
         }
         self.push_item(TimelineItem::User(MessageView {
             id: event.message_id,
@@ -957,6 +967,10 @@ impl Timeline {
             result_text: None,
             reveal_tail: VecDeque::new(),
         }));
+        if prompt {
+            self.handoff_start = None;
+            self.begin_turn();
+        }
     }
 
     pub(crate) fn push_restored_message(&mut self, role: MessageRole, text: String) {
@@ -1093,6 +1107,7 @@ impl Timeline {
 
         if let TimelineItem::User(message) = &mut self.items[index] {
             message.queued = false;
+            self.handoff_start = None;
             self.turn_start = Some(index + 1);
             self.last_message = None;
         }

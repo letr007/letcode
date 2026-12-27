@@ -826,3 +826,61 @@ fn restored_subagent_results_close_background_cards() {
 
     assert!(timeline.active_subagents().is_empty());
 }
+
+#[test]
+fn restored_result_carries_unanswered_work_only_into_agent_handoffs() {
+    use crate::event_store::{TurnFinalizedEvent, TurnStartedEvent};
+    let start = |turn_id| TranscriptEvent::TurnStarted(TurnStartedEvent { turn_id });
+    let finish = |turn_id| {
+        TranscriptEvent::TurnFinalized(TurnFinalizedEvent {
+            turn_id,
+            outcome: "completed".into(),
+            tool_call_count: 1,
+            continuation_count: 0,
+            write_effects: 0,
+            validation_effects: 0,
+            failed_validation_effects: 0,
+            validation_advisory_emitted: false,
+        })
+    };
+    for agent in [true, false] {
+        let content = if agent {
+            UserMessageContent::from_agent("next".into())
+        } else {
+            UserMessageContent::from("next")
+        };
+        let content = serde_json::from_value(serde_json::to_value(content).unwrap()).unwrap();
+        let timeline = timeline_from_transcript_records(&[
+            record(
+                1,
+                TranscriptEvent::UserMessage {
+                    content: "first".into(),
+                },
+            ),
+            record(2, start(1)),
+            record(
+                3,
+                TranscriptEvent::ToolCallStarted {
+                    call_id: "call".into(),
+                    name: "fs__read".into(),
+                    args: json!({"path":"file"}),
+                },
+            ),
+            record(4, finish(1)),
+            record(5, TranscriptEvent::UserMessage { content }),
+            record(6, start(2)),
+            record(
+                7,
+                TranscriptEvent::AssistantMessage {
+                    content: "answer".into(),
+                },
+            ),
+            record(8, finish(2)),
+        ]);
+        assert_eq!(timeline.items().len(), 4);
+        assert!(!timeline.hidden_in_result(0));
+        assert_eq!(timeline.hidden_in_result(1), agent);
+        assert_eq!(timeline.hidden_in_result(2), agent);
+        assert!(!timeline.hidden_in_result(3));
+    }
+}

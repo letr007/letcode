@@ -348,7 +348,7 @@ impl AgentRunner {
     pub(crate) async fn run_child_turn(&self, agent: &mut Agent, prompt: String) -> Result<String> {
         let prompt = if agent.starts_from_member_wakeup() {
             if let Some(message) = agent.take_member_message()? {
-                message
+                UserMessageContent::from_agent(message)
             } else {
                 let result = agent
                     .take_member_result()?
@@ -360,11 +360,11 @@ impl AgentRunner {
                     .await;
             }
         } else {
-            prompt
+            UserMessageContent::from(prompt)
         };
         self.run_prompt(
             agent,
-            UserMessageSubmission::new("child-stream-prompt", UserMessageContent::from(prompt)),
+            UserMessageSubmission::new("child-stream-prompt", prompt),
         )
         .await
     }
@@ -842,10 +842,9 @@ impl AgentRunner {
                 start,
             )?;
             event.message_id = Some(format!("seq-{sequence}"));
-            event.content = UserMessageContent::from(crate::session::redact::restore_session_text(
-                recorder.session_id(),
-                &message.text,
-            ));
+            event.content = UserMessageContent::from_agent(
+                crate::session::redact::restore_session_text(recorder.session_id(), &message.text),
+            );
             self.emit(SessionTransportEvent::UserMessage(event))
         })?;
         self.advance_context()

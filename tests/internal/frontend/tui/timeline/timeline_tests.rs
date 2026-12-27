@@ -1588,3 +1588,29 @@ fn a_background_completion_closes_its_run_without_a_parent_call_id() {
     );
     assert!(timeline.active_subagents().is_empty());
 }
+
+#[test]
+fn result_folds_work_across_agent_messages_and_keeps_real_prompts() {
+    use crate::projection::user_content::{UserMessageContent, UserMessageSubmission};
+    let mut timeline = Timeline::new();
+    timeline.start_or_resume_turn();
+    timeline.push_user_message(UserMessageEvent::new(
+        "[Swarm message from session_id=a to session_id=b]\n\nquoted by user",
+    ));
+    for id in ["a", "b"] {
+        timeline.push_tool_started(ToolStartedEvent::new(id, "fs__read", "read"));
+        timeline.push_user_message(UserMessageEvent::from_submission(
+            UserMessageSubmission::new(
+                id,
+                UserMessageContent::from_agent("intermediate note".into()),
+            ),
+        ));
+    }
+    assert!((0..5).all(|index| !timeline.hidden_in_result(index)));
+    timeline.push_assistant_delta(AssistantDeltaEvent::new("done"));
+    timeline.finish_turn(true);
+    assert_eq!(timeline.items().len(), 6);
+    assert!(!timeline.hidden_in_result(0));
+    assert!((1..5).all(|index| timeline.hidden_in_result(index)));
+    assert!(!timeline.hidden_in_result(5));
+}

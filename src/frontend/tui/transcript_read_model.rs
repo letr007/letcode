@@ -324,7 +324,7 @@ impl TranscriptTimelineProjection {
                 event.model_failure = *model_failure;
                 self.timeline.push_error(event);
             }
-            TranscriptEvent::TurnStarted(_) => self.timeline.begin_turn(),
+            TranscriptEvent::TurnStarted(_) => self.timeline.start_or_resume_turn(),
             TranscriptEvent::TurnInterrupted { .. } => {
                 self.timeline.finish_turn(false);
                 self.timeline.cancel_foreground_subagent_waits();

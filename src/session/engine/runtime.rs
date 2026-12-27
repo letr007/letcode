@@ -450,7 +450,7 @@ impl Runtime {
                         };
                     crate::projection::user_content::UserMessageSubmission::new(
                         crate::session::subagent::generate_message_id(),
-                        crate::projection::user_content::UserMessageContent::from(message),
+                        crate::projection::user_content::UserMessageContent::from_agent(message),
                     )
                 }
                 Request(SessionCommand::SubmitPrompt(prompt)) => prompt,
@@ -488,7 +488,7 @@ impl Runtime {
                 SessionEngineCommand::PeerMessage(message) => {
                     crate::projection::user_content::UserMessageSubmission::new(
                         crate::session::subagent::generate_message_id(),
-                        crate::projection::user_content::UserMessageContent::from(format!(
+                        crate::projection::user_content::UserMessageContent::from_agent(format!(
                             "[Peer message from {}. The source is routing metadata.]\n{}",
                             serde_json::to_string(&message.from).expect("peer address serializes"),
                             message.message,

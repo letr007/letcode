@@ -171,6 +171,8 @@ pub struct UserSkillMaterial {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct UserMessageContent {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) agent_message: bool,
     #[serde(skip_serializing)]
     pub text: String,
     #[serde(skip_serializing)]
@@ -190,6 +192,8 @@ impl<'de> Deserialize<'de> for UserMessageContent {
     {
         #[derive(Deserialize)]
         struct StructuredUserMessageContent {
+            #[serde(default)]
+            agent_message: bool,
             #[serde(default)]
             text: String,
             #[serde(default)]
@@ -217,6 +221,7 @@ impl<'de> Deserialize<'de> for UserMessageContent {
                 } else {
                     UserMessageContent::from_parts(content.parts)
                 };
+                message.agent_message = content.agent_message;
                 message.selected_skills = content.selected_skills;
                 message.skill_material = content.skill_material.unwrap_or_else(|| {
                     message
@@ -235,6 +240,13 @@ impl<'de> Deserialize<'de> for UserMessageContent {
 }
 
 impl UserMessageContent {
+    pub(crate) fn from_agent(text: String) -> Self {
+        Self {
+            agent_message: true,
+            ..Self::from(text)
+        }
+    }
+
     pub fn new(text: impl Into<String>, attachments: Vec<UserAttachment>) -> Self {
         let text = text.into();
         let mut parts = Vec::with_capacity(1 + attachments.len());
@@ -248,6 +260,7 @@ impl UserMessageContent {
                 .map(|attachment| UserMessagePart::Attachment { attachment }),
         );
         Self {
+            agent_message: false,
             text,
             attachments,
             parts,
@@ -272,6 +285,7 @@ impl UserMessageContent {
             })
             .collect();
         Self {
+            agent_message: false,
             text,
             attachments,
             parts,

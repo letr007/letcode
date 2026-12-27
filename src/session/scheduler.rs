@@ -177,7 +177,7 @@ where
         };
         agent.reload_runtime_snapshot_from_provider()?;
         user_content = agent
-            .prepare_user_content(UserMessageContent::from(message))
+            .prepare_user_content(UserMessageContent::from_agent(message))
             .await?;
         agent.begin_turn(|start| record_member(&user_content, start))?;
     }
