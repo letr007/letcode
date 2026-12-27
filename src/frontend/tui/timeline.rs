@@ -319,6 +319,16 @@ pub struct ToolView {
     pub status: ToolExecutionStatus,
 }
 
+impl ToolView {
+    pub(super) fn is_file_change(&self) -> bool {
+        use crate::tool::names::{TOOL_EDIT_APPLY_PATCH, TOOL_FS_APPEND, TOOL_FS_WRITE};
+        matches!(
+            self.name.as_str(),
+            TOOL_EDIT_APPLY_PATCH | TOOL_FS_WRITE | TOOL_FS_APPEND
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DelegationView {
     pub objective: String,
@@ -661,7 +671,10 @@ impl Timeline {
     }
 
     pub(super) fn assistant_persisted(&mut self, last_message: Option<String>) {
-        self.last_message = last_message;
+        // Tool-only batches also emit AssistantPersisted, without a new reply.
+        if last_message.is_some() {
+            self.last_message = last_message;
+        }
     }
 
     pub(super) fn finish_turn(&mut self, completed: bool) {
@@ -675,7 +688,10 @@ impl Timeline {
         let end = self.committed_len();
         let Some(answer) = (start..end).rev().find(|&index| match &self.items[index] {
             TimelineItem::Assistant(message) => !message.text.trim().is_empty(),
-            TimelineItem::Tool(_) => true,
+            TimelineItem::Tool(tool) => !matches!(
+                tool.name.as_str(),
+                crate::tool::names::TOOL_PEER_SEND | crate::tool::names::TOOL_PEER_DISCOVER
+            ),
             _ => false,
         }) else {
             return;
@@ -944,6 +960,9 @@ impl Timeline {
     }
 
     pub(crate) fn push_restored_message(&mut self, role: MessageRole, text: String) {
+        if matches!(role, MessageRole::Assistant) && !text.trim().is_empty() {
+            self.last_message = None;
+        }
         self.push_item(match role {
             MessageRole::User => TimelineItem::User(MessageView {
                 id: None,
@@ -999,6 +1018,9 @@ impl Timeline {
     }
 
     fn push_assistant_text(&mut self, event: AssistantDeltaEvent, revealed_at: Option<Instant>) {
+        if !event.delta.trim().is_empty() {
+            self.last_message = None;
+        }
         let graphemes = UnicodeSegmentation::graphemes(event.delta.as_str(), true).count() as u32;
         if let Some(index) = self.active_assistant_message_index(event.message_id.as_deref()) {
             if let TimelineItem::Assistant(message) = &mut self.items[index] {
@@ -2375,6 +2397,12 @@ impl Timeline {
             .collect::<Vec<_>>();
         active.sort_by_key(|(index, _)| *index);
         active.into_iter().map(|(_, subagent)| subagent).collect()
+    }
+
+    pub(super) fn is_file_change(&self, call_id: &str) -> bool {
+        self.find_tool_index(call_id).is_some_and(
+            |index| matches!(&self.items[index], TimelineItem::Tool(tool) if tool.is_file_change()),
+        )
     }
 
     fn find_tool_index(&self, call_id: &str) -> Option<usize> {

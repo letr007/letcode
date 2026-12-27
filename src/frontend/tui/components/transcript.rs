@@ -317,8 +317,9 @@ pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> 
             reasoning_toggled,
             next_reasoning,
             state.tools_display,
-            index + 1 < items.len() && is_compact_tool_group_item(&items[index + 1]),
-            compact_tool_group_stats(items, index),
+            index + 1 < items.len()
+                && is_compact_tool_group_item(&items[index + 1], state.tools_display),
+            compact_tool_group_stats(items, index, state.tools_display),
             if matches!(
                 state.thoughts_display,
                 ThoughtsDisplayMode::Compact | ThoughtsDisplayMode::Result
@@ -634,13 +635,14 @@ fn transcript_row_metadata_is_current(state: &TuiState) -> bool {
             .all(|frame| *frame == state.status_spinner_frame)
 }
 
-fn tool_keeps_card_in_compact_mode(tool: &ToolView) -> bool {
-    crate::agent::is_subagent_tool_name(&tool.name)
+fn tool_keeps_card(tool: &ToolView, mode: ToolsDisplayMode) -> bool {
+    (mode == ToolsDisplayMode::Result && tool.is_file_change())
+        || crate::agent::is_subagent_tool_name(&tool.name)
         || crate::agent::is_subagent_control_tool_name(&tool.name)
 }
 
-fn is_compact_tool_group_item(item: &TimelineItem) -> bool {
-    matches!(item, TimelineItem::Tool(tool) if !tool_keeps_card_in_compact_mode(tool))
+fn is_compact_tool_group_item(item: &TimelineItem, mode: ToolsDisplayMode) -> bool {
+    matches!(item, TimelineItem::Tool(tool) if !tool_keeps_card(tool, mode))
 }
 
 fn timeline_item_is_visible(state: &TuiState, index: usize) -> bool {
@@ -664,8 +666,10 @@ fn timeline_item_is_visible(state: &TuiState, index: usize) -> bool {
                 ToolsDisplayMode::Compact | ToolsDisplayMode::Result
             ) =>
         {
-            tool_keeps_card_in_compact_mode(tool)
-                || !items.get(index + 1).is_some_and(is_compact_tool_group_item)
+            tool_keeps_card(tool, state.tools_display)
+                || !items
+                    .get(index + 1)
+                    .is_some_and(|item| is_compact_tool_group_item(item, state.tools_display))
         }
         _ => true,
     }
@@ -688,13 +692,20 @@ fn timeline_item_needs_separator_before(state: &TuiState, index: usize) -> bool 
     )
 }
 
-fn compact_tool_group_stats(items: &[TimelineItem], index: usize) -> tool_card::ToolGroupStats {
-    if !items.get(index).is_some_and(is_compact_tool_group_item) {
+fn compact_tool_group_stats(
+    items: &[TimelineItem],
+    index: usize,
+    mode: ToolsDisplayMode,
+) -> tool_card::ToolGroupStats {
+    if !items
+        .get(index)
+        .is_some_and(|item| is_compact_tool_group_item(item, mode))
+    {
         return tool_card::ToolGroupStats::default();
     }
     let start = (0..index)
         .rev()
-        .take_while(|previous| is_compact_tool_group_item(&items[*previous]))
+        .take_while(|previous| is_compact_tool_group_item(&items[*previous], mode))
         .last()
         .unwrap_or(index);
     let mut stats = tool_card::ToolGroupStats::default();
@@ -743,13 +754,17 @@ fn compact_tool_group_revision(
     items: &[TimelineItem],
     revisions: &[u64],
     index: usize,
+    mode: ToolsDisplayMode,
 ) -> Option<u64> {
-    if !items.get(index).is_some_and(is_compact_tool_group_item) {
+    if !items
+        .get(index)
+        .is_some_and(|item| is_compact_tool_group_item(item, mode))
+    {
         return revisions.get(index).copied();
     }
     let start = (0..index)
         .rev()
-        .take_while(|previous| is_compact_tool_group_item(&items[*previous]))
+        .take_while(|previous| is_compact_tool_group_item(&items[*previous], mode))
         .last()
         .unwrap_or(index);
     revisions.get(start..=index)?.iter().copied().max()
@@ -772,17 +787,13 @@ fn compact_reasoning_group_revision(
 }
 
 fn tool_output_expanded_for_item(state: &TuiState, item: &TimelineItem) -> bool {
-    let key = match item {
-        TimelineItem::Tool(tool) => Some(tool.call_id.as_str()),
-        TimelineItem::AutoReview(_) => None,
-        _ => return state.tool_output_expanded,
-    };
-    let key = key.map(str::to_string).or_else(|| match item {
-        TimelineItem::AutoReview(decision) => Some(format!("auto-review:{}", decision.call_id)),
-        _ => None,
-    });
-    key.and_then(|key| state.tool_output_overrides.get(&key).copied())
-        .unwrap_or(state.tool_output_expanded)
+    match item {
+        TimelineItem::Tool(tool) => state.tool_output_is_expanded(&tool.call_id),
+        TimelineItem::AutoReview(decision) => {
+            state.tool_output_is_expanded(&format!("auto-review:{}", decision.call_id))
+        }
+        _ => state.tool_output_expanded,
+    }
 }
 
 fn cached_item_line_count(state: &mut TuiState, index: usize, theme: Theme, width: usize) -> usize {
@@ -866,18 +877,21 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
         let item = &items[index];
         let next_reasoning =
             index + 1 < items.len() && matches!(items[index + 1], TimelineItem::Reasoning(_));
-        let next_tool = index + 1 < items.len() && is_compact_tool_group_item(&items[index + 1]);
+        let next_tool = index + 1 < items.len()
+            && is_compact_tool_group_item(&items[index + 1], state.tools_display);
         let grouped_tools = matches!(
             state.tools_display,
             ToolsDisplayMode::Compact | ToolsDisplayMode::Result
         );
-        let tool_group_stats = if grouped_tools && !next_tool {
-            compact_tool_group_stats(items, index)
+        let group_tail =
+            grouped_tools && !next_tool && is_compact_tool_group_item(item, state.tools_display);
+        let tool_group_stats = if group_tail {
+            compact_tool_group_stats(items, index, state.tools_display)
         } else {
             tool_card::ToolGroupStats::default()
         };
-        let revision = if grouped_tools && is_compact_tool_group_item(item) && !next_tool {
-            compact_tool_group_revision(items, revisions, index)
+        let revision = if group_tail {
+            compact_tool_group_revision(items, revisions, index, state.tools_display)
         } else if matches!(
             state.thoughts_display,
             ThoughtsDisplayMode::Compact | ThoughtsDisplayMode::Result
@@ -888,7 +902,7 @@ fn refresh_cached_item_document(state: &mut TuiState, index: usize, theme: Theme
         } else {
             revisions.get(index).copied()
         };
-        let live = if grouped_tools && is_compact_tool_group_item(item) && !next_tool {
+        let live = if group_tail {
             tool_group_stats.active
         } else {
             matches!(
@@ -1137,7 +1151,7 @@ impl Component<Style> for TimelineItemComponent<'_> {
             }
             TimelineItem::Tool(tool) => match self.tools_display {
                 ToolsDisplayMode::Result | ToolsDisplayMode::Compact => {
-                    if tool_keeps_card_in_compact_mode(tool) {
+                    if tool_keeps_card(tool, self.tools_display) {
                         build_tool_lines(
                             &mut out,
                             tool,

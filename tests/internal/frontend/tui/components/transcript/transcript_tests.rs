@@ -1332,6 +1332,93 @@ fn result_mode_shows_compact_work_until_each_turn_has_a_final_reply() {
 }
 
 #[test]
+fn result_mode_expands_file_changes_until_the_answer_and_folds_peer_traffic() {
+    use crate::frontend::command::DisplayMode;
+    use crate::session::TurnOutcome;
+    let mut state = TuiState::default();
+    state.set_display_mode(DisplayMode::Result);
+    let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 96, 180);
+    let run = |state: &mut TuiState, name: &str, args: serde_json::Value| {
+        let call_id = format!("call-{}", state.active_timeline().items().len());
+        let mut tool = ToolStartedEvent::new(call_id.clone(), name, name);
+        tool.arguments = Some(args.to_string());
+        state.apply_event(SessionEvent::ToolStarted(tool));
+        state.apply_event(SessionEvent::ToolFinished(ToolFinishedEvent {
+            call_id,
+            name: name.into(),
+            summary: name.into(),
+            outcome: ToolOutcome::Success,
+            output: Some("{}".into()),
+        }));
+    };
+    state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new(
+        "Update config",
+    )));
+    run(&mut state, "fs__read", json!({"path":"before.toml"}));
+    run(
+        &mut state,
+        "edit__apply_patch",
+        json!({"edits":[{
+            "path":"config.toml", "find":"old_setting", "replace": format!("{}new_setting", "line\n".repeat(125))
+        }]}),
+    );
+    run(
+        &mut state,
+        "fs__write",
+        json!({"path":"report.txt", "content":"report_body"}),
+    );
+    run(
+        &mut state,
+        "fs__append",
+        json!({"path":"log.txt", "content":"log_entry"}),
+    );
+    run(&mut state, "fs__read", json!({"path":"after.toml"}));
+    let working = draw(&mut state);
+    for text in [
+        "before.toml",
+        "Patch config.toml",
+        "old_setting",
+        "new_setting",
+        "report_body",
+        "log_entry",
+        "after.toml",
+    ] {
+        assert!(working.contains(text), "missing {text}");
+    }
+    state.set_display_mode(DisplayMode::Compact);
+    assert!(!draw(&mut state).contains("Patch config.toml"));
+    state.set_display_mode(DisplayMode::Result);
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "Progress. Updated.",
+    )));
+    state.apply_event(SessionEvent::AssistantPersisted {
+        last_message: Some("Updated.".into()),
+    });
+    run(&mut state, "peer__discover", json!({}));
+    state.apply_event(SessionEvent::AssistantPersisted { last_message: None });
+    run(&mut state, "peer__send", json!({"message":"notify_peer"}));
+    state.apply_event(SessionEvent::TurnFinished {
+        outcome: TurnOutcome::Completed,
+    });
+    let done = draw(&mut state);
+    assert!(done.contains("Update config") && done.contains("Updated."));
+    for text in [
+        "Progress.",
+        "config.toml",
+        "report_body",
+        "log_entry",
+        "after.toml",
+        "peer__send",
+        "notify_peer",
+    ] {
+        assert!(!done.contains(text), "unexpected {text}");
+    }
+    state.set_display_mode(DisplayMode::Full);
+    let full = draw(&mut state);
+    assert!(full.contains("Patch config.toml") && full.contains("notify_peer"));
+}
+
+#[test]
 fn consecutive_reasoning_titles_are_separated_outside_compact_mode() {
     let start = std::time::Instant::now() - std::time::Duration::from_secs(1);
     let mut state = TuiState::default();

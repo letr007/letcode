@@ -150,9 +150,6 @@ impl TranscriptTimelineProjection {
                 }
             }
             TranscriptEvent::AssistantTurn(turn) => {
-                self.timeline.assistant_persisted(
-                    crate::projection::protocol_frames::assistant_result_override(&turn.parts),
-                );
                 for part in &turn.parts {
                     if let crate::projection::protocol_frames::AssistantPart::HostedTool(call) =
                         part
@@ -178,12 +175,19 @@ impl TranscriptTimelineProjection {
                     }
                 }
                 if let Some(content) = turn.display_text() {
+                    let has_text = !content.trim().is_empty();
                     self.timeline
                         .push_restored_message(MessageRole::Assistant, content);
+                    if has_text {
+                        self.timeline.assistant_persisted(
+                            crate::projection::protocol_frames::assistant_result_override(
+                                &turn.parts,
+                            ),
+                        );
+                    }
                 }
             }
             TranscriptEvent::AssistantMessage { content } => {
-                self.timeline.assistant_persisted(None);
                 self.timeline
                     .push_restored_message(MessageRole::Assistant, content.clone());
             }

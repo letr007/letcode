@@ -1368,6 +1368,39 @@ fn history_projection_combines_assistant_turns_and_tools() {
     let output: Value = serde_json::from_str(tool["output"].as_str().unwrap()).unwrap();
     assert_eq!(output["data"]["status"], "failed");
     assert!(!history.to_string().contains("replay-producer"));
+
+    let peer = |name: &str| {
+        AssistantPart::ToolCall(HistoryToolCall {
+            call_id: name.into(),
+            name: name.into(),
+            arguments_json: "{}".into(),
+        })
+    };
+    let TranscriptEvent::AssistantTurn(reply) = &mut records[3].event else {
+        unreachable!()
+    };
+    reply.parts.push(peer("peer__discover"));
+    records[4].sequence = 6;
+    records.insert(
+        4,
+        TranscriptRecord {
+            sequence: 5,
+            event: TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
+                parts: vec![peer("peer__send")],
+            }),
+            ..records[0].clone()
+        },
+    );
+    let history = serde_json::to_value(project_history_messages(&records)).unwrap();
+    assert_eq!(history[2]["turn_row"]["text"], "Done.");
+    assert_eq!(history[3]["turn_row"]["kind"], "process");
+
+    records.remove(3);
+    assert!(
+        project_history_messages(&records)
+            .iter()
+            .all(|message| message.turn_row.is_none())
+    );
 }
 
 #[cfg(letcode_embedded_web)]

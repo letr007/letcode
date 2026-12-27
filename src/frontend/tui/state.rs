@@ -2134,12 +2134,17 @@ impl TuiState {
         }
     }
 
+    pub(super) fn tool_output_is_expanded(&self, call_id: &str) -> bool {
+        if let Some(&expanded) = self.tool_output_overrides.get(call_id) {
+            return expanded;
+        }
+        self.tool_output_expanded
+            || (self.tools_display == ToolsDisplayMode::Result
+                && self.active_timeline().is_file_change(call_id))
+    }
+
     pub fn toggle_tool_output(&mut self, call_id: &str) {
-        let expanded = !self
-            .tool_output_overrides
-            .get(call_id)
-            .copied()
-            .unwrap_or(self.tool_output_expanded);
+        let expanded = !self.tool_output_is_expanded(call_id);
         self.tool_output_overrides
             .insert(call_id.to_string(), expanded);
         self.invalidate_transcript_cache();

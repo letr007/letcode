@@ -4227,19 +4227,23 @@ fn restore_transcript_event(
 }
 
 fn mark_turn_result(messages: &mut [HistoryMessageView], last_message: Option<String>) {
+    let is_peer =
+        |tool: &HistoryToolView| matches!(tool.name.as_str(), "peer__send" | "peer__discover");
     let Some(answer) = messages.iter().rposition(|message| {
         message.role == "assistant"
-            && (!message.text.trim().is_empty() || !message.tools.is_empty())
+            && (!message.text.trim().is_empty() || message.tools.iter().any(|tool| !is_peer(tool)))
     }) else {
         return;
     };
     let reply = &messages[answer];
-    if reply.tools.iter().any(|tool| tool.name != "web_search")
+    if reply.text.trim().is_empty()
+        || reply
+            .tools
+            .iter()
+            .any(|tool| !is_peer(tool) && tool.name != "web_search")
         || last_message
-            .as_deref()
-            .unwrap_or(&reply.text)
-            .trim()
-            .is_empty()
+            .as_ref()
+            .is_some_and(|text| text.trim().is_empty())
     {
         return;
     }
@@ -4307,14 +4311,16 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                 None => pending_reasoning = Some(content.clone()),
             },
             TranscriptEvent::AssistantTurn(turn) => {
-                last_message =
-                    crate::projection::protocol_frames::assistant_result_override(&turn.parts);
                 let fallback_reasoning = pending_reasoning.take();
                 let reasoning_text = turn.display_reasoning();
                 let reasoning = (!reasoning_text.is_empty())
                     .then_some(reasoning_text)
                     .or(fallback_reasoning);
                 let text = turn.display_text().unwrap_or_default();
+                if !text.trim().is_empty() {
+                    last_message =
+                        crate::projection::protocol_frames::assistant_result_override(&turn.parts);
+                }
                 let mut tools = Vec::new();
                 let msg_idx = messages.len();
                 for part in &turn.parts {
@@ -4361,7 +4367,9 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                 }
             }
             TranscriptEvent::AssistantMessage { content } => {
-                last_message = None;
+                if !content.trim().is_empty() {
+                    last_message = None;
+                }
                 let reasoning = pending_reasoning.take();
                 messages.push(HistoryMessageView {
                     turn_row: None,
@@ -4382,6 +4390,9 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                 calls,
                 ..
             } => {
+                if text.as_ref().is_some_and(|text| !text.trim().is_empty()) {
+                    last_message = None;
+                }
                 let fallback_reasoning = pending_reasoning.take();
                 let reasoning = reasoning_content.clone().or(fallback_reasoning);
                 let msg_idx = messages.len();

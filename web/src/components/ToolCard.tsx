@@ -953,16 +953,18 @@ function toggleDetail(
   };
 }
 
+function isFileChange(tool: ToolCardItem): boolean {
+  return tool.name === "edit__apply_patch" || tool.name === "fs__write" || tool.name === "fs__append";
+}
+
 export function ToolCard(props: {
   tool: ToolCardItem;
   onInspectSubagent?: (id: string) => void;
 }) {
-  const initialExpanded = () => {
-    const cached = toolOpenCache.get(props.tool.call_id);
-    return cached !== undefined
-      ? cached
-      : processMode() === "full" || props.tool.status === "failure";
-  };
+  const defaultExpanded = () =>
+    processMode() === "full" || props.tool.status === "failure" ||
+    (processMode() === "result" && isFileChange(props.tool));
+  const initialExpanded = () => toolOpenCache.get(props.tool.call_id) ?? defaultExpanded();
   const [expanded, setExpanded] = createSignal(initialExpanded());
   const [detailHidden, setDetailHidden] = createSignal(!initialExpanded());
   const entering = toolEntrance(props.tool);
@@ -987,9 +989,9 @@ export function ToolCard(props: {
   createEffect(
     on(
       processMode,
-      (mode) => {
+      () => {
         toolOpenCache.delete(props.tool.call_id);
-        const open = mode === "full" || props.tool.status === "failure";
+        const open = defaultExpanded();
         motion.animation?.cancel();
         motion.animation = undefined;
         setExpanded(open);
@@ -1359,7 +1361,8 @@ export function ToolList(props: {
 }) {
   return (
     <Show
-      when={(processMode() === "compact" || processMode() === "result") && props.tools.length > 1}
+      when={props.tools.length > 1 && (processMode() === "compact" ||
+        (processMode() === "result" && !props.tools.some(isFileChange)))}
       fallback={
         <div class="space-y-1.5">
           <For each={props.tools}>

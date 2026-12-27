@@ -419,9 +419,10 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, comple
     };
     if (!existing) s.messages.push(message);
     turn.push(message);
-    if (message.tools.length || message.text.trim()) {
+    const otherTools = message.tools.filter(({ name }) => name !== "peer__send" && name !== "peer__discover");
+    if (otherTools.length || message.text.trim()) {
       lastMessage = step.last_message ?? undefined;
-      answer = message.tools.every((tool) => tool.name === "web_search") && (lastMessage ?? message.text).trim()
+      answer = otherTools.every((tool) => tool.name === "web_search") && (lastMessage ?? message.text).trim()
         ? message
         : undefined;
     }

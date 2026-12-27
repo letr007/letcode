@@ -1438,6 +1438,35 @@ test("a hosted web search promotes the assistant reply while preserving the tool
   assert.equal(calls[0].arguments, args);
 });
 
+test("result mode keeps the final reply across peer calls only on completion", () => {
+  const source = latestSource();
+  let seq = 100;
+  const emit = (type, payload = {}) => source.emit(type, { seq: ++seq, session_id: "A", type, payload });
+  const call = (name) => {
+    const tool = { call_id: `call-${seq}`, name, summary: name };
+    emit("tool_pending", tool);
+    emit("tool_started", tool);
+    emit("tool_finished", { ...tool, outcome: "success" });
+  };
+  for (const [outcome, last_message, tail, expected] of [
+    ["completed", "Done.", "peer__send", ["process", "answer", "process"]],
+    ["completed", "", "peer__send", [undefined, undefined, undefined]],
+    ["completed", "Done.", "fs__read", [undefined, undefined, undefined]],
+    ["interrupted", "Done.", "peer__send", [undefined, undefined, undefined]],
+  ]) {
+    emit("turn_started");
+    call("edit__apply_patch");
+    emit("assistant_delta", { delta: "Reading. Done." });
+    call("peer__discover");
+    emit("assistant_persisted", { message_id: `seq-${seq}`, last_message });
+    call(tail);
+    emit("turn_finished", { outcome });
+    const rows = app.store.messages.slice(-3);
+    assert.deepEqual(rows.map((row) => row.turn_row?.kind), expected);
+    if (expected[1]) assert.equal(rows[1].turn_row.text, "Done.");
+  }
+});
+
 test("shell stays between the same model steps through output and turn completion", () => {
   const source = latestSource();
   let seq = 100;
