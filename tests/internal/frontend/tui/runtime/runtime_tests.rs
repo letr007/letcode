@@ -10479,3 +10479,63 @@ fn terminal_status_follows_turn_outcomes_blocking_precedence_and_session_resets(
     });
     assert_eq!(runtime.terminal_status(), TerminalStatus::Idle);
 }
+
+#[test]
+fn dragging_the_divider_saves_the_release_width_and_snap_keeps_it_for_reopening() {
+    use crossterm::event::{
+        MouseButton::Left,
+        MouseEvent,
+        MouseEventKind::{Down, Drag, Up},
+    };
+    let mut runtime = runtime();
+    let dir = tempfile::tempdir().unwrap();
+    runtime.preferences_dir = dir.path().to_path_buf();
+    let mut terminal = Terminal::new(TestBackend::new(160, 30)).unwrap();
+    let draw = |runtime: &mut TuiRuntime, terminal: &mut Terminal<TestBackend>| {
+        terminal
+            .draw(|frame| render::render(frame, runtime.state_mut()))
+            .unwrap();
+    };
+    let mouse = |runtime: &mut TuiRuntime, kind, column| {
+        let action = map_mouse_event(
+            runtime.state(),
+            MouseEvent {
+                kind,
+                column,
+                row: 10,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(matches!(action, InputAction::ResizePanel(_)));
+        runtime.handle_input_action(action).unwrap();
+    };
+    draw(&mut runtime, &mut terminal);
+    mouse(&mut runtime, Down(Left), 118);
+    mouse(&mut runtime, Drag(Left), 107);
+    draw(&mut runtime, &mut terminal);
+    assert_eq!(runtime.state().skin.sidebar.bounds().width, 53);
+    assert_eq!(TuiPreferences::load_from_dir(dir.path()).sidebar_size, None);
+    mouse(&mut runtime, Up(Left), 109);
+    draw(&mut runtime, &mut terminal);
+    assert_eq!(runtime.state().skin.sidebar.bounds().width, 51);
+    let size = TuiPreferences::load_from_dir(dir.path())
+        .sidebar_size
+        .unwrap();
+    mouse(&mut runtime, Down(Left), 109);
+    mouse(&mut runtime, Up(Left), 157);
+    let saved = TuiPreferences::load_from_dir(dir.path());
+    assert!(saved.sidebar_hidden);
+    assert_eq!(saved.sidebar_size, Some(size));
+    let mut restored = TuiState::default();
+    restored.set_sidebar_preference(saved.sidebar_hidden, saved.sidebar_forced_open);
+    restored.skin.panel.preferred = saved.sidebar_size;
+    *runtime.state_mut() = restored;
+    draw(&mut runtime, &mut terminal);
+    mouse(&mut runtime, Down(Left), 159);
+    mouse(&mut runtime, Drag(Left), 115);
+    mouse(&mut runtime, Up(Left), 119);
+    draw(&mut runtime, &mut terminal);
+    assert_eq!(runtime.state().skin.sidebar.bounds().width, 41);
+    assert!(!TuiPreferences::load_from_dir(dir.path()).sidebar_hidden);
+    assert!(!runtime.state().selection_in_progress);
+}

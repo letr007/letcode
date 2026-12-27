@@ -289,6 +289,8 @@ letcode 把指令 markdown 载入 agent prompt：
 
 ## 主题
 
+侧栏至少需要 126 列。按 `Ctrl+X` 再按 `B` 切换侧栏，或拖动分隔线调整宽度。拖到边缘松手可收起，从边缘向内拖可重新展开。双击分隔线恢复当前骨架的默认宽度。宽度随窗口比例调整，偏好自动保存在 `tui-preferences.json` 中。
+
 自定义 TUI 主题路径为 `~/.config/letcode/themes/<id>.toml`。
 
 - 文件名 stem 即主题 `id`，由小写 ASCII 字母、数字、`-` 和 `_` 组成。

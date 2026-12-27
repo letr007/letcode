@@ -86,6 +86,7 @@ pub enum InputAction {
     ClearSelection,
     CycleReasoningEffort,
     ToggleSidebar,
+    ResizePanel(skin::panel::PanelAction),
     ShowModel,
     ShowPermission,
     ShowReasoning,
@@ -856,6 +857,11 @@ pub fn map_mouse_event(state: &TuiState, mouse: MouseEvent) -> InputAction {
         };
     }
 
+    if state.sidebar_allowed(state.last_terminal_width)
+        && let Some(action) = state.skin.panel.mouse_action(mouse)
+    {
+        return InputAction::ResizePanel(action);
+    }
     if let Some(action) = skin::mouse_action(state, mouse) {
         return InputAction::Skin(action);
     }

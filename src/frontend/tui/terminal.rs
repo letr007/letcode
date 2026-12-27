@@ -6,7 +6,8 @@ use crossterm::event::{
 };
 #[cfg(not(windows))]
 use crossterm::event::{
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableFocusChange, EnableFocusChange, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, SetTitle, disable_raw_mode, enable_raw_mode,
@@ -119,6 +120,8 @@ impl TerminalGuard {
 
         crossterm::execute!(io::stdout(), EnableMouseCapture)?;
         guard.init_bits |= MOUSE_CAPTURE_BIT;
+        #[cfg(not(windows))]
+        crossterm::execute!(io::stdout(), EnableFocusChange)?;
 
         crossterm::execute!(io::stdout(), EnableBracketedPaste)?;
         guard.init_bits |= BRACKETED_PASTE_BIT;
@@ -142,6 +145,8 @@ impl Drop for TerminalGuard {
             // 禁用鼠标移动跟踪
             let _ = write!(io::stdout(), "\x1b[?1003l");
             let _ = io::stdout().flush();
+            #[cfg(not(windows))]
+            let _ = crossterm::execute!(io::stdout(), DisableFocusChange);
             let _ = crossterm::execute!(io::stdout(), DisableMouseCapture);
         }
 

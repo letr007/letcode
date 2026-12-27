@@ -15,17 +15,39 @@ impl Workspace {
         area: Rect,
         theme: Theme,
     ) {
+        self.render_at(frame, state, area, theme, std::time::Instant::now());
+    }
+
+    pub(super) fn render_at(
+        self,
+        frame: &mut Frame<'_>,
+        state: &mut TuiState,
+        area: Rect,
+        theme: Theme,
+        now: std::time::Instant,
+    ) {
+        let (default_width, min_height) = match self.page {
+            Page::Standard => (layout::SIDEBAR_WIDTH, 2),
+            Page::Folio => (folio::MARGIN_WIDTH, folio::MIN_HEIGHT),
+        };
+        let width = if state.sidebar_allowed(area.width) && area.height >= min_height {
+            let open = state.sidebar_visible(area.width);
+            state
+                .skin
+                .panel
+                .layout(area, self.sidebar, default_width, open, now)
+        } else {
+            state.skin.panel.suspend();
+            0
+        };
+        let regions = layout::split_sidebar_layout(area, width, self.sidebar);
         match self.page {
             Page::Standard => {
-                let regions = layout::split_sidebar_layout(
-                    area,
-                    state.sidebar_available(area.width),
-                    self.sidebar,
-                );
-                self.render_page(frame, state, area, theme, regions, footer::render_footer);
+                self.render_page(frame, state, area, theme, regions, footer::render_footer)
             }
-            Page::Folio => folio::render(frame, state, area, theme),
+            Page::Folio => folio::render(frame, state, area, theme, regions),
         }
+        state.skin.panel.draw_divider(frame, theme);
     }
 
     pub(super) fn render_page(
@@ -61,7 +83,15 @@ impl Workspace {
             render_transcript_toast(frame, state, workspace, theme);
         }
         if let Some(sidebar_area) = regions.sidebar {
-            sidebar::render_sidebar(frame, state, sidebar_area, theme);
+            if sidebar_area.width < 12 {
+                frame.render_widget(
+                    ratatui::widgets::Block::new()
+                        .style(ratatui::style::Style::default().bg(theme.element_bg)),
+                    sidebar_area,
+                );
+            } else {
+                sidebar::render_sidebar(frame, state, sidebar_area, theme);
+            }
         }
         dialog::render_dialog(frame, state, area, theme);
     }

@@ -11,6 +11,7 @@ use crate::frontend::tui::{
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkinState {
     pub sidebar: Sidebar,
+    pub panel: super::panel::Panel,
     pub(super) folio: super::folio::Margin,
     pub welcome_logo: Rect,
     pub welcome_intro_started_at: Option<Instant>,

@@ -165,7 +165,7 @@ fn sidebar_columns_do_not_render_workspace_content() {
     let rows = draw_rows(&mut state, width, height);
     let sidebar = layout::split_sidebar_layout(
         Rect::new(0, 0, width, height),
-        true,
+        layout::SIDEBAR_WIDTH,
         layout::SidebarSide::Right,
     )
     .sidebar
@@ -213,7 +213,7 @@ fn sidebar_columns_do_not_expose_transcript_hits() {
     draw_rows(&mut state, width, height);
     let sidebar = layout::split_sidebar_layout(
         Rect::new(0, 0, width, height),
-        true,
+        layout::SIDEBAR_WIDTH,
         layout::SidebarSide::Right,
     )
     .sidebar

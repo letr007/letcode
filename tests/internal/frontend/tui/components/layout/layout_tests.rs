@@ -2,12 +2,12 @@ use super::*;
 
 #[test]
 fn sidebar_layout_splits_wide_and_overlays_narrow_workspaces() {
-    let wide = split_sidebar_layout(Rect::new(0, 0, 160, 30), true, SidebarSide::Right);
+    let wide = split_sidebar_layout(Rect::new(0, 0, 160, 30), SIDEBAR_WIDTH, SidebarSide::Right);
     assert_eq!(wide.main.width, 118);
     assert_eq!(wide.sidebar.expect("sidebar").width, 42);
     assert!(!wide.overlay);
 
-    let narrow = split_sidebar_layout(Rect::new(0, 0, 100, 30), true, SidebarSide::Right);
+    let narrow = split_sidebar_layout(Rect::new(0, 0, 100, 30), SIDEBAR_WIDTH, SidebarSide::Right);
     assert_eq!(narrow.main.width, 100);
     assert_eq!(narrow.sidebar.expect("sidebar").x, 58);
     assert!(narrow.overlay);

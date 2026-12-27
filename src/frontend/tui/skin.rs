@@ -1,5 +1,6 @@
 mod folio;
 mod interaction;
+pub(crate) mod panel;
 mod style;
 mod workspace;
 

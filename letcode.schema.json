@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/letr007/letcode/main/letcode.schema.json",
   "title": "letcode configuration",
-  "description": "Configuration for ~/.config/letcode/letcode.toml. Unknown keys are rejected at every level. TUI skin and palette belong in separate themes/<id>.toml files.",
+  "description": "Configuration for ~/.config/letcode/letcode.toml. Unknown keys are rejected at every level. TUI skin and palette belong in separate themes/<id>.toml files. Sidebar size is saved automatically in tui-preferences.json.",
   "type": "object",
   "additionalProperties": false,
   "required": ["config_version", "providers"],

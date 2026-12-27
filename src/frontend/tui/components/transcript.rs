@@ -94,6 +94,8 @@ impl<'a> TranscriptView<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct TranscriptRenderCache {
     width: Option<usize>,
+    viewport: Rect,
+    panel_in_motion: bool,
     theme: Option<Theme>,
     timeline_cache_id: Option<u64>,
     row_metadata_revision: Option<u64>,
@@ -123,6 +125,8 @@ struct StreamingMarkdownSlot {
 impl TranscriptRenderCache {
     pub fn clear(&mut self) {
         self.width = None;
+        self.viewport = Rect::default();
+        self.panel_in_motion = false;
         self.theme = None;
         self.timeline_cache_id = None;
         self.row_metadata_revision = None;
@@ -139,6 +143,8 @@ impl TranscriptRenderCache {
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.width.is_none()
+            && self.viewport.is_empty()
+            && !self.panel_in_motion
             && self.theme.is_none()
             && self.timeline_cache_id.is_none()
             && self.row_metadata_revision.is_none()
@@ -157,20 +163,33 @@ impl TranscriptRenderCache {
             || self.theme != Some(theme)
             || self.timeline_cache_id != Some(timeline_cache_id)
         {
+            self.clear();
             self.width = Some(width);
             self.theme = Some(theme);
             self.timeline_cache_id = Some(timeline_cache_id);
-            self.row_metadata_revision = None;
-            self.animated_items.clear();
-            self.total_rows = None;
-            self.entries.clear();
-            self.row_starts.clear();
-            self.row_counts.clear();
-            self.live_render_frames.clear();
-            self.reasoning_toggleable.clear();
-            self.streaming_markdown = None;
         }
         width_changed
+    }
+
+    fn reading_anchor(&self, scroll_from_bottom: usize) -> Option<(usize, usize, usize)> {
+        let top = crate::frontend::tui::measure::resolved_scroll_offset(
+            self.total_rows?,
+            self.viewport.height,
+            scroll_from_bottom,
+            false,
+        );
+        transcript_viewport_ranges(self, self.viewport.height, top)
+            .into_iter()
+            .find_map(|range| match range {
+                TranscriptViewportRange::Item {
+                    index, line_start, ..
+                } => Some((
+                    index,
+                    line_start,
+                    self.row_starts[index].saturating_sub(top),
+                )),
+                _ => None,
+            })
     }
 
     /// 获取缓存条目的引用（用于文本选择）
@@ -233,6 +252,17 @@ pub struct TranscriptRenderCacheEntry {
 }
 
 pub fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+    let panel_in_motion = state.skin.panel.in_motion();
+    render_transcript_with_motion(frame, state, area, theme, panel_in_motion);
+}
+
+fn render_transcript_with_motion(
+    frame: &mut Frame<'_>,
+    state: &mut TuiState,
+    area: Rect,
+    theme: Theme,
+    panel_in_motion: bool,
+) {
     if area.is_empty() {
         return;
     }
@@ -256,10 +286,37 @@ pub fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
     state.last_transcript_area = content_area;
     state.last_scrollbar_area = scrollbar_area.unwrap_or_default();
 
-    let width = content_area.width.max(1) as usize;
+    let cache = &state.transcript_render_cache;
+    let panel_resize = (panel_in_motion || cache.panel_in_motion)
+        && cache.theme == Some(theme)
+        && cache.timeline_cache_id == Some(state.active_timeline().cache_id());
+    let width = cache
+        .width
+        .filter(|_| panel_resize && panel_in_motion)
+        .unwrap_or(usize::from(content_area.width));
+    let visible_rows = content_area.height;
+    let anchor = if panel_resize
+        && !state.auto_scroll
+        && (cache.width != Some(width) || cache.viewport.height != visible_rows)
+    {
+        cache.reading_anchor(state.transcript_scroll)
+    } else {
+        None
+    };
+    if panel_resize && cache.viewport != content_area {
+        state.on_timeline_changed();
+    }
     let (total_rows, width_reflowed) = cached_transcript_row_count_with_reflow(state, theme, width);
     state.sync_transcript_viewport_rows_with_reflow(total_rows, width_reflowed);
-    let visible_rows = content_area.height;
+    let cache = &mut state.transcript_render_cache;
+    cache.viewport = content_area;
+    cache.panel_in_motion = panel_in_motion;
+    if let Some((index, line, leading_rows)) = anchor
+        && let Some(last_line) = cache.row_counts.get(index).and_then(|n| n.checked_sub(1))
+    {
+        let top = cache.row_starts[index] + line.min(last_line);
+        state.scroll_transcript_to_top_row(top.saturating_sub(leading_rows));
+    }
     let scroll = crate::frontend::tui::measure::resolved_scroll_offset(
         total_rows,
         visible_rows,

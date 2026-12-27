@@ -36,7 +36,8 @@ pub(super) const SKIN: Skin = Skin {
     ..Skin::DEFAULT
 };
 
-const MARGIN_WIDTH: u16 = 34;
+pub(super) const MARGIN_WIDTH: u16 = 34;
+pub(super) const MIN_HEIGHT: u16 = 18;
 const TAB_ROWS: u16 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -73,15 +74,16 @@ fn tasks(state: &TuiState) -> &[TodoItem] {
     state.latest_todo.as_ref().map_or(&[], |todo| &todo.items)
 }
 
-pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
-    let has_margin = state.sidebar_available(area.width) && area.height >= 18;
-    let mut regions = SidebarLayout {
-        main: area,
-        sidebar: None,
-        overlay: false,
-    };
-    if has_margin {
-        draw_margin(frame, state, &mut regions, theme);
+pub(super) fn render(
+    frame: &mut Frame<'_>,
+    state: &mut TuiState,
+    area: Rect,
+    theme: Theme,
+    mut regions: SidebarLayout,
+) {
+    let has_margin = regions.sidebar.is_some();
+    if let Some(margin) = regions.sidebar.take() {
+        draw_margin(frame, state, margin, &mut regions, theme);
     }
     theme.skin.workspace.render_page(
         frame,
@@ -98,30 +100,24 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, th
 fn draw_margin(
     frame: &mut Frame<'_>,
     state: &mut TuiState,
+    margin: Rect,
     regions: &mut SidebarLayout,
     theme: Theme,
 ) {
-    let area = regions.main;
-    regions.main.width -= MARGIN_WIDTH;
-    let margin_x = match theme.skin.workspace.sidebar {
-        SidebarSide::Left => {
-            regions.main.x += MARGIN_WIDTH;
-            area.x
-        }
-        SidebarSide::Right => regions.main.right(),
-    };
-    let margin = Rect::new(margin_x, area.y, MARGIN_WIDTH, area.height);
     let tab = Rect {
         height: TAB_ROWS,
         ..margin
     };
-    state.skin.folio.tab = tab;
     let details = state.skin.folio.details;
     let paper = theme.palette;
     frame.render_widget(
         Block::new().style(Style::default().bg(paper.element_bg)),
         margin,
     );
+    if margin.width < 12 {
+        return;
+    }
+    state.skin.folio.tab = tab;
     draw_tab(frame, tab, details, state.t("sidebar.title"), paper);
     let body = Rect::new(
         margin.x,
@@ -159,6 +155,9 @@ fn draw_tab(frame: &mut Frame<'_>, area: Rect, details: bool, title: String, p: 
         Line::styled(mark, if details { quiet } else { emphasis }),
         row,
     );
+    if row.width < 21 {
+        return;
+    }
     let title = if details {
         title
     } else {

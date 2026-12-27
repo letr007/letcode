@@ -40,6 +40,8 @@ pub struct TuiPreferences {
     pub sidebar_hidden: bool,
     #[serde(default)]
     pub sidebar_forced_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_size: Option<super::skin::panel::PanelSize>,
     #[serde(default = "default_theme_id")]
     pub theme: String,
     #[serde(default)]
@@ -61,6 +63,7 @@ impl Default for TuiPreferences {
             transcript_scrollbar_visible: default_transcript_scrollbar_visible(),
             sidebar_hidden: false,
             sidebar_forced_open: false,
+            sidebar_size: None,
             theme: default_theme_id(),
             display: DisplayMode::default(),
             thoughts_display: ThoughtsDisplayMode::default(),

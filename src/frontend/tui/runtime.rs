@@ -544,7 +544,8 @@ fn process_terminal_event(
                 command_dispatch::dispatch_command(runtime, command, ingress, false);
             }
         }
-        Event::Resize(_, _) | Event::FocusGained | Event::FocusLost => {}
+        Event::Resize(_, _) | Event::FocusLost => runtime.state.skin.panel.suspend(),
+        Event::FocusGained => {}
     }
     Ok(())
 }
@@ -1828,6 +1829,13 @@ impl TuiRuntime {
                     .apply(action, self.state.session_id.as_deref())
                 {
                     self.copy_to_clipboard(text, copied_key);
+                }
+                Ok(None)
+            }
+            InputAction::ResizePanel(action) => {
+                if let Some(open) = self.state.skin.panel.apply(action, Instant::now()) {
+                    self.state.set_sidebar_preference(!open, open);
+                    self.persist_sidebar_preference();
                 }
                 Ok(None)
             }
@@ -3170,6 +3178,7 @@ impl TuiRuntime {
         if let Err(error) = TuiPreferences::update_in_dir(&self.preferences_dir, |prefs| {
             prefs.sidebar_hidden = self.state.sidebar_hidden;
             prefs.sidebar_forced_open = self.state.sidebar_forced_open;
+            prefs.sidebar_size = self.state.skin.panel.preferred;
         }) {
             tracing::warn!(%error, "failed to save TUI preferences");
             self.state.show_toast(
@@ -4582,6 +4591,7 @@ pub async fn run_tui(
     state.set_tool_output_expanded(preferences.tool_output_expanded);
     state.set_transcript_scrollbar_visible(preferences.transcript_scrollbar_visible);
     state.set_sidebar_preference(preferences.sidebar_hidden, preferences.sidebar_forced_open);
+    state.skin.panel.preferred = preferences.sidebar_size;
     state.set_display_mode(preferences.display);
     apply_preferences_theme(&mut state, &preferences_dir, &preferences.theme);
     state.set_fake_client(projection.fake_client);
@@ -4647,12 +4657,18 @@ pub async fn run_tui(
             );
         }
 
+        let mut next_tick = Instant::now() + TUI_FRAME_POLL_INTERVAL;
         loop {
+            let frame_start = Instant::now();
             for _ in 0..MAX_INPUT_EVENTS_PER_FRAME {
                 let Some(event) = input.read(Duration::ZERO)? else {
                     break;
                 };
                 process_terminal_event(&mut runtime, event, &ingress)?;
+            }
+            if frame_start >= next_tick {
+                let _ = runtime.handle_input_action(InputAction::Tick)?;
+                next_tick = frame_start + TUI_FRAME_POLL_INTERVAL;
             }
             runtime.try_drain_session_events();
             drawer.set_title(&runtime.terminal_title())?;
@@ -4668,10 +4684,13 @@ pub async fn run_tui(
                 }
                 break;
             }
-            if let Some(event) = input.read(TUI_FRAME_POLL_INTERVAL)? {
-                process_terminal_event(&mut runtime, event, &ingress)?;
+            let deadline = if runtime.state.skin.panel.animating() {
+                next_tick.min(frame_start + Duration::from_secs_f64(1.0 / 120.0))
             } else {
-                let _ = runtime.handle_input_action(InputAction::Tick)?;
+                next_tick
+            };
+            if let Some(event) = input.read(deadline.saturating_duration_since(Instant::now()))? {
+                process_terminal_event(&mut runtime, event, &ingress)?;
             }
         }
         Ok(())

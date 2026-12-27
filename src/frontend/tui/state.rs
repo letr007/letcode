@@ -2147,6 +2147,7 @@ impl TuiState {
     }
 
     pub fn set_sidebar_preference(&mut self, hidden: bool, forced_open: bool) {
+        self.skin.panel.cancel_drag();
         self.sidebar_hidden = hidden;
         self.sidebar_forced_open = !hidden && forced_open;
         if !self.sidebar_visible(self.last_terminal_width) {
@@ -2166,11 +2167,17 @@ impl TuiState {
             && (self.sidebar_forced_open || terminal_width > 120)
     }
 
-    pub(super) fn sidebar_available(&self, terminal_width: u16) -> bool {
-        self.pending_permission.is_none()
+    pub(super) fn sidebar_allowed(&self, terminal_width: u16) -> bool {
+        terminal_width >= SIDEBAR_MIN_TERMINAL_WIDTH
+            && !self.is_read_only_child_view()
+            && self.chatgpt.is_none()
+            && self.pending_permission.is_none()
             && self.pending_question.is_none()
             && !self.dialog_is_open()
-            && self.sidebar_visible(terminal_width)
+    }
+
+    pub(super) fn sidebar_available(&self, terminal_width: u16) -> bool {
+        self.sidebar_allowed(terminal_width) && self.sidebar_visible(terminal_width)
     }
 
     pub fn set_transcript_scrollbar_visible(&mut self, visible: bool) {

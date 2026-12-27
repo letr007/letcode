@@ -49,8 +49,8 @@ pub struct SidebarLayout {
     pub overlay: bool,
 }
 
-pub fn split_sidebar_layout(area: Rect, visible: bool, side: SidebarSide) -> SidebarLayout {
-    if !visible || area.width == 0 || area.height == 0 {
+pub fn split_sidebar_layout(area: Rect, width: u16, side: SidebarSide) -> SidebarLayout {
+    if width == 0 || area.is_empty() {
         return SidebarLayout {
             main: area,
             sidebar: None,
@@ -58,7 +58,7 @@ pub fn split_sidebar_layout(area: Rect, visible: bool, side: SidebarSide) -> Sid
         };
     }
 
-    let width = SIDEBAR_WIDTH.min(area.width);
+    let width = width.min(area.width);
     let x = match side {
         SidebarSide::Left => area.x,
         SidebarSide::Right => area.right().saturating_sub(width),

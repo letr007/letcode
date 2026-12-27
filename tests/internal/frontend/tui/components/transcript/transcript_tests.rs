@@ -1770,6 +1770,100 @@ fn manual_history_view_stays_anchored_when_streaming_rows_append() {
 }
 
 #[test]
+fn panel_motion_clips_cached_history_and_reflows_once_at_the_reading_position() {
+    let mut state = TuiState::default();
+    state.set_transcript_scrollbar_visible(true);
+    for index in 0..32 {
+        state.timeline.push_restored_message(
+            MessageRole::Assistant,
+            format!("**history {index}** {}", "正文".repeat(18)),
+        );
+    }
+    let theme = Theme::dark();
+    draw_transcript_for_test(&mut state, theme, 96, 8);
+    let top = state.transcript_render_cache.row_starts()[12];
+    state.scroll_transcript_to_top_row(top);
+    draw_transcript_for_test(&mut state, theme, 96, 8);
+    let rebuilds = state.transcript_render_cache.row_count_rebuilds;
+    let parsed = state.transcript_render_cache.assistant_markdown_chars;
+    assert!(parsed > 0);
+    state.text_selection = Some(crate::frontend::tui::state::TextSelection {
+        start: state.map_mouse_to_anchor(2, 0).unwrap(),
+        end: state.map_mouse_to_anchor(5, 0).unwrap(),
+    });
+    state.selection_in_progress = true;
+
+    let mut terminal = Terminal::new(TestBackend::new(96, 8)).unwrap();
+    for width in [81, 67, 48, 35] {
+        let area = Rect::new(2, 0, width, 7);
+        terminal
+            .draw(|frame| {
+                super::render_transcript_with_motion(frame, &mut state, area, theme, true)
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let bar = area.right() - 1;
+        assert_eq!(state.last_scrollbar_area, Rect::new(bar, 0, 1, 7));
+        assert_eq!(state.map_mouse_to_anchor(4, 0).unwrap().item_index, 12);
+        assert!(state.map_mouse_to_anchor(bar, 0).is_none());
+        assert!(state.text_selection.is_none() && !state.selection_in_progress);
+        for y in 0..area.height {
+            assert_ne!(buffer[(bar, y)].symbol(), " ");
+            assert!((area.right()..96).all(|x| buffer[(x, y)].symbol() == " "));
+        }
+        assert_eq!(state.last_transcript_scroll_top, top);
+        assert_eq!(state.transcript_render_cache.row_count_rebuilds, rebuilds);
+        assert_eq!(
+            state.transcript_render_cache.assistant_markdown_chars,
+            parsed
+        );
+    }
+
+    let settled = draw_transcript_for_test(&mut state, theme, 35, 7);
+    assert!(settled.lines().next().unwrap().contains("history 12"));
+    assert!(state.last_transcript_scroll_top > top);
+    assert!(!state.auto_scroll);
+    draw_transcript_for_test(&mut state, theme, 35, 7);
+    assert_eq!(
+        state.transcript_render_cache.row_count_rebuilds,
+        rebuilds + 1
+    );
+    assert_eq!(
+        state.transcript_render_cache.assistant_markdown_chars,
+        parsed * 2
+    );
+}
+
+#[test]
+fn panel_motion_follows_new_messages_at_the_bottom() {
+    let mut state = TuiState::default();
+    let theme = Theme::dark();
+    state
+        .timeline
+        .push_restored_message(MessageRole::Assistant, "history ".repeat(100));
+    draw_transcript_for_test(&mut state, theme, 35, 6);
+    let parsed = state.transcript_render_cache.assistant_markdown_chars;
+    state
+        .timeline
+        .push_restored_message(MessageRole::Assistant, "latest".into());
+    let mut terminal = Terminal::new(TestBackend::new(74, 6)).unwrap();
+    terminal
+        .draw(|frame| {
+            super::render_transcript_with_motion(frame, &mut state, frame.area(), theme, true)
+        })
+        .unwrap();
+    assert_eq!(
+        state.transcript_render_cache.assistant_markdown_chars,
+        parsed + "latest".len()
+    );
+    assert_eq!(state.map_mouse_to_anchor(2, 5).unwrap().item_index, 1);
+    let settled = draw_transcript_for_test(&mut state, theme, 96, 6);
+    assert!(settled.lines().last().unwrap().contains("latest"));
+    assert!(state.auto_scroll);
+    assert_eq!(state.transcript_scroll, 0);
+}
+
+#[test]
 fn manual_history_offset_is_stable_across_width_reflow() {
     let theme = Theme::dark();
     let mut state = TuiState::default();
