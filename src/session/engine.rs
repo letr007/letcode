@@ -89,6 +89,7 @@ pub struct SessionEngineConfig {
     pub expert_default_routes: indexmap::IndexMap<String, ModelRoute>,
     /// Provider-qualified routes allowed for per-invocation expert selection and takeover.
     pub expert_allowed_models: indexmap::IndexMap<String, Vec<ModelRoute>>,
+    pub expert_follow_main: std::collections::HashSet<String>,
     /// Reasoning level each expert declares in `[agents.<expert>]`.
     pub expert_reasoning_efforts:
         indexmap::IndexMap<String, crate::agent::request_builder::ModelReasoningEffort>,
@@ -243,6 +244,8 @@ impl SessionEngine {
             .iter()
             .map(|(name, route)| (name.clone(), route.display_name()))
             .collect();
+        view.expert_follow_main
+            .clone_from(&config.expert_follow_main);
         view.expert_allowed_models = config
             .expert_allowed_models
             .iter()

@@ -26,6 +26,7 @@ impl Runtime {
             historian.cancel();
         }
         self.config.mcp_config.clone_from(&snapshot.mcp);
+        let reviewer_followed_main = self.config.expert_follow_main.contains("reviewer");
         let previous_expert_default_routes = self.config.expert_default_routes.clone();
         let previous_expert_allowed_models = self.config.expert_allowed_models.clone();
         let result = {
@@ -57,7 +58,8 @@ impl Runtime {
                 &self.config.expert_default_routes,
                 &previous_expert_allowed_models,
                 &self.config.expert_allowed_models,
-            ) {
+            ) || reviewer_followed_main != self.config.expert_follow_main.contains("reviewer")
+            {
                 self.reviewer.clear_sticky();
             }
         }
@@ -75,11 +77,13 @@ impl Runtime {
         agent_name: &str,
         model_ids: &[String],
         fallback_to_main: Option<bool>,
+        follow_main: Option<bool>,
     ) {
         let attempted = || SessionCommand::SetExpertAllowedModels {
             agent_name: agent_name.to_owned(),
             model_ids: model_ids.to_vec(),
             fallback_to_main,
+            follow_main,
         };
         if !crate::configuration::supported_agent_names().any(|name| name == agent_name) {
             send_setting_change_failed(
@@ -112,8 +116,16 @@ impl Runtime {
             }
             routes.push(route);
         }
+        let mut following = self.config.expert_follow_main.clone();
+        if let Some(enabled) = follow_main {
+            if enabled {
+                following.insert(agent_name.to_owned());
+            } else {
+                following.remove(agent_name);
+            }
+        }
         let mut updated_allowed_models = self.config.expert_allowed_models.clone();
-        updated_allowed_models.insert(agent_name.to_owned(), routes.clone());
+        let previous = updated_allowed_models.insert(agent_name.to_owned(), routes.clone());
         let expert_factory = match crate::session::subagent::ExpertRouteFactory::new_with_policies(
             crate::configuration::supported_agent_names().map(|name| {
                 (
@@ -129,7 +141,9 @@ impl Runtime {
             &self.config.providers,
             &self.config.global_retry,
         ) {
-            Ok(factory) => factory.with_runtime_catalog(self.config.runtime_catalog.clone()),
+            Ok(factory) => factory
+                .with_follow_main(&following)
+                .with_runtime_catalog(self.config.runtime_catalog.clone()),
             Err(error) => {
                 send_setting_change_failed(
                     &self.events,
@@ -144,8 +158,10 @@ impl Runtime {
         if let Err(error) = crate::configuration::persist_expert_settings(
             &self.config.mcp_config_path,
             agent_name,
-            &routes,
+            (previous.as_deref().unwrap_or_default() != routes.as_slice())
+                .then_some(routes.as_slice()),
             fallback_to_main,
+            follow_main,
         ) {
             send_setting_change_failed(
                 &self.events,
@@ -159,6 +175,7 @@ impl Runtime {
         self.agent
             .set_subagent_child_factory(Arc::new(expert_factory));
         self.config.expert_allowed_models = updated_allowed_models;
+        self.config.expert_follow_main = following;
         if let Some(enabled) = fallback_to_main {
             self.agent.historian_fallback_to_main = enabled;
         }
@@ -175,6 +192,7 @@ impl Runtime {
             .send(SessionTransportEvent::ExpertAllowedModelsChanged {
                 agent_name: agent_name.to_owned(),
                 model_ids: routes.iter().map(ModelRoute::display_name).collect(),
+                follow_main: self.config.expert_follow_main.contains(agent_name),
             });
     }
 
@@ -211,6 +229,9 @@ impl Runtime {
             prepared_route,
         ) {
             Ok(notices) => {
+                if self.config.expert_follow_main.contains("reviewer") {
+                    self.reviewer.clear_sticky();
+                }
                 crate::session::engine::report_notices(&self.events, notices);
                 let api_key_configured = self.has_credentials();
                 let _ = self.events.send_with_view(

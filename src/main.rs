@@ -174,6 +174,7 @@ async fn main() -> Result<()> {
                 supported_agent_names()
                     .map(|agent_name| AvailableExpert {
                         agent_name: agent_name.to_string(),
+                        follow_main: config.agents.follow_main_for(agent_name),
                         route_id: config
                             .expert_route_for(agent_name)
                             .expect("supported expert has a resolved route")

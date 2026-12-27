@@ -557,6 +557,7 @@ async fn active_settings_and_inputs_keep_their_order_across_turns() {
         agent_name: "explorer".into(),
         model_ids: vec![model.into()],
         fallback_to_main: None,
+        follow_main: None,
     };
     let order = [
         SessionCommand::SetModel("first".into()),

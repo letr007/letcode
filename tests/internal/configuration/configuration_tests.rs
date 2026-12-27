@@ -1536,21 +1536,32 @@ fn persists_expert_allowed_models_without_rewriting_unrelated_config() {
     persist_expert_settings(
         &path,
         "explorer",
-        &[
+        Some(&[
             ModelRoute::new("primary", "old"),
             ModelRoute::new("expert", "shared"),
-        ],
+        ]),
+        None,
         None,
     )
     .expect("persist expert allowed models");
+    persist_expert_settings(&path, "explorer", None, None, Some(true)).unwrap();
     persist_expert_settings(
         &path,
         "historian",
-        &[ModelRoute::new("expert", "shared")],
+        Some(&[ModelRoute::new("expert", "shared")]),
         Some(true),
+        None,
     )
     .unwrap();
-    let historian = AppConfig::load_from_path(&path).unwrap().agents.historian;
+    let agents = AppConfig::load_from_path(&path).unwrap().agents;
+    assert!(agents.explorer.follow_main);
+    assert_eq!(
+        agents.explorer.route,
+        Some(ModelRoute::new("primary", "old"))
+    );
+    assert_eq!(agents.explorer.allowed_models.len(), 2);
+    let historian = agents.historian;
+    assert!(!historian.follow_main);
     assert!(historian.fallback_to_main);
     assert_eq!(
         historian.allowed_models,

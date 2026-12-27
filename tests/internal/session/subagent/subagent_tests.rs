@@ -620,6 +620,78 @@ fn expert_policy_defaults_to_the_first_selected_model() {
 }
 
 #[test]
+fn follow_main_tracks_the_live_root_across_nested_delegations() {
+    use crate::agent::AgentFactory;
+    let providers = indexmap::IndexMap::from([
+        (
+            "primary".into(),
+            test_provider(
+                "http://127.0.0.1:9876/v1",
+                "primary-key",
+                ApiProtocol::Responses,
+                &["shared"],
+            ),
+        ),
+        (
+            "expert".into(),
+            test_provider(
+                "http://127.0.0.1:9877/v1",
+                "expert-key",
+                ApiProtocol::Completions,
+                &["special", "shared"],
+            ),
+        ),
+    ]);
+    let fixed = ModelRoute::new("expert", "special");
+    let root_route = ModelRoute::new("primary", "shared");
+    let factory = Arc::new(
+        ExpertRouteFactory::new_with_policies(
+            [
+                ("general".into(), Some(fixed.clone()), vec![], None),
+                (
+                    "explorer".into(),
+                    Some(fixed.clone()),
+                    vec![fixed.clone()],
+                    None,
+                ),
+            ],
+            &providers,
+            &RetryConfig::default(),
+        )
+        .unwrap()
+        .with_follow_main(&["explorer".to_string()].into())
+        .with_runtime_catalog(resolved_runtime_catalog()),
+    );
+    let mut root = test_agent();
+    use_resolved_runtime_catalog(&mut root);
+    root.set_primary_route(root_route.clone());
+    root.set_primary_route_factory(factory.clone());
+    root.set_subagent_child_factory(factory.clone());
+    let member = AgentFactory::create_child(&root, &AgentTemplate::general());
+    assert_eq!(member.primary_route(), Some(&fixed));
+    let template = AgentTemplate::explorer();
+    assert!(factory.allowed_models("explorer").is_empty());
+    assert!(
+        factory
+            .resolve_route(&member, &template, Some(&fixed), false)
+            .is_err()
+    );
+    assert_eq!(
+        factory
+            .resolve_route(&member, &template, Some(&fixed), true)
+            .unwrap(),
+        fixed
+    );
+    let child = AgentFactory::create_child(&member, &template);
+    assert_eq!(child.primary_route(), Some(&root_route));
+    let next = ModelRoute::new("expert", "shared");
+    root.switch_primary_route(next.clone()).unwrap();
+    let next_child = AgentFactory::create_child(&member, &template);
+    assert_eq!(next_child.primary_route(), Some(&next));
+    assert_eq!(child.primary_route(), Some(&root_route));
+}
+
+#[test]
 fn expert_route_factory_rejects_an_unconfigured_model_for_a_known_provider() {
     let provider = ProviderConfig {
         base_url: "http://127.0.0.1:9876/v1".into(),

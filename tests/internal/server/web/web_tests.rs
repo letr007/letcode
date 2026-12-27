@@ -4787,6 +4787,17 @@ async fn global_router_serves_global_api_without_session_engine() {
         r#"config_version = 1
 active_provider = "local"
 
+[agents.historian]
+provider = "local"
+model = "expert-model"
+fallback_to_main = true
+
+[agents.reviewer]
+allowed_models = ["local/expert-model"]
+backend = "chat"
+
+[providers.local.models.expert-model]
+
 [providers.local]
 protocol = "responses"
 model = "fixture-model"
@@ -4872,6 +4883,9 @@ credential = "fixture-key"
         .find(|row| row["agent_name"] == "explorer")
         .unwrap();
     assert_eq!(explorer["allowed_models"], json!(["local/fixture-model"]));
+    for expert in updated["experts"].as_array().unwrap() {
+        assert_eq!(expert["follow_main"], false, "{expert}");
+    }
     for (agent, ids, reason) in [
         ("missing", json!([]), "unknown expert agent"),
         ("explorer", json!(["invalid"]), "provider/model"),
@@ -4912,6 +4926,66 @@ credential = "fixture-key"
         config["agents"]["explorer"]["allowed_models"],
         toml::Value::Array(vec![toml::Value::String("local/fixture-model".into())])
     );
+
+    let mut agents = updated;
+    for agent_name in ["explorer", "historian", "reviewer"] {
+        for enabled in [true, false] {
+            let patch = client
+                .patch(format!("http://{addr}/v1/config"))
+                .bearer_auth(&token)
+                .json(&json!({
+                    "revision": agents["revision"],
+                    "set_entry": {
+                        "path": ["agents", agent_name, "follow_main"],
+                        "kind": "bool",
+                        "value": enabled.to_string(),
+                    },
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                patch.status(),
+                StatusCode::OK,
+                "{}",
+                patch.text().await.unwrap()
+            );
+            let patched: Value = patch.json().await.unwrap();
+            let next: Value = client
+                .get(format!("http://{addr}/v1/agents"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_ne!(next["revision"], agents["revision"]);
+            agents["revision"] = patched["revision"].clone();
+            let expert = agents["experts"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|expert| expert["agent_name"] == agent_name)
+                .unwrap();
+            expert["follow_main"] = json!(enabled);
+            assert_eq!(next, agents);
+        }
+    }
+    let mut saved: toml::Value = std::fs::read_to_string(&config_path)
+        .unwrap()
+        .parse()
+        .unwrap();
+    for agent_name in ["explorer", "historian", "reviewer"] {
+        let settings = saved["agents"][agent_name].as_table_mut().unwrap();
+        assert_eq!(
+            settings.remove("follow_main"),
+            Some(toml::Value::Boolean(false))
+        );
+    }
+    assert_eq!(saved, config);
 
     task.abort();
 }

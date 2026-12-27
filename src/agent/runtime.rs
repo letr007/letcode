@@ -32,11 +32,30 @@ use anyhow::{Result, anyhow, bail};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
+use tokio::sync::watch;
 
 #[derive(Clone)]
 struct RetainedRoutePreparation {
     runtime_route: Arc<ResolvedModelRoute>,
     route_factory: Arc<dyn PrimaryRouteFactory>,
+}
+
+enum MainRoute {
+    Root(watch::Sender<Option<ModelRoute>>),
+    Member(watch::Receiver<Option<ModelRoute>>),
+}
+
+impl MainRoute {
+    fn root() -> Self {
+        Self::Root(watch::channel(None).0)
+    }
+
+    fn member(&self) -> Self {
+        Self::Member(match self {
+            Self::Root(sender) => sender.subscribe(),
+            Self::Member(receiver) => receiver.clone(),
+        })
+    }
 }
 
 pub struct Agent {
@@ -70,7 +89,7 @@ pub struct Agent {
     pub(crate) shell_tasks: Option<Arc<dyn crate::tool::background::ToolShellTasks>>,
     compaction_config: CompactionConfig,
     pub(crate) historian_fallback_to_main: bool,
-    pub(super) inherited_main_route: Option<ModelRoute>,
+    main_route: MainRoute,
     retry_config: RetryConfig,
     tool_timeout_secs: Option<u64>,
     pub(super) turn: TurnRuntimeState,
@@ -204,10 +223,7 @@ impl AgentFactory {
             subagent_path_scope: None,
             compaction_config: parent.compaction_config.clone(),
             historian_fallback_to_main: parent.historian_fallback_to_main,
-            inherited_main_route: parent
-                .inherited_main_route
-                .clone()
-                .or_else(|| parent.primary_route.clone()),
+            main_route: parent.main_route.member(),
             retry_config,
             tool_timeout_secs: parent.tool_timeout_secs,
             shell_tasks: None,
@@ -426,7 +442,7 @@ impl Agent {
             subagent_path_scope: None,
             compaction_config: CompactionConfig::default(),
             historian_fallback_to_main: false,
-            inherited_main_route: None,
+            main_route: MainRoute::root(),
             retry_config: RetryConfig::default(),
             tool_timeout_secs: Some(60),
             shell_tasks: None,
@@ -783,6 +799,13 @@ impl Agent {
         self.primary_route.as_ref()
     }
 
+    pub(crate) fn main_route(&self) -> Option<ModelRoute> {
+        match &self.main_route {
+            MainRoute::Root(_) => self.primary_route.clone(),
+            MainRoute::Member(receiver) => receiver.borrow().clone(),
+        }
+    }
+
     pub fn resolved_model_route(&self) -> Option<&Arc<ResolvedModelRoute>> {
         self.resolved_model_route.as_ref()
     }
@@ -793,6 +816,9 @@ impl Agent {
     }
 
     pub fn set_primary_route(&mut self, route: ModelRoute) {
+        if let MainRoute::Root(sender) = &self.main_route {
+            sender.send_replace(Some(route.clone()));
+        }
         self.primary_route = Some(route);
         self.invalidate_request_projection();
     }
@@ -879,7 +905,7 @@ impl Agent {
         route: ModelRoute,
         resolved_route: Arc<ResolvedModelRoute>,
     ) {
-        self.primary_route = Some(route.clone());
+        self.set_primary_route(route.clone());
         self.resolved_model_route = Some(Arc::clone(&resolved_route));
         self.set_model(route.model);
     }
@@ -898,7 +924,7 @@ impl Agent {
         self.model_protocols = model_protocols;
         self.model_catalog = model_catalog;
         self.retry_config = retry_config;
-        self.primary_route = Some(route.clone());
+        self.set_primary_route(route.clone());
         self.resolved_model_route = runtime_route;
         self.resolved_runtime_catalog = runtime_catalog;
         self.set_model(route.model);
@@ -1137,7 +1163,7 @@ impl Agent {
             subagent_path_scope: None,
             compaction_config: CompactionConfig::default(),
             historian_fallback_to_main: false,
-            inherited_main_route: None,
+            main_route: MainRoute::root(),
             retry_config: self.retry_config.clone(),
             tool_timeout_secs: self.tool_timeout_secs,
             shell_tasks: None,

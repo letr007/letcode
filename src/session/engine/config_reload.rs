@@ -142,6 +142,7 @@ fn apply_model_settings(
             )
         })
         .collect::<indexmap::IndexMap<_, _>>();
+    let next_expert_follow_main = config.agents.following_main();
     let next_expert_reasoning_efforts = config.expert_reasoning_efforts();
     let next_provider_api_key_hints = config
         .providers
@@ -221,6 +222,7 @@ fn apply_model_settings(
         &config.providers,
         &config.global.retry,
     )?
+    .with_follow_main(&next_expert_follow_main)
     .with_runtime_catalog(config.runtime_catalog.clone());
     let next_global_retry = config.global.retry.clone();
     let current_provider = current_route_available
@@ -247,6 +249,7 @@ fn apply_model_settings(
         && *route_api_key_configured == next_route_api_key_configured
         && engine_config.expert_default_routes == next_expert_default_routes
         && engine_config.expert_allowed_models == next_expert_allowed_models
+        && engine_config.expert_follow_main == next_expert_follow_main
         && engine_config.expert_reasoning_efforts == next_expert_reasoning_efforts
         && *provider_api_key_hints == next_provider_api_key_hints
         && engine_config.global_retry == next_global_retry;
@@ -365,6 +368,8 @@ fn apply_model_settings(
                 .map(Vec::as_slice)
                 .unwrap_or_default()
                 != routes.as_slice()
+                || engine_config.expert_follow_main.contains(*name)
+                    != next_expert_follow_main.contains(*name)
         })
         .map(|(name, routes)| {
             (
@@ -377,6 +382,7 @@ fn apply_model_settings(
         })
         .collect::<Vec<_>>();
     engine_config.expert_allowed_models = next_expert_allowed_models;
+    engine_config.expert_follow_main = next_expert_follow_main;
     engine_config.expert_reasoning_efforts = next_expert_reasoning_efforts;
     *provider_api_key_hints = next_provider_api_key_hints;
     engine_config.providers = session_providers;
@@ -401,6 +407,7 @@ fn apply_model_settings(
     );
     for (agent_name, model_ids) in changed_expert_allowed_models {
         let _ = event_tx.send(SessionTransportEvent::ExpertAllowedModelsChanged {
+            follow_main: engine_config.expert_follow_main.contains(&agent_name),
             agent_name,
             model_ids,
         });

@@ -548,6 +548,9 @@ impl TuiRuntime {
             }
             (Some("agents"), 2) => {
                 let name = name?;
+                if Self::config_bool(document, &["agents", name, "follow_main"]) == Some(true) {
+                    return Some(self.state.t("ui.follow_main"));
+                }
                 let provider =
                     crate::configuration::config_value_in(document, &["agents", name, "provider"])
                         .map(|(_, value)| value);

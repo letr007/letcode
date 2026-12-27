@@ -1765,6 +1765,7 @@ fn build_agents_catalog(
             let route = config.expert_route_for(agent_name);
             ExpertAgentView {
                 agent_name: agent_name.to_string(),
+                follow_main: config.agents.follow_main_for(agent_name),
                 fallback_to_main: (agent_name == "historian")
                     .then_some(config.agents.historian.fallback_to_main),
                 route_id: route

@@ -60,6 +60,7 @@ struct CliView {
     redact_enabled: bool,
     fake_client: Option<FakeClient>,
     expert_allowed_models: IndexMap<String, Vec<String>>,
+    expert_follow_main: std::collections::HashSet<String>,
     mcp_servers: IndexMap<String, McpServerCatalogEntry>,
 }
 
@@ -78,11 +79,13 @@ impl CliView {
             redact_enabled: projection.redact_enabled,
             fake_client: projection.fake_client,
             expert_allowed_models: IndexMap::new(),
+            expert_follow_main: Default::default(),
             mcp_servers: IndexMap::new(),
         }
     }
 
     fn load_settings(&mut self, config: &AppConfig) {
+        self.expert_follow_main = config.agents.following_main();
         for agent_name in crate::configuration::supported_agent_names() {
             let allowed = config
                 .agents
@@ -670,7 +673,11 @@ async fn interactive_loop(
                     println!(
                         "  {}. {name}  {}",
                         index + 1,
-                        expert_summary(config, name, allowed, &t)
+                        if view.expert_follow_main.contains(*name) {
+                            t.t("ui.follow_main")
+                        } else {
+                            expert_summary(config, name, allowed, &t)
+                        }
                     );
                 }
                 print!("{}", t.t("cli.expert_select"));
@@ -687,8 +694,14 @@ async fn interactive_loop(
                     .cloned()
                     .unwrap_or_default();
                 println!("{}", t.t("cli.models_available"));
+                let follows = view.expert_follow_main.contains(&agent_name);
+                println!(
+                    "  {} 0. {}",
+                    if follows { "*" } else { " " },
+                    t.t("ui.follow_main")
+                );
                 for (index, (route, label)) in routes.iter().enumerate() {
-                    let marker = if allowed.iter().any(|allowed| allowed == route) {
+                    let marker = if !follows && allowed.iter().any(|allowed| allowed == route) {
                         "*"
                     } else {
                         " "
@@ -701,14 +714,21 @@ async fn interactive_loop(
                 );
                 io::stdout().flush()?;
                 let selection = input_reader.read_line()?;
-                let Some(indices) = parse_index_list(selection.trim(), routes.len()) else {
-                    println!("{}", t.t("cli.invalid_selection"));
-                    continue;
+                let (model_ids, follow_main) = if selection.trim() == "0" {
+                    (allowed, Some(!follows))
+                } else {
+                    let Some(indices) = parse_index_list(selection.trim(), routes.len()) else {
+                        println!("{}", t.t("cli.invalid_selection"));
+                        continue;
+                    };
+                    (
+                        indices
+                            .into_iter()
+                            .map(|index| routes[index].0.clone())
+                            .collect(),
+                        follows.then_some(false),
+                    )
                 };
-                let model_ids = indices
-                    .into_iter()
-                    .map(|index| routes[index].0.clone())
-                    .collect();
                 submit_and_wait(
                     ingress,
                     &mut events,
@@ -718,6 +738,7 @@ async fn interactive_loop(
                         agent_name: agent_name.clone(),
                         model_ids,
                         fallback_to_main: None,
+                        follow_main,
                     },
                     CommandWait::UntilExpertModelsChanged,
                     OutputMode::Streaming,
@@ -737,7 +758,9 @@ async fn interactive_loop(
                             ("agent", &agent_name),
                             (
                                 "models",
-                                &if allowed.is_empty() {
+                                &if view.expert_follow_main.contains(&agent_name) {
+                                    t.t("ui.follow_main")
+                                } else if allowed.is_empty() {
                                     t.t("cli.default_route")
                                 } else {
                                     allowed.join(", ")
@@ -1562,7 +1585,13 @@ fn present_transport_event(
         SessionTransportEvent::ExpertAllowedModelsChanged {
             agent_name,
             model_ids,
+            follow_main,
         } => {
+            if follow_main {
+                view.expert_follow_main.insert(agent_name.clone());
+            } else {
+                view.expert_follow_main.remove(&agent_name);
+            }
             view.expert_allowed_models.insert(agent_name, model_ids);
             marker.expert_models_changed = true;
         }

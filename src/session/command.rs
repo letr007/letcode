@@ -59,6 +59,7 @@ pub enum SessionCommand {
         agent_name: String,
         model_ids: Vec<String>,
         fallback_to_main: Option<bool>,
+        follow_main: Option<bool>,
     },
     ToggleFastMode,
     SetFastMode(Option<FastModeTier>),

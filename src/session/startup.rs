@@ -349,6 +349,7 @@ fn build_engine_config(
                 )
             })
             .collect(),
+        expert_follow_main: config.agents.following_main(),
         expert_reasoning_efforts: config.expert_reasoning_efforts(),
         providers: config.providers.clone(),
         global_retry: config.global.retry.clone(),
@@ -375,6 +376,7 @@ pub(crate) fn install_expert_route_factory(agent: &mut Agent, config: &AppConfig
     });
     let factory =
         ExpertRouteFactory::new_with_policies(policies, &config.providers, &config.global.retry)?
+            .with_follow_main(&config.agents.following_main())
             .with_runtime_catalog(config.runtime_catalog.clone());
     agent.set_subagent_child_factory(Arc::new(factory));
     agent.historian_fallback_to_main = config.agents.historian.fallback_to_main;

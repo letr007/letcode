@@ -31,6 +31,7 @@ pub(crate) enum SessionSetting {
         agent_name: String,
         model_ids: Vec<String>,
         fallback_to_main: Option<bool>,
+        follow_main: Option<bool>,
     },
 }
 
@@ -62,10 +63,12 @@ impl SessionQueueItem {
                 agent_name,
                 model_ids,
                 fallback_to_main,
+                follow_main,
             } => SessionSetting::SetExpertAllowedModels {
                 agent_name: agent_name.clone(),
                 model_ids: model_ids.clone(),
                 fallback_to_main: *fallback_to_main,
+                follow_main: *follow_main,
             },
             _ => return None,
         };

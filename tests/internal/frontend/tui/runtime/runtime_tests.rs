@@ -1009,6 +1009,7 @@ fn model_catalog_update_refreshes_open_picker_without_toast() {
 #[test]
 fn model_catalog_update_preserves_expert_allowlist_checks() {
     let mut runtime = runtime_with_experts(vec![AvailableExpert {
+        follow_main: false,
         agent_name: "explorer".into(),
         route_id: "gpt-5.5".into(),
         allowed_models: vec!["gpt-5.5".into()],
@@ -1042,13 +1043,14 @@ fn model_catalog_update_preserves_expert_allowlist_checks() {
         runtime.state().dialog(),
         Some(dialog)
             if matches!(dialog.kind, DialogKind::ExpertModelPicker(_))
-                && dialog.items.first().is_some_and(|item| item.checked)
+                && dialog.items.iter().any(|item| item.id == "gpt-5.5" && item.checked)
     ));
 }
 
 #[test]
 fn expert_allowlist_event_syncs_the_open_picker() {
     let mut runtime = runtime_with_experts(vec![AvailableExpert {
+        follow_main: false,
         agent_name: "explorer".into(),
         route_id: "gpt-5.5".into(),
         allowed_models: Vec::new(),
@@ -1062,6 +1064,7 @@ fn expert_allowlist_event_syncs_the_open_picker() {
         .expect("expert picker opens");
 
     runtime.apply_session_transport_event(SessionTransportEvent::ExpertAllowedModelsChanged {
+        follow_main: false,
         agent_name: "explorer".into(),
         model_ids: vec!["gpt-5.5".into()],
     });
@@ -1070,13 +1073,14 @@ fn expert_allowlist_event_syncs_the_open_picker() {
         runtime.state().dialog(),
         Some(dialog)
             if matches!(dialog.kind, DialogKind::ExpertModelPicker(_))
-                && dialog.items.first().is_some_and(|item| item.checked)
+                && dialog.items.iter().any(|item| item.id == "gpt-5.5" && item.checked)
     ));
 }
 
 #[test]
 fn agent_picker_shows_the_default_route_until_models_are_selected() {
     let mut runtime = runtime_with_experts(vec![AvailableExpert {
+        follow_main: false,
         agent_name: "explorer".into(),
         route_id: "deepseek/deepseek-v4".into(),
         allowed_models: Vec::new(),
@@ -1097,6 +1101,7 @@ fn agent_picker_shows_the_default_route_until_models_are_selected() {
 #[test]
 fn agent_picker_lists_selected_models_instead_of_the_default_route() {
     let mut runtime = runtime_with_experts(vec![AvailableExpert {
+        follow_main: false,
         agent_name: "explorer".into(),
         route_id: "deepseek/deepseek-v4".into(),
         allowed_models: vec!["zhipu/glm-5".into(), "moonshot/kimi-k2".into()],
@@ -1116,6 +1121,7 @@ fn agent_picker_lists_selected_models_instead_of_the_default_route() {
 #[test]
 fn expert_allowlist_event_refreshes_the_open_agent_picker() {
     let mut runtime = runtime_with_experts(vec![AvailableExpert {
+        follow_main: false,
         agent_name: "explorer".into(),
         route_id: "gpt-5.5".into(),
         allowed_models: Vec::new(),
@@ -1126,6 +1132,7 @@ fn expert_allowlist_event_refreshes_the_open_agent_picker() {
         .expect("agents picker opens");
 
     runtime.apply_session_transport_event(SessionTransportEvent::ExpertAllowedModelsChanged {
+        follow_main: false,
         agent_name: "explorer".into(),
         model_ids: vec!["zhipu/glm-5".into()],
     });
@@ -1133,6 +1140,69 @@ fn expert_allowlist_event_refreshes_the_open_agent_picker() {
     let dialog = runtime.state().dialog().expect("dialog");
     assert_eq!(dialog.kind, DialogKind::AgentPicker);
     assert_eq!(dialog.items[0].right_detail.as_deref(), Some("zhipu/glm-5"));
+}
+
+#[test]
+fn agent_picker_follow_main_round_trip_keeps_saved_models_and_other_experts() {
+    let allowed = vec!["moonshot/kimi-k2".into(), "gpt-5.5".into()];
+    let mut runtime = runtime_with_experts(vec![
+        AvailableExpert {
+            agent_name: "explorer".into(),
+            route_id: "deepseek/deepseek-v4".into(),
+            allowed_models: allowed.clone(),
+            follow_main: false,
+        },
+        AvailableExpert {
+            agent_name: "reviewer".into(),
+            route_id: "zhipu/glm-5".into(),
+            allowed_models: Vec::new(),
+            follow_main: false,
+        },
+    ]);
+    runtime.state_mut().set_input("/agents");
+    runtime.handle_input_action(InputAction::Submit).unwrap();
+    for enabled in [true, false] {
+        runtime
+            .handle_input_action(InputAction::DialogAccept)
+            .unwrap();
+        let dialog = runtime.state_mut().dialog_mut().unwrap();
+        dialog.selected = dialog
+            .items
+            .iter()
+            .position(|item| item.id == "follow_main")
+            .unwrap();
+        assert_eq!(dialog.items[dialog.selected].checked, !enabled);
+        runtime
+            .handle_input_action(InputAction::DialogToggle)
+            .unwrap();
+        assert_eq!(
+            runtime
+                .handle_input_action(InputAction::DialogAccept)
+                .unwrap(),
+            Some(SessionCommand::SetExpertAllowedModels {
+                agent_name: "explorer".into(),
+                model_ids: allowed.clone(),
+                fallback_to_main: None,
+                follow_main: Some(enabled),
+            })
+        );
+        runtime.apply_session_transport_event(SessionTransportEvent::ExpertAllowedModelsChanged {
+            agent_name: "explorer".into(),
+            model_ids: allowed.clone(),
+            follow_main: enabled,
+        });
+        let dialog = runtime.state().dialog().unwrap();
+        let follow_main = runtime.state().t("ui.follow_main");
+        assert_eq!(
+            dialog.items[0].right_detail.as_deref(),
+            Some(if enabled {
+                follow_main.as_str()
+            } else {
+                "moonshot/kimi-k2 · gpt-5.5"
+            })
+        );
+        assert_eq!(dialog.items[1].right_detail.as_deref(), Some("zhipu/glm-5"));
+    }
 }
 
 #[test]
@@ -1638,6 +1708,7 @@ fn child_interrupted_event_updates_child_view_without_touching_parent() {
 #[test]
 fn agent_model_picker_multiselect_confirms_and_returns_to_agent_picker() {
     let mut runtime = runtime_with_experts(vec![AvailableExpert {
+        follow_main: false,
         agent_name: "explorer".into(),
         route_id: "gpt-5.5".into(),
         allowed_models: vec!["gpt-5.5".into()],
@@ -1662,7 +1733,7 @@ fn agent_model_picker_multiselect_confirms_and_returns_to_agent_picker() {
         runtime.state().dialog(),
         Some(dialog)
             if matches!(dialog.kind, DialogKind::ExpertModelPicker(ref name) if name == "explorer")
-                && dialog.items.first().is_some_and(|item| item.checked)
+                && dialog.items.iter().any(|item| item.id == "gpt-5.5" && item.checked)
     ));
 
     runtime
@@ -1675,6 +1746,7 @@ fn agent_model_picker_multiselect_confirms_and_returns_to_agent_picker() {
     assert_eq!(
         command,
         Some(SessionCommand::SetExpertAllowedModels {
+            follow_main: None,
             fallback_to_main: None,
             agent_name: "explorer".into(),
             model_ids: Vec::new(),
@@ -1689,8 +1761,65 @@ fn agent_model_picker_multiselect_confirms_and_returns_to_agent_picker() {
 }
 
 #[test]
+fn config_follow_main_toggle_restores_expert_route_without_editing_it() {
+    let config = r#"
+active_provider = "alpha"
+[providers.alpha]
+protocol = "responses"
+[providers.alpha.auth]
+type = "bearer"
+credential = "k"
+[providers.alpha.endpoints]
+base_url = "https://a.invalid/v1"
+[providers.alpha.models.m]
+[agents.explorer]
+provider = "alpha"
+model = "m"
+allowed_models = ["alpha/m"]
+reasoning_effort = "medium"
+"#;
+    let mut runtime = runtime_with_config(config);
+    runtime.state_mut().set_input("/config");
+    runtime.handle_input_action(InputAction::Submit).unwrap();
+    runtime.select_config_tab(ConfigTab::Agents);
+    for enabled in [true, false] {
+        enter_config_table(&mut runtime, "explorer");
+        enter_config_table(&mut runtime, "follow_main");
+        let draft = runtime.config_draft.as_ref().unwrap();
+        let expected = config.parse::<toml_edit::DocumentMut>().unwrap();
+        for field in ["provider", "model", "allowed_models", "reasoning_effort"] {
+            assert_eq!(
+                draft["agents"]["explorer"][field].to_string(),
+                expected["agents"]["explorer"][field].to_string(),
+            );
+        }
+        assert_eq!(
+            draft["agents"]["explorer"]["follow_main"].as_bool(),
+            Some(enabled)
+        );
+        assert!(runtime.leave_config_table());
+        let dialog = runtime.state().dialog().unwrap();
+        let row = dialog
+            .items
+            .iter()
+            .find(|item| item.id == "agents/explorer")
+            .unwrap();
+        let follow_main = runtime.state().t("ui.follow_main");
+        assert_eq!(
+            row.detail.as_deref(),
+            Some(if enabled {
+                follow_main.as_str()
+            } else {
+                "alpha/m"
+            })
+        );
+    }
+}
+
+#[test]
 fn historian_picker_discards_or_saves_the_fallback_separately_from_models() {
     let mut runtime = runtime_with_experts(vec![AvailableExpert {
+        follow_main: false,
         agent_name: "historian".into(),
         route_id: "gpt-5.5".into(),
         allowed_models: vec!["gpt-5.5".into()],
@@ -1718,6 +1847,7 @@ fn historian_picker_discards_or_saves_the_fallback_separately_from_models() {
         assert_eq!(
             command,
             save.then(|| SessionCommand::SetExpertAllowedModels {
+                follow_main: None,
                 agent_name: "historian".into(),
                 model_ids: vec!["gpt-5.5".into()],
                 fallback_to_main: Some(false),
@@ -1729,6 +1859,7 @@ fn historian_picker_discards_or_saves_the_fallback_separately_from_models() {
 #[test]
 fn agent_model_picker_escape_discards_changes_and_returns_to_agent_picker() {
     let mut runtime = runtime_with_experts(vec![AvailableExpert {
+        follow_main: false,
         agent_name: "explorer".into(),
         route_id: "gpt-5.5".into(),
         allowed_models: vec!["gpt-5.5".into()],
@@ -4219,11 +4350,13 @@ fn session_resumed_event_restores_recorded_model() {
 fn session_resume_expert_snapshot_clears_previous_session_route() {
     let mut runtime = runtime_with_experts(vec![
         AvailableExpert {
+            follow_main: false,
             agent_name: "explorer".into(),
             route_id: "p/previous".into(),
             allowed_models: Vec::new(),
         },
         AvailableExpert {
+            follow_main: false,
             agent_name: "reviewer".into(),
             route_id: "p/previous-reviewer".into(),
             allowed_models: Vec::new(),
@@ -4249,6 +4382,7 @@ fn session_resume_expert_snapshot_clears_previous_session_route() {
 #[test]
 fn session_started_event_uses_complete_expert_snapshot() {
     let mut runtime = runtime_with_experts(vec![AvailableExpert {
+        follow_main: false,
         agent_name: "explorer".into(),
         route_id: "p/previous".into(),
         allowed_models: Vec::new(),
@@ -9592,6 +9726,7 @@ service_tier = true
     #[test]
     fn expert_allowlist_change_during_a_turn_shows_in_the_panel() {
         let mut runtime = runtime_with_experts(vec![AvailableExpert {
+            follow_main: false,
             agent_name: "explorer".into(),
             route_id: "gpt-5.5".into(),
             allowed_models: vec!["gpt-5.5".into()],

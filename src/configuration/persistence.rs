@@ -104,8 +104,9 @@ pub fn toggle_redact_switch(config_path: &Path) -> Result<bool> {
 pub fn persist_expert_settings(
     config_path: &Path,
     agent_name: &str,
-    routes: &[ModelRoute],
+    routes: Option<&[ModelRoute]>,
     fallback_to_main: Option<bool>,
+    follow_main: Option<bool>,
 ) -> Result<()> {
     if !crate::configuration::supported_agent_names().any(|name| name == agent_name) {
         bail!("unknown expert '{agent_name}'");
@@ -122,11 +123,16 @@ pub fn persist_expert_settings(
             .or_insert(Item::Table(Table::new()))
             .as_table_mut()
             .ok_or_else(|| anyhow!("agents.{agent_name} is not a configured table"))?;
-        let mut allowed_models = Array::default();
-        for route in routes {
-            allowed_models.push(route.display_name());
+        if let Some(routes) = routes {
+            let mut allowed_models = Array::default();
+            for route in routes {
+                allowed_models.push(route.display_name());
+            }
+            agent.insert("allowed_models", Item::Value(allowed_models.into()));
         }
-        agent.insert("allowed_models", Item::Value(allowed_models.into()));
+        if let Some(enabled) = follow_main {
+            agent.insert("follow_main", toml_edit::value(enabled));
+        }
         if let Some(enabled) = fallback_to_main {
             agent.insert("fallback_to_main", toml_edit::value(enabled));
         }

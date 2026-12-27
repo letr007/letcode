@@ -97,6 +97,18 @@ impl AgentsConfig {
             .and_then(|config| config.route.as_ref())
     }
 
+    pub fn follow_main_for(&self, agent_name: &str) -> bool {
+        self.config_for(agent_name)
+            .is_some_and(|config| config.follow_main)
+    }
+
+    pub fn following_main(&self) -> std::collections::HashSet<String> {
+        supported_agent_names()
+            .filter(|name| self.follow_main_for(name))
+            .map(str::to_owned)
+            .collect()
+    }
+
     pub fn allowed_models_for(&self, agent_name: &str) -> Option<&[ModelRoute]> {
         self.config_for(agent_name)
             .map(|config| config.allowed_models.as_slice())
@@ -127,6 +139,7 @@ pub struct AgentConfig {
     pub route: Option<ModelRoute>,
     pub allowed_models: Vec<ModelRoute>,
     pub reasoning_effort: Option<ModelReasoningEffort>,
+    pub follow_main: bool,
     pub fallback_to_main: bool,
 }
 
@@ -164,6 +177,8 @@ struct RawAgentConfig {
     allowed_models: Vec<String>,
     reasoning_effort: Option<String>,
     backend: Option<ReviewerBackend>,
+    #[serde(default)]
+    follow_main: bool,
     fallback_to_main: Option<bool>,
 }
 
@@ -330,6 +345,7 @@ fn build_agent_config(
         route,
         allowed_models,
         reasoning_effort,
+        follow_main: raw.follow_main,
         fallback_to_main: raw.fallback_to_main.unwrap_or_default(),
     })
 }

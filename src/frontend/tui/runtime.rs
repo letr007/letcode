@@ -1079,6 +1079,7 @@ impl TuiRuntime {
             SessionTransportEvent::ExpertAllowedModelsChanged {
                 agent_name,
                 model_ids,
+                follow_main,
             } => {
                 if let Some(expert) = self
                     .available_experts
@@ -1086,6 +1087,7 @@ impl TuiRuntime {
                     .find(|expert| expert.agent_name == *agent_name)
                 {
                     expert.allowed_models = model_ids.clone();
+                    expert.follow_main = *follow_main;
                 }
                 self.sync_open_expert_model_picker(agent_name);
                 self.refresh_open_agent_picker();
@@ -3682,27 +3684,47 @@ impl TuiRuntime {
             }
             DialogKind::ExpertModelPicker(agent_name) => {
                 let dialog = self.state.dialog().expect("open expert picker");
-                let fallback_to_main = dialog.historian_fallback_initial.and_then(|initial| {
-                    let checked = dialog.items[0].checked;
-                    (checked != initial).then_some(checked)
-                });
-                let mut model_ids = dialog
-                    .items
-                    .iter()
-                    .filter(|item| item.checked && item.id != model_dialog::HISTORIAN_FALLBACK)
-                    .map(|item| item.id.clone())
-                    .collect::<Vec<_>>();
-                if agent_name == "historian"
-                    && let Some(expert) = self
-                        .available_experts
+                let changed_toggle = |id, initial| {
+                    dialog
+                        .items
                         .iter()
-                        .find(|e| e.agent_name == agent_name)
-                {
-                    let previous = self.expert_allowed_models(expert);
-                    model_ids.sort_by_key(|id| {
-                        previous.iter().position(|m| m == id).unwrap_or(usize::MAX)
-                    });
-                }
+                        .find(|item| item.id == id)
+                        .and_then(|item| (item.checked != initial).then_some(item.checked))
+                };
+                let fallback_to_main = dialog
+                    .historian_fallback_initial
+                    .and_then(|initial| changed_toggle(model_dialog::HISTORIAN_FALLBACK, initial));
+                let follow_main = changed_toggle(
+                    model_dialog::EXPERT_FOLLOW_MAIN,
+                    dialog.expert_follow_main_initial,
+                );
+                let previous = self
+                    .available_experts
+                    .iter()
+                    .find(|expert| expert.agent_name == agent_name)
+                    .map(|expert| self.expert_allowed_models(expert))
+                    .unwrap_or_default();
+                let model_ids = previous
+                    .iter()
+                    .filter(|id| {
+                        !dialog
+                            .items
+                            .iter()
+                            .any(|item| &item.id == *id && !item.checked)
+                    })
+                    .cloned()
+                    .chain(
+                        dialog
+                            .items
+                            .iter()
+                            .filter(|item| {
+                                item.checked
+                                    && model_dialog::is_expert_model_item(item)
+                                    && !previous.contains(&item.id)
+                            })
+                            .map(|item| item.id.clone()),
+                    )
+                    .collect();
                 let query = dialog.expert_primary_query.clone().unwrap_or_default();
                 let selected_agent = dialog.expert_primary_selected_agent.clone();
                 self.show_agents_dialog_with_state(query, selected_agent);
@@ -3710,6 +3732,7 @@ impl TuiRuntime {
                     agent_name,
                     model_ids,
                     fallback_to_main,
+                    follow_main,
                 }))
             }
             DialogKind::ConfigEditor => unreachable!(),

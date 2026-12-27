@@ -114,6 +114,7 @@ pub(crate) struct AvailableExpert {
     pub(crate) agent_name: String,
     pub(crate) route_id: String,
     pub(crate) allowed_models: Vec<String>,
+    pub(crate) follow_main: bool,
 }
 
 impl AvailableExpert {

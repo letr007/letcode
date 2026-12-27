@@ -402,6 +402,8 @@ pub(crate) enum QueuedSettingView {
         model_ids: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         fallback_to_main: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        follow_main: Option<bool>,
     },
 }
 
@@ -447,10 +449,12 @@ impl QueueItemView {
                         agent_name,
                         model_ids,
                         fallback_to_main,
+                        follow_main,
                     } => QueuedSettingView::ExpertAllowedModels {
                         agent_name: agent_name.clone(),
                         model_ids: model_ids.clone(),
                         fallback_to_main: *fallback_to_main,
+                        follow_main: *follow_main,
                     },
                 },
             },
@@ -887,6 +891,7 @@ pub(crate) struct ExpertAgentView {
     pub agent_name: String,
     pub route_id: String,
     pub allowed_models: Vec<String>,
+    pub follow_main: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     pub reasoning_efforts: Vec<String>,

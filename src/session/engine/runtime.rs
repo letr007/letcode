@@ -343,8 +343,9 @@ impl Runtime {
                     agent_name,
                     model_ids,
                     fallback_to_main,
+                    follow_main,
                 }) => {
-                    self.set_expert_models(&agent_name, &model_ids, fallback_to_main);
+                    self.set_expert_models(&agent_name, &model_ids, fallback_to_main, follow_main);
                     continue;
                 }
                 Request(SessionCommand::SetModel(model)) => {

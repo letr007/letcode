@@ -15,6 +15,7 @@ pub struct ExpertRouteFactory {
 
 #[derive(Clone)]
 struct ExpertRoutePolicy {
+    follow_main: bool,
     default_route: Option<ModelRoute>,
     allowed_models: Vec<ModelRoute>,
     reasoning_effort: Option<crate::agent::request_builder::ModelReasoningEffort>,
@@ -126,6 +127,7 @@ impl ExpertRouteFactory {
             prepared.insert(
                 agent_name,
                 ExpertRoutePolicy {
+                    follow_main: false,
                     default_route,
                     allowed_models,
                     reasoning_effort,
@@ -138,6 +140,16 @@ impl ExpertRouteFactory {
             global_retry: global_retry.clone(),
             runtime_catalog: None,
         })
+    }
+
+    pub fn with_follow_main(mut self, names: &std::collections::HashSet<String>) -> Self {
+        for name in names {
+            if let Some(policy) = self.policies.get_mut(name) {
+                policy.follow_main = true;
+                policy.allowed_models.clear();
+            }
+        }
+        self
     }
 
     pub fn with_runtime_catalog(mut self, runtime_catalog: ResolvedRuntimeCatalog) -> Self {
@@ -217,6 +229,14 @@ impl SubagentChildFactory for ExpertRouteFactory {
         }
         if takeover {
             bail!("takeover requires a recorded provider/model route");
+        }
+        if policy.follow_main {
+            return parent.main_route().ok_or_else(|| {
+                anyhow!(
+                    "main model route is unavailable for expert '{}'",
+                    template.name
+                )
+            });
         }
         policy
             .effective_default_route()

@@ -31,8 +31,8 @@ export function settingLabel(value: QueuedSettingView): string {
   if ("fake_client" in value) return `${t("settings.fakeTitle")} · ${value.fake_client ?? t("settings.fake.off")}`;
   if ("toggle_fast_mode" in value) return t("queue.toggleFast");
   if ("toggle_mcp_server" in value) return t("queue.toggleMcp", { server: value.toggle_mcp_server });
-  const { agent_name, model_ids } = value.expert_allowed_models;
-  return [t("queue.expert", { agent: agent_name }), ...model_ids].join(" · ");
+  const { agent_name, model_ids, follow_main } = value.expert_allowed_models;
+  return [t("queue.expert", { agent: agent_name }), ...(follow_main ? [t("agents.followingMain")] : model_ids)].join(" · ");
 }
 
 export function rowLabel(row: QueueRow): string {

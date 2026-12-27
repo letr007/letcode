@@ -383,6 +383,7 @@
         "model": { "$ref": "#/definitions/agentRoute/properties/model" },
         "allowed_models": { "$ref": "#/definitions/agentRoute/properties/allowed_models" },
         "reasoning_effort": { "$ref": "#/definitions/agentRoute/properties/reasoning_effort" },
+        "follow_main": { "$ref": "#/definitions/agentRoute/properties/follow_main" },
         "fallback_to_main": {
           "type": "boolean",
           "default": false,
@@ -397,6 +398,11 @@
       "properties": {
         "provider": { "description": "Provider key from [providers]. Must be set together with model.", "type": "string" },
         "model": { "description": "Model key under the provider's [models]. Must be set together with provider.", "type": "string" },
+        "follow_main": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use the root session's current provider and model for new expert sessions, including nested delegations. Keep configured routes but disable model overrides while enabled."
+        },
         "allowed_models": {
           "type": "array",
           "items": { "type": "string", "pattern": "^[^/]+/.+$" },

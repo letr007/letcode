@@ -425,6 +425,7 @@ fn test_engine_config(
         new_session_subagents_policy: crate::configuration::SubagentsConfig::default(),
         expert_default_routes,
         expert_allowed_models,
+        expert_follow_main: Default::default(),
         expert_reasoning_efforts,
         providers,
         global_retry,
@@ -919,6 +920,7 @@ max_depth = 4
                         ("reviewer".into(), ModelRoute::new("test", "default")),
                     ]),
                     expert_allowed_models: indexmap::IndexMap::new(),
+                    expert_follow_main: Default::default(),
                     expert_reasoning_efforts: indexmap::IndexMap::new(),
                     providers: config.providers.clone(),
                     global_retry: config.global.retry.clone(),
@@ -1761,6 +1763,57 @@ base_url = "http://127.0.0.1:1"
         })
         .await
         .expect("resume with the configured permission mode timed out");
+    }
+
+    #[test]
+    fn follow_main_only_reload_switches_routes_and_restores_the_allowed_default() {
+        use crate::agent::{AgentFactory, AgentTemplate};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("letcode.toml");
+        fs::write(
+            &path,
+            r#"
+config_version = 1
+active_provider = "test"
+[providers.test]
+protocol = "responses"
+model = "root"
+[providers.test.auth]
+type = "none"
+[providers.test.endpoints]
+base_url = "http://127.0.0.1:1/v1"
+[providers.test.models.root]
+[providers.test.models.special]
+[agents.explorer]
+allowed_models = ["test/special", "test/root"]
+"#,
+        )
+        .unwrap();
+        let mut config = AppConfig::load_from_path(&path).unwrap();
+        let mut engine =
+            crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
+        let mut agent = Agent::new("root", 1, 1);
+        agent.set_primary_route(config.active_route());
+        let mut keys = std::mem::take(&mut engine.route_api_key_configured);
+        let mut hints = std::mem::take(&mut engine.provider_api_key_hints);
+        let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
+        for (enabled, expected) in [(true, "root"), (false, "special")] {
+            config.agents.explorer.follow_main = enabled;
+            apply_config_reload(&mut agent, &mut engine, &config, &mut keys, &mut hints, &tx)
+                .unwrap();
+            let route = AgentFactory::resolve_subagent_route(
+                &agent,
+                &AgentTemplate::explorer(),
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(route, ModelRoute::new("test", expected));
+            assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event,
+                SessionTransportEvent::ExpertAllowedModelsChanged {agent_name, model_ids, follow_main}
+                if agent_name == "explorer" && follow_main == enabled && model_ids == ["test/special", "test/root"]
+            )));
+        }
     }
 
     #[test]

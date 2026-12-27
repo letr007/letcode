@@ -244,7 +244,7 @@ export type QueuedSettingView =
   | { fake_client: string | null }
   | { toggle_fast_mode: null }
   | { toggle_mcp_server: string }
-  | { expert_allowed_models: { agent_name: string; model_ids: string[]; fallback_to_main?: boolean } };
+  | { expert_allowed_models: { agent_name: string; model_ids: string[]; fallback_to_main?: boolean; follow_main?: boolean } };
 
 export type QueueItemView =
   | { kind: "prompt"; submission_id: string }
@@ -480,6 +480,7 @@ export interface ExpertAgentView {
   agent_name: string;
   route_id: string;
   allowed_models: string[];
+  follow_main: boolean;
   reasoning_effort?: string;
   reasoning_efforts: string[];
   backend?: "chat" | "jev";

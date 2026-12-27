@@ -12,6 +12,7 @@ fn cli_view() -> CliView {
         redact_enabled: false,
         fake_client: None,
         expert_allowed_models: IndexMap::new(),
+        expert_follow_main: Default::default(),
         mcp_servers: IndexMap::new(),
     }
 }
@@ -333,6 +334,7 @@ fn session_setting_and_title_events_update_cli_state() {
         SessionTransportEvent::ExpertAllowedModelsChanged {
             agent_name: "reviewer".into(),
             model_ids: vec!["provider/model".into()],
+            follow_main: false,
         },
     );
     assert!(experts.expert_models_changed);

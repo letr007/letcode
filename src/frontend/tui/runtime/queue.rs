@@ -23,13 +23,15 @@ impl TuiRuntime {
                 name.clone(),
                 self.queued_expert_models(name)
                     .map(|models| models.to_vec()),
+                self.queued_expert_follow_main(name),
             )),
             _ => None,
         });
         self.state.pending_queue = self.queue_label(&queue);
         self.queue = queue;
-        if let Some((name, old)) = previous
-            && old.as_deref() != self.queued_expert_models(&name)
+        if let Some((name, old_models, old_follow_model)) = previous
+            && (old_models.as_deref() != self.queued_expert_models(&name)
+                || old_follow_model != self.queued_expert_follow_main(&name))
         {
             self.sync_open_expert_model_picker(&name);
         }
@@ -59,6 +61,17 @@ impl TuiRuntime {
                 model_ids,
                 ..
             } if agent_name == name => Some(model_ids.as_slice()),
+            _ => None,
+        })
+    }
+
+    pub(super) fn queued_expert_follow_main(&self, name: &str) -> Option<bool> {
+        self.queued_settings().find_map(|command| match command {
+            SessionSetting::SetExpertAllowedModels {
+                agent_name,
+                follow_main,
+                ..
+            } if agent_name == name => *follow_main,
             _ => None,
         })
     }
@@ -127,8 +140,13 @@ impl TuiRuntime {
                         agent_name,
                         model_ids,
                         fallback_to_main,
+                        follow_main,
                     } => {
-                        let models = model_ids.join(", ");
+                        let models = if *follow_main == Some(true) {
+                            self.state.t("ui.follow_main")
+                        } else {
+                            model_ids.join(", ")
+                        };
                         let detail = fallback_to_main
                             .map(|enabled| format!(" fallback_to_main={enabled}"))
                             .unwrap_or_default();

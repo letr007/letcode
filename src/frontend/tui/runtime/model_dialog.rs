@@ -1,6 +1,11 @@
 use super::*;
 
 pub(super) const HISTORIAN_FALLBACK: &str = "fallback_to_main";
+pub(super) const EXPERT_FOLLOW_MAIN: &str = "follow_main";
+
+pub(super) fn is_expert_model_item(item: &DialogItem) -> bool {
+    !matches!(item.id.as_str(), HISTORIAN_FALLBACK | EXPERT_FOLLOW_MAIN)
+}
 
 impl TuiRuntime {
     pub(super) fn apply_model_catalog_update(&mut self, catalog: &ModelCatalogUpdatedEvent) {
@@ -31,13 +36,14 @@ impl TuiRuntime {
         });
         let query = dialog.query.clone();
         let old_selected = dialog.selected;
-        if let Some(toggle) = dialog
-            .items
-            .first()
-            .filter(|item| item.id == HISTORIAN_FALLBACK)
-        {
-            items.insert(0, toggle.clone());
-        }
+        items.splice(
+            ..0,
+            dialog
+                .items
+                .iter()
+                .filter(|item| !is_expert_model_item(item))
+                .cloned(),
+        );
         dialog.items = items;
         if let Some(checked_ids) = checked_ids {
             for item in &mut dialog.items {
@@ -90,12 +96,22 @@ impl TuiRuntime {
             .unwrap_or(&expert.allowed_models)
     }
 
+    fn expert_follows_main(&self, expert: &AvailableExpert) -> bool {
+        self.queued_expert_follow_main(&expert.agent_name)
+            .unwrap_or(expert.follow_main)
+    }
+
     pub(super) fn sync_open_expert_model_picker(&mut self, agent_name: &str) {
-        let Some(allowed_models) = self
+        let Some((allowed_models, follow_main)) = self
             .available_experts
             .iter()
             .find(|expert| expert.agent_name == agent_name)
-            .map(|expert| self.expert_allowed_models(expert).to_vec())
+            .map(|expert| {
+                (
+                    self.expert_allowed_models(expert).to_vec(),
+                    self.expert_follows_main(expert),
+                )
+            })
         else {
             return;
         };
@@ -106,10 +122,15 @@ impl TuiRuntime {
             )
         }) {
             for item in &mut dialog.items {
-                if item.id != HISTORIAN_FALLBACK {
+                if is_expert_model_item(item) {
                     item.checked = allowed_models.contains(&item.id);
+                } else if item.id == EXPERT_FOLLOW_MAIN
+                    && item.checked == dialog.expert_follow_main_initial
+                {
+                    item.checked = follow_main;
                 }
             }
+            dialog.expert_follow_main_initial = follow_main;
         }
     }
 
@@ -142,7 +163,11 @@ impl TuiRuntime {
             .map(|expert| {
                 DialogItem::new(expert.agent_name.clone(), expert.agent_name.clone(), None)
                     .with_section(self.state.t("ui.experts"))
-                    .with_right_detail(expert.model_summary(self.expert_allowed_models(expert)))
+                    .with_right_detail(if self.expert_follows_main(expert) {
+                        self.state.t("ui.follow_main")
+                    } else {
+                        expert.model_summary(self.expert_allowed_models(expert))
+                    })
             })
             .collect();
         let mut dialog = DialogState::new(
@@ -182,6 +207,7 @@ impl TuiRuntime {
         let allowed_models = expert
             .map(|expert| self.expert_allowed_models(expert).to_vec())
             .unwrap_or_default();
+        let follow_main = expert.is_some_and(|expert| self.expert_follows_main(expert));
         let historian = agent_name == "historian";
         let mut dialog = DialogState::new(
             DialogKind::ExpertModelPicker(agent_name),
@@ -194,6 +220,12 @@ impl TuiRuntime {
                     item.with_checked(checked)
                 })
                 .collect(),
+        );
+        dialog.expert_follow_main_initial = follow_main;
+        dialog.items.insert(
+            0,
+            DialogItem::new(EXPERT_FOLLOW_MAIN, self.state.t("ui.follow_main"), None)
+                .with_checked(follow_main),
         );
         if historian {
             let enabled = match self.config_path.as_deref() {
@@ -234,6 +266,7 @@ impl TuiRuntime {
         dialog.expert_primary_query = Some(primary_query);
         dialog.expert_primary_selected_agent = primary_selected_agent;
         if !historian
+            && !follow_main
             && let Some(index) = dialog
                 .items
                 .iter()

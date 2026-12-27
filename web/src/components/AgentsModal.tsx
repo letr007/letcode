@@ -183,7 +183,10 @@ export function AgentsModal(props: AgentsModalProps) {
     ];
   });
 
-  async function saveRouteSetting(key: "reasoning_effort" | "backend" | "fallback_to_main", value: string | boolean) {
+  async function saveRouteSetting(
+    key: "reasoning_effort" | "backend" | "fallback_to_main" | "follow_main",
+    value: string | boolean,
+  ) {
     const expert = selectedExpert();
     const current = catalog();
     if (!expert || !current || saving()) return;
@@ -218,7 +221,7 @@ export function AgentsModal(props: AgentsModalProps) {
   async function saveAllowedModels(nextModels: string[]) {
     const expert = selectedExpert();
     const current = catalog();
-    if (!expert || !current || saving()) return;
+    if (!expert || !current || expert.follow_main || saving()) return;
     setSaving(true);
     setError(null);
     try {
@@ -349,14 +352,14 @@ export function AgentsModal(props: AgentsModalProps) {
                             {expert.agent_name}
                           </span>
                           <span class="font-mono text-[10px] text-[var(--text-muted)]">
-                            {expert.allowed_models.length > 0
-                              ? t("agents.selectedCount", {
-                                  count: expert.allowed_models.length,
-                                })
-                              : t("agents.allAllowed")}
+                            {expert.follow_main
+                              ? t("agents.followingMain")
+                              : expert.allowed_models.length > 0
+                                ? t("agents.selectedCount", { count: expert.allowed_models.length })
+                                : t("agents.allAllowed")}
                           </span>
                         </div>
-                        <Show when={expert.allowed_models[0] ?? expert.route_id}>
+                        <Show when={!expert.follow_main && (expert.allowed_models[0] ?? expert.route_id)}>
                           <div class="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
                             {expert.allowed_models[0] ?? expert.route_id}
                           </div>
@@ -375,9 +378,11 @@ export function AgentsModal(props: AgentsModalProps) {
                         <span class="font-mono font-semibold text-[var(--text-primary)]">
                           {expert().agent_name}
                         </span>
-                        <Show when={expert().allowed_models[0] ?? expert().route_id}>
+                        <Show when={expert().follow_main || (expert().allowed_models[0] ?? expert().route_id)}>
                           <span class="ml-2 font-mono text-[11px] text-[var(--text-muted)]">
-                            {t("agents.defaultRoute")} · {expert().allowed_models[0] ?? expert().route_id}
+                            {expert().follow_main
+                              ? t("agents.followingMain")
+                              : `${t("agents.defaultRoute")} · ${expert().allowed_models[0] ?? expert().route_id}`}
                           </span>
                         </Show>
                       </div>
@@ -385,16 +390,16 @@ export function AgentsModal(props: AgentsModalProps) {
                         <Show when={draftModels().length > 0}>
                           <button
                             type="button"
-                            disabled={saving()}
+                            disabled={saving() || expert().follow_main}
                             onClick={() => void saveAllowedModels([])}
-                            class="press-scale rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                            class="press-scale rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
                           >
                             {t("agents.resetDefault")}
                           </button>
                         </Show>
                         <button
                           type="button"
-                          disabled={saving() || !isDirty()}
+                          disabled={saving() || expert().follow_main || !isDirty()}
                           onClick={() => void saveAllowedModels(draftModels())}
                           class="press-scale inline-flex items-center gap-1.5 rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
                         >
@@ -407,6 +412,20 @@ export function AgentsModal(props: AgentsModalProps) {
                     </div>
 
                     <div class="flex flex-wrap items-start gap-x-6 gap-y-3 border-b border-[var(--border-subtle)] px-4 py-3 text-xs">
+                      <div class="flex w-full items-center justify-between gap-3">
+                        <div>
+                          <div>{t("agents.followMain")}</div>
+                          <p class="mt-1 text-[10.5px] leading-snug text-[var(--text-muted)]">
+                            {t("agents.followMainHint")}
+                          </p>
+                        </div>
+                        <ToggleSwitch
+                          checked={expert().follow_main}
+                          disabled={loading() || saving()}
+                          ariaLabel={t("agents.followMain")}
+                          onChange={() => void saveRouteSetting("follow_main", !expert().follow_main)}
+                        />
+                      </div>
                       <Show when={expert().reasoning_efforts.length > 0 || expert().reasoning_effort}>
                         <div class="min-w-[12rem] flex-1">
                           <div class="mb-1 text-[11px] text-[var(--text-muted)]">
@@ -483,7 +502,7 @@ export function AgentsModal(props: AgentsModalProps) {
                               <div class="flex items-center gap-2">
                               <button
                                 type="button"
-                                disabled={saving()}
+                                disabled={saving() || expert().follow_main}
                                 aria-pressed={checked()}
                                 onClick={() => toggleModel(model.id)}
                                 class={`press-scale flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition disabled:opacity-50 ${
@@ -517,7 +536,7 @@ export function AgentsModal(props: AgentsModalProps) {
                               <Show when={checked()}>
                                 <button
                                   type="button"
-                                  disabled={saving() || isDefault()}
+                                  disabled={saving() || expert().follow_main || isDefault()}
                                   onClick={(e) => setDefaultModel(model.id, e.currentTarget)}
                                   class={`anim-inline-in press-scale shrink-0 rounded-md border px-2 py-1 text-[11px] transition disabled:opacity-60 ${
                                     isDefault()

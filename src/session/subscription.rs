@@ -28,6 +28,7 @@ pub(crate) struct SessionView {
     pub models: Vec<ModelCatalogEntry>,
     pub expert_models: IndexMap<String, String>,
     pub expert_allowed_models: IndexMap<String, Vec<String>>,
+    pub expert_follow_main: std::collections::HashSet<String>,
     pub todos: Vec<TodoItem>,
     pub token_usage: Option<TokenUsageEvent>,
     pub running: bool,
@@ -56,6 +57,7 @@ impl SessionView {
             models: Vec::new(),
             expert_models: IndexMap::new(),
             expert_allowed_models: IndexMap::new(),
+            expert_follow_main: Default::default(),
             todos: Vec::new(),
             token_usage: None,
             running: false,
@@ -190,7 +192,13 @@ impl SessionView {
             ExpertAllowedModelsChanged {
                 agent_name,
                 model_ids,
+                follow_main,
             } => {
+                if *follow_main {
+                    self.expert_follow_main.insert(agent_name.clone());
+                } else {
+                    self.expert_follow_main.remove(agent_name);
+                }
                 self.expert_allowed_models
                     .insert(agent_name.clone(), model_ids.clone());
             }
@@ -459,6 +467,7 @@ impl Publication {
         view.models = std::mem::take(&mut state.view.models);
         view.expert_models = std::mem::take(&mut state.view.expert_models);
         view.expert_allowed_models = std::mem::take(&mut state.view.expert_allowed_models);
+        view.expert_follow_main = std::mem::take(&mut state.view.expert_follow_main);
         let changed = !state.view.queue.is_empty();
         if changed {
             view.queue = Arc::new(

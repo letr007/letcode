@@ -352,12 +352,9 @@ fn historian_helper(parent: &Agent) -> Result<Agent> {
     )
 }
 
-fn main_route_for_retry<'a>(agent: &'a Agent, failed: &ModelRoute) -> Option<&'a ModelRoute> {
-    let main = agent
-        .inherited_main_route
-        .as_ref()
-        .or_else(|| agent.primary_route())?;
-    (agent.historian_fallback_to_main && main != failed).then_some(main)
+fn main_route_for_retry(agent: &Agent, failed: &ModelRoute) -> Option<ModelRoute> {
+    let main = agent.main_route()?;
+    (agent.historian_fallback_to_main && &main != failed).then_some(main)
 }
 
 fn fallback_work(
@@ -371,7 +368,7 @@ fn fallback_work(
         return Ok(None);
     };
     let mut seed = AgentFactory::launch_seed(agent);
-    if seed.primary_route() != Some(main) {
+    if seed.primary_route() != Some(&main) {
         seed.apply_prepared_route(agent.prepare_primary_route(main.clone())?);
     }
     // Only this isolated launch inherits the main route instead of resolving the expert policy.

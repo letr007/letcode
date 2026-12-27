@@ -125,6 +125,7 @@ pub(crate) enum SessionTransportEvent {
     ExpertAllowedModelsChanged {
         agent_name: String,
         model_ids: Vec<String>,
+        follow_main: bool,
     },
     RedactionChanged {
         enabled: bool,
