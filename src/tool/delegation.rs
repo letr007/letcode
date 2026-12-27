@@ -5,18 +5,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
-use crate::permission::path_preview;
-use crate::tool_names;
+use super::resource::path_preview;
+use crate::tool::names;
 
-use super::paths::{
-    join_workspace_path, outside_new_workspace_path, outside_workspace_label, workspace_root,
-};
+use super::paths::{join_workspace_path, outside_new_workspace_path, outside_workspace_label};
 use super::{
     MAX_SUBAGENT_LIST_ITEMS, MAX_SUBAGENT_TEXT_FIELD_CHARS, PreparedApplyPatch,
     PreparedWritableLeaf,
 };
 
-pub use crate::transcript::NormalizedSubagentInput;
+pub use crate::event_store::NormalizedSubagentInput;
 
 impl NormalizedSubagentInput {
     pub fn render_for_delegate(&self, tool_name: &str) -> String {
@@ -44,7 +42,7 @@ impl NormalizedSubagentInput {
             ));
         }
 
-        if tool_name == tool_names::TOOL_AGENT_EXPLORE {
+        if tool_name == names::TOOL_AGENT_EXPLORE {
             lines.push("模式：仅只读探索。".into());
         }
 
@@ -62,27 +60,6 @@ impl NormalizedSubagentInput {
     pub fn has_write_scope(&self) -> bool {
         !self.owned_paths.is_empty()
     }
-
-    pub fn permits_write_path(&self, path: &str) -> bool {
-        let normalized = normalize_delegation_path(path);
-        !normalized.is_empty()
-            && self
-                .owned_paths
-                .iter()
-                .any(|prefix| path_matches_scope(&normalized, prefix))
-    }
-}
-
-fn normalize_delegation_path(path: &str) -> String {
-    path.trim()
-        .trim_start_matches("./")
-        .trim_matches('/')
-        .to_string()
-}
-
-fn path_matches_scope(path: &str, scope: &str) -> bool {
-    let scope = normalize_delegation_path(scope);
-    !scope.is_empty() && (path == scope || path.starts_with(&format!("{scope}/")))
 }
 
 /// Run-local directory authorization for a delegated child agent.
@@ -93,12 +70,12 @@ pub(crate) struct SubagentPathScope {
 }
 
 impl SubagentPathScope {
-    pub(crate) fn from_input(input: &NormalizedSubagentInput) -> Result<Option<Self>> {
+    pub(crate) fn from_input(root: &Path, input: &NormalizedSubagentInput) -> Result<Option<Self>> {
         if input.owned_paths.is_empty() {
             return Ok(None);
         }
         Ok(Some(Self {
-            owned_roots: canonicalize_scope_roots(&input.owned_paths)?,
+            owned_roots: canonicalize_scope_roots(root, &input.owned_paths)?,
         }))
     }
 
@@ -123,10 +100,10 @@ impl SubagentPathScope {
     }
 }
 
-fn canonicalize_scope_roots(paths: &[String]) -> Result<Vec<PathBuf>> {
+fn canonicalize_scope_roots(root: &Path, paths: &[String]) -> Result<Vec<PathBuf>> {
     let mut roots = Vec::with_capacity(paths.len());
     for path in paths {
-        let canonical = resolve_scope_destination(path)
+        let canonical = resolve_scope_destination(root, path)
             .with_context(|| format!("delegated path scope root cannot be resolved: {path}"))?;
         roots.push(canonical);
     }
@@ -140,10 +117,10 @@ fn path_under_root(path: &Path, root: &Path) -> bool {
 pub(crate) fn is_delegation_path_scoped_tool(name: &str) -> bool {
     matches!(
         name,
-        tool_names::TOOL_FS_WRITE
-            | tool_names::TOOL_FS_APPEND
-            | tool_names::TOOL_FS_MKDIR
-            | tool_names::TOOL_EDIT_APPLY_PATCH
+        names::TOOL_FS_WRITE
+            | names::TOOL_FS_APPEND
+            | names::TOOL_FS_MKDIR
+            | names::TOOL_EDIT_APPLY_PATCH
     )
 }
 
@@ -152,15 +129,15 @@ pub(crate) fn is_delegation_path_scoped_tool(name: &str) -> bool {
 pub(crate) fn delegation_scope_denial(
     scope: &SubagentPathScope,
     tool: &str,
-    args: &Value,
     prepared_writable: Option<&PreparedWritableLeaf>,
     prepared_patch: Option<&PreparedApplyPatch>,
+    directory: Option<&Path>,
 ) -> Option<String> {
     if !is_delegation_path_scoped_tool(tool) {
         return None;
     }
 
-    if tool == tool_names::TOOL_EDIT_APPLY_PATCH {
+    if tool == names::TOOL_EDIT_APPLY_PATCH {
         let Some(prepared) = prepared_patch else {
             return Some(
                 "delegated path scope denied: edit__apply_patch missing prepared targets".into(),
@@ -185,7 +162,7 @@ pub(crate) fn delegation_scope_denial(
         return None;
     }
 
-    if matches!(tool, tool_names::TOOL_FS_WRITE | tool_names::TOOL_FS_APPEND) {
+    if matches!(tool, names::TOOL_FS_WRITE | names::TOOL_FS_APPEND) {
         let Some(prepared) = prepared_writable else {
             return Some(format!(
                 "delegated path scope denied: {tool} missing prepared writable leaf"
@@ -201,38 +178,28 @@ pub(crate) fn delegation_scope_denial(
         return None;
     }
 
-    let Some(path) = args.get("path").and_then(Value::as_str) else {
+    let Some(destination) = directory else {
         return Some("delegated path scope denied: fs__mkdir missing path".into());
     };
-    let destination = match resolve_scope_destination(path) {
-        Ok(path) => path,
-        Err(error) => {
-            return Some(format!(
-                "delegated path scope denied: cannot resolve mkdir path: {error}"
-            ));
-        }
-    };
-    if !mkdir_creates_only_within_owned(&destination, scope) {
+    if !mkdir_creates_only_within_owned(destination, scope) {
         return Some(format!(
             "delegated path scope denied: fs__mkdir target {}, which is outside owned_paths or would create parents outside owned_paths",
-            path_preview(&destination)
+            path_preview(destination)
         ));
     }
     None
 }
 
-pub(crate) fn outside_delegation_workspace_path(path: &str) -> Option<String> {
-    let root = workspace_root().ok()?;
-    if let Ok(resolved) = resolve_scope_destination(path) {
-        return outside_workspace_label(&root, &resolved);
+pub(crate) fn outside_delegation_workspace_path(root: &Path, path: &str) -> Option<String> {
+    if let Ok(resolved) = resolve_scope_destination(root, path) {
+        return outside_workspace_label(root, &resolved);
     }
 
-    outside_new_workspace_path(path)
+    outside_new_workspace_path(root, path)
 }
 
-fn resolve_scope_destination(path: &str) -> Result<PathBuf> {
-    let root = workspace_root()?;
-    let candidate = join_workspace_path(&root, path);
+fn resolve_scope_destination(root: &Path, path: &str) -> Result<PathBuf> {
+    let candidate = join_workspace_path(root, path);
     if candidate.as_os_str().is_empty() {
         bail!("path cannot be empty");
     }
@@ -337,7 +304,7 @@ pub fn normalize_subagent_input(tool_name: &str, args: &Value) -> Result<Normali
     let owned_paths = optional_trimmed_string_list(args, "owned_paths")?;
     if matches!(
         tool_name,
-        tool_names::TOOL_AGENT_FIXER | tool_names::TOOL_AGENT_GENERAL
+        names::TOOL_AGENT_FIXER | names::TOOL_AGENT_GENERAL
     ) && owned_paths.is_empty()
     {
         bail!("{tool_name} requires non-empty owned_paths for file-level write locking");

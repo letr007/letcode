@@ -1,7 +1,11 @@
 import type {
+  ChildFrame,
+  ChildOutput,
   ConnectionStatus,
   ServerEventEnvelope,
+  SessionListResponse,
   SessionStatusChange,
+  SessionTarget,
 } from "../types";
 import { scopedPath } from "../workspace/scope";
 
@@ -22,6 +26,7 @@ const SSE_ENVELOPE_EVENTS = [
   "user_shell_output",
   "user_shell_finished",
   "user_shell_rejected",
+  "queue_changed",
   "queued_prompt_accepted",
   "prompt_cancelled",
   "permission_requested",
@@ -47,45 +52,68 @@ const SSE_ENVELOPE_EVENTS = [
 export type SessionStreamEvent =
   | { type: "connection"; status: ConnectionStatus }
   | { type: "envelope"; envelope: ServerEventEnvelope }
+  | { type: "session_list"; list: SessionListResponse }
   | { type: "session_status"; change: SessionStatusChange }
   | { type: "caught_up" }
   | { type: "resync_required" }
   | { type: "reconnect" };
 
+interface ChildSelection {
+  target: SessionTarget;
+  id: string;
+  receive: (output: ChildOutput) => void;
+}
+
 export class SessionStream {
+  private child: ChildSelection | null = null;
+
+  selectChild(next: ChildSelection | null): void {
+    const previous = this.child;
+    this.child = next;
+    if (!this.source || !this.listener || !this.target) return;
+    const matches = (child: ChildSelection | null) =>
+      child && this.cursorFor(child.target) !== undefined ? child.id : undefined;
+    if (matches(previous) !== matches(next)) {
+      this.connect(this.target, this.seqValue, this.listener);
+    }
+  }
+
   private source: EventSource | null = null;
   private timer: number | null = null;
   private attempt = 0;
   private seqValue = 0;
-  private sessionId = "";
+  private target: SessionTarget | null = null;
   private listener: ((event: SessionStreamEvent) => void) | null = null;
 
   hasConnection(): boolean {
     return this.source !== null;
   }
 
-  cursorFor(sessionId: string): number | undefined {
-    return this.sessionId === sessionId ? this.seqValue : undefined;
+  cursorFor(target: SessionTarget): number | undefined {
+    return this.target?.session_id === target.session_id && this.target.instance_id === target.instance_id
+      ? this.seqValue : undefined;
   }
 
   connect(
-    sessionId: string,
+    target: SessionTarget | null,
     afterSeq: number,
     listener: (event: SessionStreamEvent) => void,
   ): void {
-    this.reset(sessionId, afterSeq);
+    this.reset(target, afterSeq);
     this.listener = listener;
     this.emit({
       type: "connection",
       status: this.attempt > 0 ? "reconnecting" : "connecting",
     });
 
-    const params = new URLSearchParams();
-    params.set("after_seq", String(this.seqValue));
-    if (sessionId) {
-      params.set("session_id", sessionId);
-    }
-    const es = new EventSource(scopedPath(`/v1/events?${params.toString()}`), {
+    const params = target && new URLSearchParams({
+      after_seq: String(this.seqValue),
+      session_id: target.session_id,
+      instance_id: target.instance_id,
+    });
+    const child = this.child && this.cursorFor(this.child.target) !== undefined ? this.child : null;
+    if (child) params?.set("child_session_id", child.id);
+    const es = new EventSource(scopedPath(params ? `/v1/events?${params}` : "/v1/events"), {
       withCredentials: true,
     });
     this.source = es;
@@ -98,28 +126,21 @@ export class SessionStream {
       this.emit({ type: "connection", status: "connected" });
     };
 
-    es.addEventListener("connected", (ev) => {
-      if (this.source !== es) {
-        return;
-      }
-      try {
-        const data = JSON.parse((ev as MessageEvent<string>).data) as {
-          latest_seq?: number;
-        };
-        if (typeof data.latest_seq === "number") {
-          this.advance(data.latest_seq);
-        }
-      } catch {}
-      this.resetBackoff();
-      this.emit({ type: "connection", status: "connected" });
-      this.emit({ type: "caught_up" });
-    });
+    es.onerror = (event) => {
+      if (event instanceof MessageEvent || this.source !== es) return;
+      this.reconnect();
+    };
 
-    es.addEventListener("resync_required", () => {
-      if (this.source !== es) {
+    es.addEventListener("session_list", (ev) => {
+      if (this.source !== es) return;
+      let list: SessionListResponse;
+      try {
+        list = JSON.parse((ev as MessageEvent<string>).data) as SessionListResponse;
+      } catch {
+        this.reconnect();
         return;
       }
-      this.emit({ type: "resync_required" });
+      this.emit({ type: "session_list", list });
     });
 
     es.addEventListener("session_status_changed", (ev) => {
@@ -132,10 +153,70 @@ export class SessionStream {
           (ev as MessageEvent<string>).data,
         ) as SessionStatusChange;
       } catch {
+        this.reconnect();
         return;
       }
       this.emit({ type: "session_status", change });
     });
+
+    if (!target) return;
+
+    const resync = () => {
+      if (this.source !== es) return;
+      es.close();
+      this.source = null;
+      this.emit({ type: "resync_required" });
+    };
+
+    es.addEventListener("connected", (ev) => {
+      if (this.source !== es) {
+        return;
+      }
+      try {
+        const data = JSON.parse((ev as MessageEvent<string>).data) as {
+          latest_seq?: number;
+          instance_id: string;
+        };
+        if (data.instance_id !== target.instance_id) {
+          resync();
+          return;
+        }
+        if (typeof data.latest_seq === "number") {
+          this.advance(data.latest_seq);
+        }
+      } catch {
+        resync();
+        return;
+      }
+      this.resetBackoff();
+      this.emit({ type: "connection", status: "connected" });
+      this.emit({ type: "caught_up" });
+    });
+
+    es.addEventListener("resync_required", resync);
+
+    if (child) {
+      let instance: string | null = null;
+      es.addEventListener("child_session_output", (ev) => {
+        if (this.source !== es) return;
+        let frame: ChildFrame;
+        try {
+          frame = JSON.parse((ev as MessageEvent<string>).data) as ChildFrame;
+        } catch {
+          this.reconnect();
+          return;
+        }
+        if (frame.session_id !== target.session_id || frame.instance_id !== target.instance_id ||
+          frame.child_session_id !== child.id) return;
+        if (frame.output.kind === "snapshot" && frame.output.messages) {
+          instance = frame.child_instance_id;
+        } else if (instance !== frame.child_instance_id) {
+          return;
+        }
+        if (frame.output.kind === "closed") instance = null;
+        this.child?.receive(frame.output);
+      });
+    }
 
     for (const eventName of SSE_ENVELOPE_EVENTS) {
       es.addEventListener(eventName, (ev) => {
@@ -150,12 +231,12 @@ export class SessionStream {
         } catch {
           return;
         }
-        if (
-          this.sessionId &&
-          envelope.session_id &&
-          envelope.session_id !== this.sessionId &&
-          envelope.type !== "session_switched"
-        ) {
+        if (envelope.session_id !== target.session_id) {
+          if (envelope.type === "session_switched") this.emit({ type: "envelope", envelope });
+          return;
+        }
+        if (envelope.instance_id !== target.instance_id) {
+          resync();
           return;
         }
         this.resetBackoff();
@@ -166,31 +247,27 @@ export class SessionStream {
         this.emit({ type: "envelope", envelope });
       });
     }
-
-    es.onerror = (event) => {
-      if (event instanceof MessageEvent || this.source !== es) {
-        return;
-      }
-      es.close();
-      this.source = null;
-      this.emit({ type: "connection", status: "reconnecting" });
-      const delayMs = Math.min(15_000, 1000 * 2 ** Math.min(this.attempt, 4));
-      this.attempt += 1;
-      this.clearTimer();
-      const handle = window.setTimeout(() => {
-        if (this.timer !== handle) {
-          return;
-        }
-        this.timer = null;
-        this.emit({ type: "reconnect" });
-      }, delayMs);
-      this.timer = handle;
-    };
   }
 
-  reset(sessionId: string, afterSeq: number): void {
+  reconnect(): void {
+    if (!this.source) return;
+    this.source.close();
+    this.source = null;
+    this.emit({ type: "connection", status: "reconnecting" });
+    const delayMs = Math.min(15_000, 1000 * 2 ** Math.min(this.attempt, 4));
+    this.attempt += 1;
+    this.clearTimer();
+    const handle = window.setTimeout(() => {
+      if (this.timer !== handle) return;
+      this.timer = null;
+      this.emit({ type: "reconnect" });
+    }, delayMs);
+    this.timer = handle;
+  }
+
+  reset(target: SessionTarget | null, afterSeq: number): void {
     this.stop();
-    this.sessionId = sessionId;
+    this.target = target;
     this.seqValue = afterSeq;
   }
 

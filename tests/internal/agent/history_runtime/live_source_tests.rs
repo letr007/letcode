@@ -1,10 +1,15 @@
 use super::*;
-use crate::transcript::{TranscriptEvent, TranscriptRecorder};
+use crate::agent::events::TurnStartedEvent;
+use crate::agent::request_builder::{HistoryToolCall, ModelRequestMetadata};
+use crate::agent::route::{ConfiguredPrimaryRouteFactory, PrimaryRouteFactory};
+use crate::event_store::TranscriptEvent;
+use crate::projection::workflow_state::{TodoItem, TodoStatus};
+use crate::session::TranscriptRecorder;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn agent_with_recorder(root: &std::path::Path) -> (Agent, Arc<Mutex<TranscriptRecorder>>) {
-    let config = crate::model_runtime::RuntimeConfig::from_toml(
+    let config = crate::model::RuntimeConfig::from_toml(
         r#"
 active_provider="test"
 [providers.test]
@@ -22,10 +27,10 @@ max_output_tokens=128
 "#,
     )
     .unwrap()
-    .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+    .resolve(&crate::model::ProtocolRegistry::builtins())
     .unwrap();
     let mut agent = Agent::new("m", 5, 0);
-    agent.set_primary_route(crate::config::ModelRoute::new("test", "m"));
+    agent.set_primary_route(crate::configuration::ModelRoute::new("test", "m"));
     agent.set_resolved_model_route(Some(Arc::new(config.route("test", "m").unwrap().clone())));
     let mut recorder = TranscriptRecorder::create(root).unwrap();
     recorder.record_session_started("test/m").unwrap();
@@ -33,18 +38,16 @@ max_output_tokens=128
     let projected = recorder.clone();
     agent.set_runtime_snapshot_provider(Arc::new(move || {
         let recorder = projected.lock().unwrap();
-        Ok(
-            crate::transcript::transcript_projection::project_runtime_restore_snapshot(
-                recorder.session_id().into(),
-                crate::transcript::read_records(recorder.path())?,
-                crate::transcript::transcript_projection::SessionContextCursor {
-                    branch_id: None,
-                    leaf_sequence: None,
-                },
-                &[],
-            )?
-            .snapshot,
-        )
+        Ok(crate::projection::project_runtime_restore_snapshot(
+            recorder.session_id().into(),
+            crate::event_store::read_records(recorder.path())?,
+            crate::projection::SessionContextCursor {
+                branch_id: None,
+                leaf_sequence: None,
+            },
+            &[],
+        )?
+        .snapshot)
     }));
     agent.reload_runtime_snapshot_from_provider().unwrap();
     (agent, recorder)
@@ -69,7 +72,9 @@ fn append_live_group(
         .append_history_item(HistoryItem::AssistantTurn {
             parts: calls
                 .iter()
-                .map(|call| crate::protocol_frames::AssistantPart::ToolCall(call.clone()))
+                .map(|call| {
+                    crate::projection::protocol_frames::AssistantPart::ToolCall(call.clone())
+                })
                 .collect(),
         })
         .unwrap();
@@ -80,7 +85,7 @@ fn append_live_group(
             calls
                 .clone()
                 .into_iter()
-                .map(crate::protocol_frames::AssistantPart::ToolCall)
+                .map(crate::projection::protocol_frames::AssistantPart::ToolCall)
                 .collect(),
         )
         .unwrap();
@@ -184,7 +189,7 @@ mod integration_tests {
                     .unwrap();
                 }
             });
-            let config = crate::model_runtime::RuntimeConfig::from_toml(&format!(
+            let config = crate::model::RuntimeConfig::from_toml(&format!(
                 r#"active_provider="test"
 [providers.test]
 protocol="responses"
@@ -210,7 +215,7 @@ max_output_tokens=4096
 "#
             ))
             .unwrap()
-            .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+            .resolve(&crate::model::ProtocolRegistry::builtins())
             .unwrap();
             let route = config.route("test", "test-model").unwrap().clone();
             let mut agent = Agent::new("test-model", 5, 0);
@@ -222,7 +227,7 @@ max_output_tokens=4096
                     ..Default::default()
                 },
             )]));
-            agent.set_primary_route(crate::config::ModelRoute::new("test", "test-model"));
+            agent.set_primary_route(crate::configuration::ModelRoute::new("test", "test-model"));
             agent.set_resolved_model_route(Some(Arc::new(route)));
             let directory = tempfile::tempdir().unwrap();
             let mut recorder = TranscriptRecorder::create(directory.path()).unwrap();
@@ -232,13 +237,13 @@ max_output_tokens=4096
                 .unwrap();
             recorder
                 .record_assistant_parts(vec![
-                    crate::protocol_frames::AssistantPart::Reasoning {
+                    crate::projection::protocol_frames::AssistantPart::Reasoning {
                         item_id: None,
                         text: "READABLE-REASONING".into(),
                         replay: None,
                         progress_update: false,
                     },
-                    crate::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
+                    crate::projection::protocol_frames::AssistantPart::ToolCall(HistoryToolCall {
                         call_id: "read-1".into(),
                         name: "fs__read".into(),
                         arguments_json: r#"{"path":"parser.rs"}"#.into(),
@@ -263,11 +268,11 @@ max_output_tokens=4096
             let projected = recorder.clone();
             agent.set_runtime_snapshot_provider(Arc::new(move || {
                 let recorder = projected.lock().unwrap();
-                let records = crate::transcript::read_records(recorder.path())?;
-                Ok(crate::transcript::transcript_projection::project_runtime_restore_snapshot(
+                let records = crate::event_store::read_records(recorder.path())?;
+                Ok(crate::projection::project_runtime_restore_snapshot(
                     recorder.session_id().to_string(),
                     records,
-                    crate::transcript::transcript_projection::SessionContextCursor {
+                    crate::projection::SessionContextCursor {
                         branch_id: None,
                         leaf_sequence: None,
                     },
@@ -276,9 +281,9 @@ max_output_tokens=4096
                 .snapshot)
             }));
             agent.reload_runtime_snapshot_from_provider().unwrap();
-            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, _rx) = crate::session::runner::SessionTransportEventSender::channel();
             let runtime = Arc::new(crate::session::historian::historian_runtime(
-                crate::subagent::SubagentPool::new(),
+                crate::session::subagent::SubagentPool::new(),
                 directory.path().into(),
                 recorder.clone(),
                 tx,
@@ -307,7 +312,7 @@ max_output_tokens=4096
                 1,
                 "the repaired response publishes the prefix it covers"
             );
-            let records = crate::transcript::read_records(recorder.lock().unwrap().path()).unwrap();
+            let records = crate::event_store::read_records(recorder.lock().unwrap().path()).unwrap();
             let child_id = records
                 .iter()
                 .find_map(|record| match &record.event {
@@ -320,7 +325,7 @@ max_output_tokens=4096
                 })
                 .unwrap();
             let child_records =
-                crate::transcript::read_child_session_records(directory.path(), &child_id).unwrap();
+                crate::event_store::read_child_session_records(directory.path(), &child_id).unwrap();
             let exchanges: Vec<_> = child_records
                 .iter()
                 .filter_map(|record| match &record.event {
@@ -364,7 +369,7 @@ max_output_tokens=4096
 
     #[tokio::test]
     async fn one_historian_work_covers_a_bounded_chunk_of_the_uncovered_region() {
-        use crate::request_builder::HistoryToolCall;
+        use crate::agent::request_builder::HistoryToolCall;
         let root = tempfile::tempdir().unwrap();
         let (mut agent, recorder) = agent_with_recorder(root.path());
         {
@@ -376,13 +381,15 @@ max_output_tokens=4096
             for index in 0..40 {
                 let call_id = format!("read-{index}");
                 recorder
-                    .record_assistant_parts(vec![crate::protocol_frames::AssistantPart::ToolCall(
-                        HistoryToolCall {
-                            call_id: call_id.clone(),
-                            name: "fs__read".into(),
-                            arguments_json: r#"{"path":"source.rs"}"#.into(),
-                        },
-                    )])
+                    .record_assistant_parts(vec![
+                        crate::projection::protocol_frames::AssistantPart::ToolCall(
+                            HistoryToolCall {
+                                call_id: call_id.clone(),
+                                name: "fs__read".into(),
+                                arguments_json: r#"{"path":"source.rs"}"#.into(),
+                            },
+                        ),
+                    ])
                     .unwrap();
                 recorder
                     .record_tool_call_finished(
@@ -418,7 +425,7 @@ max_output_tokens=4096
             .and_then(|provenance| provenance.source_id.clone());
         assert_eq!(Some(prepared.source_ids[0].clone()), oldest);
 
-        let publication = crate::historian::parse_publication(
+        let publication = crate::agent::historian::parse_publication(
             &prepared.id,
             &prepared.source_ids,
             &format!(
@@ -427,14 +434,12 @@ max_output_tokens=4096
             ),
         )
         .unwrap();
-        recorder
-            .lock()
-            .unwrap()
-            .record_history_event(
-                TranscriptEvent::HistoryPublished(publication),
-                prepared.revision,
-            )
-            .unwrap();
+        crate::session::journal::record_history_event(
+            &mut recorder.lock().unwrap(),
+            TranscriptEvent::HistoryPublished(publication),
+            prepared.revision,
+        )
+        .unwrap();
         agent.reload_runtime_snapshot_from_provider().unwrap();
         let next = work(&agent, true, None).unwrap().unwrap();
         let following = persisted_history_snapshot(&agent)
@@ -499,21 +504,19 @@ max_output_tokens=4096
         assert_eq!(prepared.source_ids, expected);
         assert_eq!(prepared.source_ids.len(), 10);
         assert!(prepared.input.text.contains("unique body first-7"));
-        let mut publication = crate::historian::parse_publication(
+        let mut publication = crate::agent::historian::parse_publication(
             &prepared.id,
             &prepared.source_ids,
             "<episode><end>10</end><title>Inspected sources</title><importance>70</importance><detailed>Detailed result</detailed><compact>Result</compact><anchor>Sources</anchor></episode>",
         )
         .unwrap();
         publication.project_path = Some(prepared.project_path);
-        recorder
-            .lock()
-            .unwrap()
-            .record_history_event(
-                TranscriptEvent::HistoryPublished(publication),
-                prepared.revision,
-            )
-            .unwrap();
+        crate::session::journal::record_history_event(
+            &mut recorder.lock().unwrap(),
+            TranscriptEvent::HistoryPublished(publication),
+            prepared.revision,
+        )
+        .unwrap();
         append_live_group(&mut agent, &recorder, "second", 2);
         let canonical = persisted_history_snapshot(&agent).unwrap();
         let tail = canonical.active_protocol_frames()[10..].to_vec();
@@ -522,21 +525,19 @@ max_output_tokens=4096
             application.first_kept_entry_id,
             tail[0].source_provenance.as_ref().unwrap().source_id
         );
-        recorder
-            .lock()
-            .unwrap()
-            .record_history_event(
-                TranscriptEvent::HistoryApplied(application),
-                prepared.revision,
-            )
-            .unwrap();
+        crate::session::journal::record_history_event(
+            &mut recorder.lock().unwrap(),
+            TranscriptEvent::HistoryApplied(application),
+            prepared.revision,
+        )
+        .unwrap();
         agent.reload_runtime_snapshot_from_provider().unwrap();
         assert_eq!(
             agent.active_history_items().last(),
             Some(&tail.last().unwrap().item)
         );
         let second = work(&agent, true, None).unwrap().unwrap();
-        let publication = crate::historian::parse_publication(
+        let publication = crate::agent::historian::parse_publication(
             &second.id,
             &second.source_ids,
             &format!(
@@ -545,24 +546,20 @@ max_output_tokens=4096
             ),
         )
         .unwrap();
-        recorder
-            .lock()
-            .unwrap()
-            .record_history_event(
-                TranscriptEvent::HistoryPublished(publication),
-                second.revision,
-            )
-            .unwrap();
+        crate::session::journal::record_history_event(
+            &mut recorder.lock().unwrap(),
+            TranscriptEvent::HistoryPublished(publication),
+            second.revision,
+        )
+        .unwrap();
         let second_application = pending_application(&agent, true).unwrap().unwrap();
         assert!(second_application.first_kept_entry_id.is_none());
-        recorder
-            .lock()
-            .unwrap()
-            .record_history_event(
-                TranscriptEvent::HistoryApplied(second_application),
-                second.revision,
-            )
-            .unwrap();
+        crate::session::journal::record_history_event(
+            &mut recorder.lock().unwrap(),
+            TranscriptEvent::HistoryApplied(second_application),
+            second.revision,
+        )
+        .unwrap();
         agent.reload_runtime_snapshot_from_provider().unwrap();
         append_live_group(&mut agent, &recorder, "third", 1);
         assert!(
@@ -584,11 +581,8 @@ max_output_tokens=4096
         let observed = recorder.clone();
         let mut events = move |event| {
             std::future::ready(
-                crate::agent::event_journal::persist_agent_event(
-                    &mut observed.lock().unwrap(),
-                    &event,
-                )
-                .map(|_| ()),
+                crate::session::journal::persist_agent_event(&mut observed.lock().unwrap(), &event)
+                    .map(|_| ()),
             )
         };
         if let Some(application) = application {
@@ -685,7 +679,7 @@ max_output_tokens=4096
         let mut events = Vec::new();
         {
             let mut on_event = |event: AgentEvent| {
-                let result = crate::agent::event_journal::persist_agent_event(
+                let result = crate::session::journal::persist_agent_event(
                     &mut recorder.lock().unwrap(),
                     &event,
                 )
@@ -701,7 +695,7 @@ max_output_tokens=4096
         assert!(matches!(
             events.last(),
             Some(AgentEvent::InternalContinuation {
-                source: crate::transcript::InternalContinuationSource::CompactionReminder,
+                source: crate::event_store::InternalContinuationSource::CompactionReminder,
                 ..
             })
         ));
@@ -769,29 +763,29 @@ enabled = false
 allowed_models = ["test/small"]
 fallback_to_main = {enabled}
 "#)).unwrap();
-            let config = crate::config::AppConfig::load_from_path(&path).unwrap();
+            let config = crate::configuration::AppConfig::load_from_path(&path).unwrap();
             let (mut agent, recorder) = agent_with_recorder(dir.path());
-            let factory = Arc::new(crate::ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
+            let factory = Arc::new(ConfiguredPrimaryRouteFactory::new_with_runtime_catalog(
                 config.providers.clone(), config.global.retry.clone(), config.runtime_catalog.clone(),
             ));
             agent.apply_prepared_route(factory.prepare_route(ModelRoute::new("test", "m")).unwrap());
             agent.set_primary_route_factory(factory);
-            crate::install_expert_route_factory(&mut agent, &config).unwrap();
+            crate::session::install_expert_route_factory(&mut agent, &config).unwrap();
             {
                 let mut log = recorder.lock().unwrap();
                 log.record_user_message("Fix the parser").unwrap();
                 log.record_assistant_message("Fixed the parser").unwrap();
             }
             agent.reload_runtime_snapshot_from_provider().unwrap();
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let (tx, mut rx) = crate::session::runner::SessionTransportEventSender::channel();
             if hosted {
                 agent.historian_runtime = Some(Arc::new(crate::session::historian::historian_runtime(
-                    crate::subagent::SubagentPool::new(), dir.path().into(), recorder.clone(), tx,
+                    crate::session::subagent::SubagentPool::new(), dir.path().into(), recorder.clone(), tx,
                     crate::session::child_view::ChildLiveText::default(),
                 )));
             }
             let mut events = |event| std::future::ready(
-                crate::agent::event_journal::persist_agent_event(&mut recorder.lock().unwrap(), &event).map(|_| ())
+                crate::session::journal::persist_agent_event(&mut recorder.lock().unwrap(), &event).map(|_| ())
             );
             let result = advance(&mut agent, true, true, &mut events).await;
             if enabled && !fail_main {

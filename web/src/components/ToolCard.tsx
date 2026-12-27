@@ -5,6 +5,7 @@ import { FieldsList, TodosList, ToolOutput } from "./ToolOutput";
 import {
   type ParsedToolArgs,
   formatGitCommand,
+  hostedWebAction,
   looksLikeDiff,
   parseToolArgs,
 } from "./toolFormat";
@@ -55,13 +56,13 @@ const TOOL_NAME_KEYS: Record<string, I18nKey> = {
   "code__ast_search": "tool.name.code_ast_search",
   "code__ast_replace_preview": "tool.name.code_ast_replace_preview",
   "web__fetch": "tool.name.web_fetch",
+  web_search: "tool.name.web_search",
   skill: "tool.name.skill",
   "skill__resource_list": "tool.name.skill_resource_list",
   "skill__resource_read": "tool.name.skill_resource_read",
   "util__echo": "tool.name.util_echo",
   question: "tool.name.question",
   "workflow__todos": "tool.name.workflow_todos",
-  "workflow__auto_continue": "tool.name.workflow_auto_continue",
   "memory__edit": "tool.name.memory_edit",
   "memory__read": "tool.name.memory_read",
   "context__search": "tool.name.context_search",
@@ -74,7 +75,11 @@ const TOOL_NAME_KEYS: Record<string, I18nKey> = {
   "agent__cancel": "tool.name.agent_cancel",
 };
 
-export function toolDisplayName(name: string): string {
+export function toolDisplayName(name: string, args?: Record<string, unknown> | null): string {
+  if (name === "web_search") {
+    if (args?.type === "open_page") return t("tool.name.web_open_page");
+    if (args?.type === "find_in_page") return t("tool.name.web_find_in_page");
+  }
   const key = TOOL_NAME_KEYS[name];
   if (key) return t(key);
   if (name.startsWith("agent__")) return t("tool.name.agent");
@@ -132,6 +137,7 @@ export function extractHeadline(
   category: ToolCategory,
   args: Record<string, unknown> | null,
 ): string | null {
+  if (tool.name === "web_search") return hostedWebAction(args)?.detail || null;
   if (isSendTool(tool.name)) {
     const message = sendMessage(args);
     const line = message.split("\n").find((entry) => entry.trim().length > 0)?.trim();
@@ -159,9 +165,6 @@ export function extractHeadline(
   }
   if (tool.name === "workflow__todos" && Array.isArray(args?.items)) {
     return t("tool.todos.summary", { count: args.items.length });
-  }
-  if (tool.name === "workflow__auto_continue" && typeof args?.enabled === "boolean") {
-    return args.enabled ? "on" : "off";
   }
   if (tool.name === "question" && Array.isArray(args?.questions) && args.questions.length > 0) {
     const first = args.questions[0] as Record<string, unknown> | null;
@@ -950,16 +953,18 @@ function toggleDetail(
   };
 }
 
+function isFileChange(tool: ToolCardItem): boolean {
+  return tool.name === "edit__apply_patch" || tool.name === "fs__write" || tool.name === "fs__append";
+}
+
 export function ToolCard(props: {
   tool: ToolCardItem;
   onInspectSubagent?: (id: string) => void;
 }) {
-  const initialExpanded = () => {
-    const cached = toolOpenCache.get(props.tool.call_id);
-    return cached !== undefined
-      ? cached
-      : processMode() === "full" || props.tool.status === "failure";
-  };
+  const defaultExpanded = () =>
+    processMode() === "full" || props.tool.status === "failure" ||
+    (processMode() === "result" && isFileChange(props.tool));
+  const initialExpanded = () => toolOpenCache.get(props.tool.call_id) ?? defaultExpanded();
   const [expanded, setExpanded] = createSignal(initialExpanded());
   const [detailHidden, setDetailHidden] = createSignal(!initialExpanded());
   const entering = toolEntrance(props.tool);
@@ -984,9 +989,9 @@ export function ToolCard(props: {
   createEffect(
     on(
       processMode,
-      (mode) => {
+      () => {
         toolOpenCache.delete(props.tool.call_id);
-        const open = mode === "full" || props.tool.status === "failure";
+        const open = defaultExpanded();
         motion.animation?.cancel();
         motion.animation = undefined;
         setExpanded(open);
@@ -998,7 +1003,8 @@ export function ToolCard(props: {
 
   const category = createMemo(() => classifyTool(props.tool.name));
   const argsObj = createMemo(() => parseArgsObject(props.tool.arguments));
-  const title = createMemo(() => extractTitle(argsObj()));
+  const title = createMemo(() => props.tool.name === "web_search" ? null : extractTitle(argsObj()));
+  const displayName = () => toolDisplayName(props.tool.name, argsObj());
   const headline = createMemo(() =>
     extractHeadline(props.tool, category(), argsObj()),
   );
@@ -1021,9 +1027,7 @@ export function ToolCard(props: {
   const skipDuplicateArgs = createMemo(
     () =>
       rawOutput().length > 0 &&
-      (props.tool.name === "workflow__todos" ||
-        props.tool.name === "workflow__auto_continue" ||
-        props.tool.name === "question"),
+      (props.tool.name === "workflow__todos" || props.tool.name === "question"),
   );
   const outputIsDiff = createMemo(() =>
     looksLikeDiff(rawOutput().slice(0, FILE_EDIT_PREVIEW_LIMIT)),
@@ -1088,7 +1092,7 @@ export function ToolCard(props: {
                   class="shrink-0 font-mono text-[11.5px] font-semibold text-[var(--text-primary)]"
                   title={props.tool.name}
                 >
-                  {toolDisplayName(props.tool.name)}
+                  {displayName()}
                 </span>
                 <Show when={headline()}>
                   {(line) => (
@@ -1112,7 +1116,7 @@ export function ToolCard(props: {
                       class="hidden shrink-0 text-[11px] text-[var(--text-muted)] sm:inline"
                       title={props.tool.name}
                     >
-                      {toolDisplayName(props.tool.name)}
+                      {displayName()}
                     </span>
                   }
                 >
@@ -1311,7 +1315,7 @@ export function ToolGroup(props: {
           <Show when={latest()}>
             {(tool) => (
               <span class="min-w-0 truncate text-[11px] text-[var(--text-muted)]">
-                {toolDisplayName(tool().name)}
+                {toolDisplayName(tool().name, parseArgsObject(tool().arguments))}
                 <Show when={latestHeadline()}>{(line) => <> {line()}</>}</Show>
               </span>
             )}
@@ -1356,19 +1360,18 @@ export function ToolList(props: {
   onInspectSubagent?: (id: string) => void;
 }) {
   return (
-    <Show when={processMode() !== "result"}>
-      <Show
-        when={processMode() === "compact" && props.tools.length > 1}
-        fallback={
-          <div class="space-y-1.5">
-            <For each={props.tools}>
-              {(tool) => <ToolCard tool={tool} onInspectSubagent={props.onInspectSubagent} />}
-            </For>
-          </div>
-        }
-      >
-        <ToolGroup tools={props.tools} onInspectSubagent={props.onInspectSubagent} />
-      </Show>
+    <Show
+      when={props.tools.length > 1 && (processMode() === "compact" ||
+        (processMode() === "result" && !props.tools.some(isFileChange)))}
+      fallback={
+        <div class="space-y-1.5">
+          <For each={props.tools}>
+            {(tool) => <ToolCard tool={tool} onInspectSubagent={props.onInspectSubagent} />}
+          </For>
+        </div>
+      }
+    >
+      <ToolGroup tools={props.tools} onInspectSubagent={props.onInspectSubagent} />
     </Show>
   );
 }

@@ -4,9 +4,9 @@ fn provider(models: &[&str]) -> ProviderConfig {
     ProviderConfig {
         base_url: "http://127.0.0.1:9/v1".into(),
         jev_endpoint: None,
-        auth_mode: crate::config::ProviderAuthMode::ApiKey,
+        auth_mode: crate::configuration::ProviderAuthMode::ApiKey,
         api_key: "key".into(),
-        protocol: crate::config::ApiProtocol::Completions,
+        protocol: crate::configuration::ApiProtocol::Completions,
         default_model: models.first().copied().unwrap_or_default().into(),
         retry: None,
         reviewer: None,
@@ -15,9 +15,9 @@ fn provider(models: &[&str]) -> ProviderConfig {
             .map(|model| {
                 (
                     (*model).to_string(),
-                    crate::config::ModelConfig {
+                    crate::configuration::ModelConfig {
                         display_name: None,
-                        protocol: crate::config::ApiProtocol::Completions,
+                        protocol: crate::configuration::ApiProtocol::Completions,
                         anthropic_thinking: Default::default(),
                         anthropic_betas: Vec::new(),
                         context_window: None,
@@ -37,7 +37,7 @@ fn provider(models: &[&str]) -> ProviderConfig {
                         text_verbosity: None,
                         temperature: None,
                         top_p: None,
-                        prompt_cache: crate::config::PromptCacheConfig::default(),
+                        prompt_cache: crate::configuration::PromptCacheConfig::default(),
                         parallel_tool_calls: false,
                     },
                 )
@@ -64,7 +64,7 @@ fn route_fingerprint_detects_websocket_transport_changes() {
         } else {
             ""
         };
-        crate::model_runtime::RuntimeConfig::from_toml(&format!(
+        crate::model::RuntimeConfig::from_toml(&format!(
             r#"active_provider = "vendor"
 [providers.vendor]
 protocol = "responses"
@@ -78,7 +78,7 @@ base_url = "https://example.invalid/v1"
 "#
         ))
         .unwrap()
-        .resolve(&crate::model_runtime::ProtocolRegistry::builtins())
+        .resolve(&crate::model::ProtocolRegistry::builtins())
         .unwrap()
         .fingerprint()
         .clone()

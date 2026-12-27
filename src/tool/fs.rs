@@ -1,7 +1,9 @@
 //! File-system tool handlers (list/read/write/append/mkdir).
 
 use std::path::Path;
+use std::sync::Arc;
 
+use crate::workspace::Workspace;
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
 use serde_json::{Value, json};
@@ -10,10 +12,11 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 
 use super::args::{optional_usize, required_string};
 use super::paths::{display_workspace_relative, existing_workspace_path, new_workspace_path};
+use super::writable_leaf::{secure_write_writable_leaf, writable_leaf_for_execution};
 use super::{
     DEFAULT_READ_LINE_LIMIT, MAX_READ_BYTES, MAX_READ_IMAGE_BYTES, MAX_READ_LINE_LIMIT,
     MAX_READ_PDF_BYTES, ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry,
-    ToolResult, secure_write_writable_leaf, writable_leaf_for_execution,
+    ToolResult,
 };
 
 /// Entries per `fs__list` page unless the caller asks for fewer.
@@ -22,7 +25,7 @@ const DEFAULT_LIST_ENTRIES: usize = 200;
 /// Ceiling for `limit`: a dependency tree must not drain the context window.
 const MAX_LIST_ENTRIES: usize = 1000;
 
-struct ListDirTool;
+struct ListDirTool(Arc<Workspace>);
 
 #[async_trait]
 impl ToolHandler for ListDirTool {
@@ -61,7 +64,7 @@ impl ToolHandler for ListDirTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
-        list_dir(args, ToolExecutionContext::default()).await
+        list_dir(self.0.root(), args, ToolExecutionContext::default()).await
     }
 
     async fn execute_with_context(
@@ -69,11 +72,11 @@ impl ToolHandler for ListDirTool {
         args: Value,
         context: ToolExecutionContext,
     ) -> Result<Value> {
-        list_dir(args, context).await
+        list_dir(self.0.root(), args, context).await
     }
 }
 
-struct ReadFileTool;
+struct ReadFileTool(Arc<Workspace>);
 
 #[async_trait]
 impl ToolHandler for ReadFileTool {
@@ -112,7 +115,7 @@ impl ToolHandler for ReadFileTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
-        read_file(args, ToolExecutionContext::default())
+        read_file(self.0.root(), args, ToolExecutionContext::default())
             .await
             .and_then(|output| {
                 output
@@ -126,7 +129,7 @@ impl ToolHandler for ReadFileTool {
         args: Value,
         context: ToolExecutionContext,
     ) -> Result<ToolResult> {
-        read_file(args, context).await
+        read_file(self.0.root(), args, context).await
     }
 
     async fn execute_with_context(
@@ -144,7 +147,7 @@ impl ToolHandler for ReadFileTool {
     }
 }
 
-struct WriteFileTool;
+struct WriteFileTool(Arc<Workspace>);
 
 #[async_trait]
 impl ToolHandler for WriteFileTool {
@@ -175,7 +178,7 @@ impl ToolHandler for WriteFileTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
-        write_file(args, ToolExecutionContext::default()).await
+        write_file(self.0.root(), args, ToolExecutionContext::default()).await
     }
 
     async fn execute_with_context(
@@ -183,11 +186,11 @@ impl ToolHandler for WriteFileTool {
         args: Value,
         context: ToolExecutionContext,
     ) -> Result<Value> {
-        write_file(args, context).await
+        write_file(self.0.root(), args, context).await
     }
 }
 
-struct AppendFileTool;
+struct AppendFileTool(Arc<Workspace>);
 
 #[async_trait]
 impl ToolHandler for AppendFileTool {
@@ -218,7 +221,7 @@ impl ToolHandler for AppendFileTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
-        append_file(args, ToolExecutionContext::default()).await
+        append_file(self.0.root(), args, ToolExecutionContext::default()).await
     }
 
     async fn execute_with_context(
@@ -226,11 +229,11 @@ impl ToolHandler for AppendFileTool {
         args: Value,
         context: ToolExecutionContext,
     ) -> Result<Value> {
-        append_file(args, context).await
+        append_file(self.0.root(), args, context).await
     }
 }
 
-struct MkdirTool;
+struct MkdirTool(Arc<Workspace>);
 
 #[async_trait]
 impl ToolHandler for MkdirTool {
@@ -257,7 +260,7 @@ impl ToolHandler for MkdirTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
-        mkdir(args, ToolExecutionContext::default()).await
+        mkdir(self.0.root(), args, ToolExecutionContext::default()).await
     }
 
     async fn execute_with_context(
@@ -265,12 +268,12 @@ impl ToolHandler for MkdirTool {
         args: Value,
         context: ToolExecutionContext,
     ) -> Result<Value> {
-        mkdir(args, context).await
+        mkdir(self.0.root(), args, context).await
     }
 }
 
-async fn list_dir(args: Value, context: ToolExecutionContext) -> Result<Value> {
-    let path = existing_workspace_path(required_string(&args, "path")?, &context)?;
+async fn list_dir(root: &Path, args: Value, context: ToolExecutionContext) -> Result<Value> {
+    let path = existing_workspace_path(root, required_string(&args, "path")?, &context)?;
     let offset = optional_usize(&args, "offset").unwrap_or(0);
     let limit = optional_usize(&args, "limit")
         .unwrap_or(DEFAULT_LIST_ENTRIES)
@@ -300,7 +303,7 @@ async fn list_dir(args: Value, context: ToolExecutionContext) -> Result<Value> {
             .unwrap_or(0);
         result.push(json!({
             "name": name.to_string_lossy(),
-            "path": display_workspace_relative(&entry_path)?,
+            "path": display_workspace_relative(root, &entry_path)?,
             "kind": kind,
             "bytes": bytes,
         }));
@@ -331,8 +334,8 @@ async fn directory_entry_kind(entry: &fs::DirEntry) -> &'static str {
     }
 }
 
-async fn read_file(args: Value, context: ToolExecutionContext) -> Result<ToolResult> {
-    let path = existing_workspace_path(required_string(&args, "path")?, &context)?;
+async fn read_file(root: &Path, args: Value, context: ToolExecutionContext) -> Result<ToolResult> {
+    let path = existing_workspace_path(root, required_string(&args, "path")?, &context)?;
     let metadata = fs::metadata(&path).await?;
     if !metadata.is_file() {
         bail!("path is not a file: {}", path.display());
@@ -344,14 +347,14 @@ async fn read_file(args: Value, context: ToolExecutionContext) -> Result<ToolRes
                 "fs__read",
                 "the current model does not support image tool results; image was not read",
                 json!({
-                    "path": display_workspace_relative(&path)?,
+                    "path": display_workspace_relative(root, &path)?,
                     "kind": "image",
                     "mime": mime,
                     "bytes": metadata.len(),
                 }),
             ));
         }
-        return read_image_file(&path, &metadata, mime).await;
+        return read_image_file(root, &path, &metadata, mime).await;
     }
 
     if is_pdf_path(&path) {
@@ -360,14 +363,14 @@ async fn read_file(args: Value, context: ToolExecutionContext) -> Result<ToolRes
                 "fs__read",
                 "the current model does not support PDF tool results; PDF was not read",
                 json!({
-                    "path": display_workspace_relative(&path)?,
+                    "path": display_workspace_relative(root, &path)?,
                     "kind": "pdf",
                     "mime": "application/pdf",
                     "bytes": metadata.len(),
                 }),
             ));
         }
-        return read_pdf_file(&path, &metadata).await;
+        return read_pdf_file(root, &path, &metadata).await;
     }
 
     let offset = optional_usize(&args, "offset").unwrap_or(1);
@@ -443,7 +446,7 @@ async fn read_file(args: Value, context: ToolExecutionContext) -> Result<ToolRes
     Ok(ToolResult::ok(
         "fs__read",
         json!({
-            "path": display_workspace_relative(&path)?,
+            "path": display_workspace_relative(root, &path)?,
             "content": content,
             "offset": offset,
             "limit": limit,
@@ -485,6 +488,7 @@ fn supported_image_mime(path: &Path) -> Option<&'static str> {
 }
 
 async fn read_image_file(
+    root: &Path,
     path: &Path,
     metadata: &std::fs::Metadata,
     mime: &str,
@@ -501,13 +505,13 @@ async fn read_image_file(
     if !image_bytes_match_mime(mime, &bytes) {
         bail!("image bytes do not match {mime}: {}", path.display());
     }
-    let display_path = display_workspace_relative(path)?;
+    let display_path = display_workspace_relative(root, path)?;
     let label = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("image")
         .to_string();
-    let image = crate::user_content::UserAttachment::from_bytes(label, mime, &bytes);
+    let image = crate::projection::user_content::UserAttachment::from_bytes(label, mime, &bytes);
     Ok(ToolResult::ok(
         "fs__read",
         json!({
@@ -526,7 +530,11 @@ fn is_pdf_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
-async fn read_pdf_file(path: &Path, metadata: &std::fs::Metadata) -> Result<ToolResult> {
+async fn read_pdf_file(
+    root: &Path,
+    path: &Path,
+    metadata: &std::fs::Metadata,
+) -> Result<ToolResult> {
     if metadata.len() > MAX_READ_PDF_BYTES {
         bail!(
             "PDF exceeds max read bytes ({MAX_READ_PDF_BYTES}) in {}",
@@ -542,14 +550,17 @@ async fn read_pdf_file(path: &Path, metadata: &std::fs::Metadata) -> Result<Tool
             path.display()
         );
     }
-    let display_path = display_workspace_relative(path)?;
+    let display_path = display_workspace_relative(root, path)?;
     let label = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("document.pdf")
         .to_string();
-    let attachment =
-        crate::user_content::UserAttachment::from_bytes(label, "application/pdf", &bytes);
+    let attachment = crate::projection::user_content::UserAttachment::from_bytes(
+        label,
+        "application/pdf",
+        &bytes,
+    );
     Ok(ToolResult::ok(
         "fs__read",
         json!({
@@ -562,50 +573,57 @@ async fn read_pdf_file(path: &Path, metadata: &std::fs::Metadata) -> Result<Tool
     .with_attachments(vec![attachment]))
 }
 
-async fn write_file(args: Value, context: ToolExecutionContext) -> Result<Value> {
+async fn write_file(root: &Path, args: Value, context: ToolExecutionContext) -> Result<Value> {
     let raw_path = required_string(&args, "path")?;
     let content = required_string(&args, "content")?;
-    let prepared = writable_leaf_for_execution(raw_path, &context)?;
-    let path = prepared.destination.clone();
+    let prepared = writable_leaf_for_execution(root, raw_path, &context)?;
     secure_write_writable_leaf(&prepared, content.as_bytes(), false).await?;
 
     Ok(json!({
-        "path": display_workspace_relative(&path)?,
+        "path": display_workspace_relative(root, prepared.destination())?,
         "bytes_written": content.len(),
     }))
 }
 
-async fn append_file(args: Value, context: ToolExecutionContext) -> Result<Value> {
+async fn append_file(root: &Path, args: Value, context: ToolExecutionContext) -> Result<Value> {
     let raw_path = required_string(&args, "path")?;
     let content = required_string(&args, "content")?;
-    let prepared = writable_leaf_for_execution(raw_path, &context)?;
-    let path = prepared.destination.clone();
+    let prepared = writable_leaf_for_execution(root, raw_path, &context)?;
     secure_write_writable_leaf(&prepared, content.as_bytes(), true).await?;
 
     Ok(json!({
-        "path": display_workspace_relative(&path)?,
+        "path": display_workspace_relative(root, prepared.destination())?,
         "bytes_appended": content.len(),
     }))
 }
 
-async fn mkdir(args: Value, context: ToolExecutionContext) -> Result<Value> {
+async fn mkdir(root: &Path, args: Value, context: ToolExecutionContext) -> Result<Value> {
     let raw_path = required_string(&args, "path")?;
-    let path = new_workspace_path(raw_path, &context)?;
+    let path = new_workspace_path(root, raw_path, &context)?;
 
-    fs::create_dir_all(&path)
-        .await
-        .with_context(|| format!("failed to create directory {}", path.display()))?;
+    if let Some(super::bound_path::BoundPath::Directory(directory)) = context.bound_path {
+        let target = path.clone();
+        tokio::task::spawn_blocking(move || directory.create(&target))
+            .await?
+            .map_err(|error| {
+                anyhow::anyhow!("failed to create directory {}: {error}", path.display())
+            })?;
+    } else {
+        fs::create_dir_all(&path)
+            .await
+            .with_context(|| format!("failed to create directory {}", path.display()))?;
+    }
 
     Ok(json!({
-        "path": display_workspace_relative(&path)?,
+        "path": display_workspace_relative(root, &path)?,
         "created": true,
     }))
 }
 
 pub(super) fn register(registry: &mut ToolRegistry) {
-    registry.register(ListDirTool);
-    registry.register(ReadFileTool);
-    registry.register(WriteFileTool);
-    registry.register(AppendFileTool);
-    registry.register(MkdirTool);
+    registry.register(ListDirTool(Arc::clone(registry.workspace())));
+    registry.register(ReadFileTool(Arc::clone(registry.workspace())));
+    registry.register(WriteFileTool(Arc::clone(registry.workspace())));
+    registry.register(AppendFileTool(Arc::clone(registry.workspace())));
+    registry.register(MkdirTool(Arc::clone(registry.workspace())));
 }

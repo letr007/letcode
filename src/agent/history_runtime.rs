@@ -1,12 +1,21 @@
 //! Incremental Historian orchestration at request boundaries.
-use super::*;
-use crate::context_history::{
-    HistoryApplication, HistoryCompartment, HistorySelection, HistoryTier, select_tiers,
-};
-use crate::historian::{
+use crate::agent::catalog::{AgentFactory, AgentTemplate};
+use crate::agent::events::AgentEvent;
+use crate::agent::historian::{
     FailureClass, HistorianAttempt, HistorianRun, parse_publication, payload_bytes, repair_input,
 };
-use crate::user_content::UserMessageContent;
+use crate::agent::prelude::prepend_fake_claude_client_blocks;
+use crate::agent::request_builder::{HistoryItem, effective_input_budget_tokens};
+use crate::agent::runtime::Agent;
+use crate::agent::{compaction, history_compact, protocol_stream};
+use crate::configuration::ModelRoute;
+use crate::projection::context_history::{
+    HistoryApplication, HistoryCompartment, HistorySelection, HistoryTier, select_tiers,
+};
+use crate::projection::runtime_context::RuntimeSnapshot;
+use crate::projection::user_content::UserMessageContent;
+use anyhow::{Result, anyhow};
+use std::future::Future;
 use std::time::Instant;
 
 #[derive(Clone)]
@@ -18,7 +27,7 @@ pub(crate) struct HistoryWork {
     pub(crate) source_ids: Vec<String>,
     pub(crate) uncovered_tokens: u64,
     pub(crate) chunk_tokens: u64,
-    pub(crate) input: crate::user_content::UserMessageContent,
+    pub(crate) input: crate::projection::user_content::UserMessageContent,
     pub(crate) project_path: String,
     pub(crate) external_fact_ids: Vec<String>,
     pub(crate) route: Option<ModelRoute>,
@@ -50,7 +59,7 @@ pub(crate) trait HistoryCoordinator: Send + Sync {
         session: &str,
         branch: &str,
         revision: u64,
-    ) -> Result<Option<crate::transcript::HistoryPublication>>;
+    ) -> Result<Option<crate::event_store::HistoryPublication>>;
 }
 
 fn historian_chunk_tokens(main_budget: u64, helper_budget: u64, manual: bool) -> u64 {
@@ -70,7 +79,7 @@ fn current_input_usage_and_limit(agent: &Agent) -> (u64, u64) {
     let model = agent.active_model_metadata();
     let tools = agent.tool_definitions();
     let tools_tokens = if model.supports_tools {
-        crate::request_builder::estimate_tools_tokens(&tools)
+        crate::agent::request_builder::estimate_tools_tokens(&tools)
     } else {
         0
     };
@@ -81,11 +90,14 @@ fn current_input_usage_and_limit(agent: &Agent) -> (u64, u64) {
     {
         return (projected.input_tokens, total_input_limit);
     }
-    let prelude_tokens = crate::request_builder::estimate_prelude_tokens(&agent.prelude);
+    let prelude_tokens: u64 = agent
+        .static_messages()
+        .map(crate::agent::request_builder::estimate_prompt_message_tokens)
+        .sum();
     let history_tokens: u64 = agent
         .active_history_items()
         .iter()
-        .map(crate::request_builder::estimate_history_item_tokens)
+        .map(crate::agent::request_builder::estimate_history_item_tokens)
         .sum();
     (
         prelude_tokens
@@ -153,17 +165,19 @@ fn work_for_route(
 ) -> Result<Option<HistoryWork>> {
     let snapshot = persisted_history_snapshot(agent)?;
     let frames = snapshot.active_protocol_frames();
-    let history = crate::protocol_frames::history_items_from_frames(&frames);
+    let history = crate::projection::protocol_frames::history_items_from_frames(&frames);
     let current_turn_start_index = Agent::current_turn_start_index_for_snapshot(&snapshot);
-    let analysis =
-        crate::protocol_frames::analyze_history_items(&history, current_turn_start_index)?;
+    let analysis = crate::projection::protocol_frames::analyze_history_items(
+        &history,
+        current_turn_start_index,
+    )?;
     let budget =
         effective_input_budget_tokens(&agent.active_model_metadata(), &agent.tool_definitions());
     let preserve = if manual {
         0
     } else {
         agent
-            .compaction_config
+            .compaction_config()
             .preserve_recent_tokens
             .unwrap_or_else(|| compaction::default_preserve_recent_budget(budget))
     };
@@ -216,7 +230,7 @@ fn work_for_route(
     for fact in snapshot.history_archive.facts_recent_first() {
         let item = serde_json::json!({"id":fact.id,"text":fact.text});
         let cost = (item.to_string().len() as u64).div_ceil(3);
-        if fact_tokens + cost <= crate::request_builder::fact_budget_tokens(budget) {
+        if fact_tokens + cost <= crate::agent::request_builder::fact_budget_tokens(budget) {
             facts.push(item);
             fact_tokens += cost;
         }
@@ -227,12 +241,14 @@ fn work_for_route(
     let chunk_tokens = historian_chunk_tokens(budget, helper_budget, manual);
     let uncovered_tokens: u64 = history[start..cut.cut_end]
         .iter()
-        .map(crate::request_builder::estimate_history_item_tokens)
+        .map(crate::agent::request_builder::estimate_history_item_tokens)
         .sum();
     let mut tokens = 0u64;
     let mut requested = start;
     for (offset, item) in history[start..cut.cut_end].iter().enumerate() {
-        tokens = tokens.saturating_add(crate::request_builder::estimate_history_item_tokens(item));
+        tokens = tokens.saturating_add(
+            crate::agent::request_builder::estimate_history_item_tokens(item),
+        );
         // A single message that exceeds the budget is still sent whole: the host
         // cannot cut inside a message.
         if tokens > chunk_tokens && offset > 0 {
@@ -241,9 +257,10 @@ fn work_for_route(
         requested = start + offset + 1;
     }
     if requested > start {
-        let capped = crate::protocol_frames::canonical_compaction_boundary_with_transcript(
-            &analysis, requested,
-        )?;
+        let capped =
+            crate::projection::protocol_frames::canonical_compaction_boundary_with_transcript(
+                &analysis, requested,
+            )?;
         if capped > start && capped < end {
             end = capped;
         }
@@ -253,17 +270,19 @@ fn work_for_route(
     // by the last length this session has not yet seen rejected.
     if let Some(limit) = pass_limit {
         let requested = start.saturating_add(limit).min(end);
-        let capped = crate::protocol_frames::canonical_compaction_boundary_with_transcript(
-            &analysis, requested,
-        )?;
+        let capped =
+            crate::projection::protocol_frames::canonical_compaction_boundary_with_transcript(
+                &analysis, requested,
+            )?;
         if capped > start {
             end = capped;
         }
     }
     // Use the configured Historian route's actual preparation budget. Never
     // retire a message which did not fit into the producer input.
-    let mut prelude = helper.prelude.clone();
-    super::prepend_fake_claude_client_blocks(&helper, &route.protocol_id, &mut prelude);
+    let mut prelude = helper.static_prelude();
+    prepend_fake_claude_client_blocks(&helper, &route.protocol_id, &mut prelude);
+    let decorator = protocol_stream::fake_request_decorator(&helper, route);
     while end > start {
         let source_ids = frames[start..end]
             .iter()
@@ -274,12 +293,14 @@ fn work_for_route(
                     .ok_or_else(|| anyhow!("historian source has no durable identity"))
             })
             .collect::<Result<Vec<_>>>()?;
-        let input = crate::historian::history_input(&history[start..end], &references, &facts);
+        let input =
+            crate::agent::historian::history_input(&history[start..end], &references, &facts);
         match protocol_stream::prepare_resolved_oneshot_request(
             route,
             helper.active_model_metadata(),
             &prelude,
             &input,
+            decorator.as_ref(),
             false,
         ) {
             Ok(_) => {
@@ -290,7 +311,7 @@ fn work_for_route(
                     snapshot.context_scope_revision,
                     source_ids.join("|")
                 );
-                let id = crate::request_builder::sha256_hex(identity.as_bytes()).to_string();
+                let id = crate::model::sha256_hex(identity.as_bytes()).to_string();
                 return Ok(Some(HistoryWork {
                     id,
                     session_id,
@@ -300,9 +321,7 @@ fn work_for_route(
                     uncovered_tokens,
                     chunk_tokens,
                     input,
-                    project_path: crate::tool::workspace_root_for_subagent_lock()?
-                        .to_string_lossy()
-                        .into_owned(),
+                    project_path: parent.workspace().root().to_string_lossy().into_owned(),
                     external_fact_ids: external_fact_ids.clone(),
                     route: helper.primary_route().cloned(),
                     fallback: None,
@@ -312,7 +331,7 @@ fn work_for_route(
                 if compaction::is_recognized_request_budget_overflow(&error)
                     || error.to_string().contains("input budget") =>
             {
-                end = crate::protocol_frames::canonical_compaction_boundary_with_transcript(
+                end = crate::projection::protocol_frames::canonical_compaction_boundary_with_transcript(
                     &analysis,
                     end - 1,
                 )?;
@@ -333,12 +352,9 @@ fn historian_helper(parent: &Agent) -> Result<Agent> {
     )
 }
 
-fn main_route_for_retry<'a>(agent: &'a Agent, failed: &ModelRoute) -> Option<&'a ModelRoute> {
-    let main = agent
-        .inherited_main_route
-        .as_ref()
-        .or_else(|| agent.primary_route())?;
-    (agent.historian_fallback_to_main && main != failed).then_some(main)
+fn main_route_for_retry(agent: &Agent, failed: &ModelRoute) -> Option<ModelRoute> {
+    let main = agent.main_route()?;
+    (agent.historian_fallback_to_main && &main != failed).then_some(main)
 }
 
 fn fallback_work(
@@ -352,7 +368,7 @@ fn fallback_work(
         return Ok(None);
     };
     let mut seed = AgentFactory::launch_seed(agent);
-    if seed.primary_route() != Some(main) {
+    if seed.primary_route() != Some(&main) {
         seed.apply_prepared_route(agent.prepare_primary_route(main.clone())?);
     }
     // Only this isolated launch inherits the main route instead of resolving the expert policy.
@@ -461,7 +477,8 @@ fn pending_application(agent: &Agent, hard: bool) -> Result<Option<HistoryApplic
         for id in archive.effective_fact_ids(&publication_ids) {
             let cost = (archive.render_facts(std::slice::from_ref(&id)).len() as u64).div_ceil(3);
             if fact_cost + cost
-                <= crate::request_builder::fact_budget_tokens(input_budget).min(history_budget)
+                <= crate::agent::request_builder::fact_budget_tokens(input_budget)
+                    .min(history_budget)
             {
                 fact_cost += cost;
                 baseline_fact_ids.push(id);
@@ -529,7 +546,7 @@ where
     })
     .await?;
     agent.reload_runtime_snapshot_from_provider()?;
-    agent.clear_active_epoch();
+    agent.invalidate_request_projection();
     agent.clear_provider_usage_anchor();
     // The retired conversation is replaced by summary text. Workflow state is
     // snapshot state rather than transcript text, so restate it for the model;
@@ -543,7 +560,7 @@ where
         let text = agent.append_internal_continuation(text)?;
         on_event(AgentEvent::InternalContinuation {
             text,
-            source: crate::transcript::InternalContinuationSource::CompactionReminder,
+            source: crate::event_store::InternalContinuationSource::CompactionReminder,
         })
         .await?;
     }
@@ -621,7 +638,7 @@ async fn run_direct(
         else {
             return Err(error);
         };
-        let class = crate::historian::classify_failure(&error.to_string());
+        let class = crate::agent::historian::classify_failure(&error.to_string());
         let len = work.source_ids.len();
         if class == FailureClass::Overflow
             && !shrunk
@@ -647,7 +664,7 @@ async fn run_direct_attempt(helper: &Agent, work: &HistoryWork) -> Result<Histor
         &work.id,
         &work.source_ids,
         &work.input,
-        |_: &str| std::future::ready(Ok::<(), crate::model_runtime::ModelFailure>(())),
+        |_: &str| std::future::ready(Ok::<(), crate::model::ModelFailure>(())),
         |_| {},
         work.fallback.is_none(),
     )
@@ -800,18 +817,6 @@ where
     Ok(false)
 }
 
-#[cfg(test)]
-#[path = "../../tests/internal/agent/history_runtime/tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "../../tests/internal/agent/history_runtime/wire_tests.rs"]
-mod wire_tests;
-
-#[cfg(test)]
-#[path = "../../tests/internal/agent/history_runtime/live_source_tests.rs"]
-mod live_source_tests;
-
 pub(crate) async fn run_historian_with_repair<F, Fut, A>(
     agent: &Agent,
     id: &str,
@@ -823,21 +828,21 @@ pub(crate) async fn run_historian_with_repair<F, Fut, A>(
 ) -> Result<HistorianRun>
 where
     F: FnMut(&str) -> Fut + Send,
-    Fut: std::future::Future<Output = Result<(), crate::model_runtime::ModelFailure>> + Send,
+    Fut: std::future::Future<Output = Result<(), crate::model::ModelFailure>> + Send,
     A: FnMut(HistorianAttempt<'_>) + Send,
 {
     let chunk_bytes = payload_bytes(input);
-    let (raw, usage) = match agent.run_historian(input, &mut on_delta).await {
+    let mut usage = Vec::new();
+    let raw = match agent.run_historian(input, &mut on_delta, &mut usage).await {
         Ok(exchange) => exchange,
         Err(error) => {
-            let error = format!("{error:#}");
             on_attempt(HistorianAttempt {
                 response: None,
-                error: error.clone(),
-                usage: &[],
+                error: format!("{error:#}"),
+                usage: &usage,
                 payload_bytes: chunk_bytes,
             });
-            return Err(anyhow::Error::msg(error));
+            return Err(error);
         }
     };
     let error = match parse_publication(id, source_ids, &raw) {
@@ -861,17 +866,20 @@ where
     }
     let repair = repair_input(input, &raw, &error);
     let repair_bytes = payload_bytes(&repair);
-    let (raw, usage) = match agent.run_historian(&repair, &mut on_delta).await {
+    usage.clear();
+    let raw = match agent
+        .run_historian(&repair, &mut on_delta, &mut usage)
+        .await
+    {
         Ok(exchange) => exchange,
         Err(error) => {
-            let error = format!("{error:#}");
             on_attempt(HistorianAttempt {
                 response: None,
-                error: error.clone(),
-                usage: &[],
+                error: format!("{error:#}"),
+                usage: &usage,
                 payload_bytes: repair_bytes,
             });
-            return Err(anyhow::Error::msg(error));
+            return Err(error);
         }
     };
     match parse_publication(id, source_ids, &raw) {
@@ -892,3 +900,58 @@ where
         }
     }
 }
+
+impl Agent {
+    /// One non-tool model call for the historian. The episode contract lives in
+    /// the prompt and the host parser.
+    ///
+    /// `on_delta` receives provisional text from every attempt; a retried
+    /// attempt starts a fresh observation, so callers that display deltas must
+    /// treat a retry as a new message rather than appended text.
+    pub(crate) async fn run_historian<F, Fut>(
+        &self,
+        user_input: &UserMessageContent,
+        on_delta: F,
+        usage: &mut Vec<crate::agent::historian::UsageUpdate>,
+    ) -> Result<String>
+    where
+        F: FnMut(&str) -> Fut + Send,
+        Fut: std::future::Future<Output = Result<(), crate::model::ModelFailure>> + Send,
+    {
+        let route = self
+            .resolved_model_route()
+            .ok_or_else(|| anyhow!("historian oneshot requires a resolved route"))?;
+        let mut prelude = self.static_prelude();
+        prepend_fake_claude_client_blocks(self, &route.protocol_id, &mut prelude);
+        let decorator = protocol_stream::fake_request_decorator(self, route);
+        let (_, request) = protocol_stream::prepare_resolved_oneshot_request(
+            route,
+            self.active_model_metadata(),
+            &prelude,
+            user_input,
+            decorator.as_ref(),
+            false,
+        )?;
+        let (text, attempts) = crate::model::runtime::ModelRuntime::default()
+            .execute_prepared_text_oneshot_with_usage(request, on_delta, || async { Ok(()) })
+            .await;
+        usage.extend(
+            attempts
+                .into_iter()
+                .flat_map(crate::agent::historian::UsageUpdate::from_attempt),
+        );
+        text.map_err(anyhow::Error::new)
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/internal/agent/history_runtime/history_runtime_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/internal/agent/history_runtime/wire_tests.rs"]
+mod wire_tests;
+
+#[cfg(test)]
+#[path = "../../tests/internal/agent/history_runtime/live_source_tests.rs"]
+mod live_source_tests;

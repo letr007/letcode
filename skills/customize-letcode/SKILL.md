@@ -19,10 +19,9 @@ provider/model 时会拒绝启动。下面这些是合法配置面。
 
 ## 如何生效
 
-运行时会监视 `letcode.toml`。热重载成功时，只应用**支持热更新的字段**
-（providers/models/routes、retry、compaction、tool timeout、tool parallelism
-覆盖）。MCP、权限模式、以及 `max_iterations` / `max_tool_calls`
-仍需重启。
+letcode 监视 `letcode.toml`。各会话按接收顺序处理配置快照和输入。支持热重载的设置包括模型目录、路由、重试、压缩、工具超时、并发、运行中提交方式和写入脱敏。读取或校验失败时保留最近一次有效快照。
+
+新建会话和恢复新实例时，默认权限模式取自 `permissions.mode`。新建会话时，前端可以指定继承原会话的权限模式。重新选中活动实例时保留当前权限模式。MCP、`max_iterations` 和 `max_tool_calls` 在启动时读取。通过 `/mcp` 或 Web 界面提交的开关变更进入会话队列。主会话和所有子会话都空闲后，系统按顺序保存并应用变更。
 
 `[subagents]` 配置在创建新根会话时记录快照。热重载只影响后续新根会话；恢复会话沿用原快照。
 
@@ -30,7 +29,15 @@ Web 设置的“模型”页切换当前会话路由。“提供商”页编辑�
 
 “代理与策略”页在 swarm 模式下编辑 `subagents` 的并发、深度与 run 时限，并编辑 `[global.retry]`；“安全与隐私”页可把当前会话的权限模式写成 `permissions.mode` 默认值；“专家代理”面板编辑每个专家的默认路由、推理强度和 reviewer 的 `backend`。这些写入都经过同一套保存校验，非法取值不会被写入。
 
-坏配置不会弄崩正在跑的会话（重载会保留内存里的旧配置），但磁盘上的坏文件会挡住下一次冷启动。
+TUI 的 `/config` 可切换当前会话的模型、推理强度、快速模式和权限模式。界面偏好自动保存。选中已配置的字段或分组，按 `Del` 后确认移除。配置文件改动按 `Ctrl+D` 查看，按 `Ctrl+S` 保存。导入模型时，如果上游 ID 含有 `/` 等本地键名不支持的字符，编辑器会生成不重名的本地键，并用 `model_override` 保留上游 ID。
+
+首次配置时，TUI 按 F2，Web 选择“使用 ChatGPT 登录”。已有配置可从“提供商”页登录。远程 Web 授权后，浏览器若无法打开本机回调页，把地址栏中的完整回调链接粘贴到发起登录的页面。回调链接包含一次性授权码，请勿分享。
+
+登录后选定模型。在 Web 的提供商页选中已有的 ChatGPT 提供商，点击“从 /models 获取”可批量导入该账号的模型，保留原默认模型。Letcode 写入 `auth.type = "openai-oauth"` 和 `auth.account` 注册标识。此模式使用 `https://api.openai.com/v1` 的 Responses HTTP 流，不接收 API Key、自定义请求头、查询参数或 Responses 端点覆盖。令牌单独保存在运行 Letcode 的主机上，与配置文件同目录的 `chatgpt.json` 中。不要读取、复制或提交凭据文件。切换账号时，选择对应的提供商。退出登录会影响本机使用该注册标识的所有会话。
+
+TUI 和 Web 配置编辑器按整份文件检查保存冲突，比较范围包含注释和空白。若其他编辑器已修改文件，保存会报错并保留草稿。先记录待合并的改动，再重新打开编辑器，基于最新文件修改。
+
+重载失败时，运行中的会话沿用已生效的配置。下次冷启动前需要修复磁盘上的配置文件。
 
 每次改完 `letcode.toml` 后，调用 `config__validate`（`path` 为 `null` = 默认
 `~/.config/letcode/letcode.toml`）。若 `valid` 为 false，按返回的 `error` 修，
@@ -74,7 +81,7 @@ active_provider = "openai"
 # max_tool_calls = 128
 # tool_timeout_secs = 60
 # submit_while_running = "insert"  # insert | queue
-# redact = true                    # 写入时脱敏：仅对开启后产生的内容
+# redact = true                    # 写入时脱敏，各会话按队列生效
 sessions_dir = "sessions"
 log_file = "logs/combined.log"
 
@@ -103,6 +110,7 @@ max_message_bytes = 16384        # 单条消息 UTF-8 字节数上限
 
 # 可选 expert 路由。省略 provider 则跟随 active_provider。
 # [agents.explorer]
+# follow_main = true  # 跟随主代理模型，默认关闭
 # provider = "openai"
 # model = "gpt-5.5"
 # allowed_models = ["openai/gpt-5.5"] # 首项为专家默认路由
@@ -162,11 +170,12 @@ protocol = "responses"
 # timezone = "Asia/Shanghai"             # IANA 名
 # date = "2026-09-12"                    # 省略则按本机时钟在该时区换算
 # [fake.codex]                           # Codex Responses 剖面
-# version = "0.178.0"
+# version = "0.179.0"
+# app_version = "26.1215.61830"          # User-Agent 末尾括号中的版本；省略时 Codex Desktop 用内置桌面端版本，其余同 version
 # originator = "Codex Desktop"
 # os = "Mac OS 26.4.1"
-# arch = "aarch64"
-# terminal = "Apple_Terminal"
+# arch = "arm64"
+# terminal = "unknown"                   # 省略时 Codex Desktop 为 unknown，其余自动探测
 # beta_features = ["remote_compaction_v2"]
 # sandbox = "none"
 # sandbox_mode = "danger-full-access"
@@ -182,9 +191,9 @@ protocol = "responses"
 # [fake.codex.extra]                     # 自由键值，上限 16 项
 # custom_flag = "1"
 # [fake.claude]                          # Claude Code Messages 剖面
-# version = "2.1.353"
+# version = "2.1.355"
 # package_version = "0.128.0"
-# runtime_version = "v26.15.1"
+# runtime_version = "v26.12.1"
 # timeout = "600"
 # os = "MacOS"
 # arch = "arm64"
@@ -220,14 +229,17 @@ protocol = "responses"
 - 模型与服务商均可设置 `capabilities`、`generation`、`cache` 和 `protocol_settings`。按字段取值：模型显式设置优先，其次是服务商设置、models.dev 原厂记录、内置默认值。同名模型只查原厂，不采用网关提供的不同参数。内置快照可离线使用；`letcode config update-models` 可更新配置目录里的 `model_catalog.json`。
 - 可用 `metadata_model` 指定查询 ID，`model_override` 改写请求的模型 ID。总上下文、输入与输出上限分别是 `context_window`、`input_limit`、`output_limit`。
 - 布尔能力接受 true、false 或 `"auto"`。`auto` 与省略均继承服务商值，再查原厂记录。`input_images` 与 `input_pdf` 分别控制用户消息和工具结果中的图像与 PDF 输入。
-- 采样参数省略时不发。`generation.max_output_tokens` 默认取模型输出容量；`generation.reasoning_effort` 可取原厂默认强度；若显式 `reasoning_efforts` 列表不含该强度，则不自动指定。自动推导的档位列表包含用户指定的默认强度。模型级 `reasoning_efforts = []` 可以覆盖服务商的档位列表。两者支持 `"auto"` 和 `"omit"`；接口要求的必填参数不能省略。`generation.service_tier` 配置路由档位，`/fast` 用于会话切换。
-- `protocol` 按模型、服务商顺序取值，再默认 `completions`。其他选项为 `responses`、`anthropic`、`google`。`protocol_settings.variant` 默认按实际请求模型 ID 判断。协议和变体的设置写在 `protocol_settings` 的 `completions`、`responses`、`anthropic`、`google`、`qwen` 或 `glm` 子表，如 `protocol_settings.responses.async_tools`。`cache.retention` 仅用于开启缓存的 Responses 路由。
+- 采样参数省略时不发。`generation.max_output_tokens` 默认取模型输出容量；`generation.reasoning_effort` 可取原厂默认强度；若显式 `reasoning_efforts` 列表不含该强度，则不自动指定。自动推导的档位列表包含用户指定的默认强度。模型级 `reasoning_efforts = []` 可以覆盖服务商的档位列表。两者支持 `"auto"` 和 `"omit"`；接口要求的必填参数不能省略。`generation.service_tier` 指定默认服务档位。会话按模型路由保存 `/fast` 的选择。
+- `protocol` 按模型、服务商顺序取值，再默认 `completions`。其他选项为 `responses`、`anthropic`、`google`。`protocol_settings.variant` 默认按实际请求模型 ID 判断。协议和变体的设置写在 `protocol_settings` 的 `completions`、`responses`、`anthropic`、`google`、`qwen` 或 `glm` 子表。`cache.retention` 仅用于开启缓存的 Responses 路由。
+- `protocol_settings.responses.async_tools` 列出流式响应期间可提前执行的工具。模型须支持并启用 `generation.parallel_tool_calls`，工具也须允许并发。
 - `protocol_settings.anthropic.anthropic_thinking.display` 可取 `summarized`、`omitted` 或 `updates`，省略时沿用服务商默认值，不能与 `mode = "disabled"` 同时使用。`summarized` 把推理摘要和进度说明都显示在思考区；`omitted` 两者都不显示；`updates` 隐藏推理，把进度说明显示为正文，并自动发送 `thinking-display-updates-2026-08-18` beta header。
 - `[tools.parallelism]` 只能**收窄**已声明 `Parallel` 的工具（例如强制
   `exclusive`）。把 exclusive 工具提成 `parallel` 会被拒绝。
+- MCP 工具在会话中的名称为 `mcp__<服务名>__<工具名>`。配置表使用服务名，例如 `[mcp.docs]` 中的 `search` 对应 `mcp__docs__search`。
 - MCP 使用 `local` 或 `remote` 子表，二者只能选一个。本地 `local.command` 必须是字符串数组，不能是单个字符串。旧式顶层 `type`/`command`/`url` 等字段仍可读取，但新配置应使用子表。
 - 内置 expert agent 键固定为：`explorer`、`fixer`、`oracle`、`designer`、
   `librarian`、`general`、`reviewer`、`historian`。其中六个可委派 expert 是 explorer/fixer/oracle/designer/librarian/general，reviewer 仅用于权限自动审查，historian 仅用于历史整理；没有自由形式的 agent map。
+- 所有专家都支持 `agents.<expert>.follow_main`，默认关闭。可在 TUI 和 Web 的 `/agents` 中切换，支持热更新。开启后，新建专家会话使用根会话当前的提供商和模型。多层委派也跟随根会话，不能单次指定其他模型。原有路由和 `allowed_models` 仍需有效，关闭后恢复使用。接替已有会话时沿用记录的模型。
 - `agents.historian.fallback_to_main` 仅适用于 Historian，默认关闭，支持热更新。Web 和 TUI 都可以在 `/agents` 的 Historian 面板中设置。TUI 用空格切换，Enter 保存，Esc 放弃。开启后，压缩模型调用失败或修复后仍无法生成有效摘要时，可用当前主代理模型重试一次。即使主模型不在 `allowed_models` 中也会使用，可能增加费用。两者路由相同或用户取消时不回退。下次压缩仍优先用原模型。
 - `agents.<expert>.allowed_models` 仅接受 `provider/model`。首项为专家默认路由，其余项供单次委派选择；空列表沿用专家配置的路由，未配置则跟随主路由。Web 专家设置支持调整默认项。单次委派的模型选择不会写回配置。
 - `permissions.mode = "auto"` 的 Ask 矩阵与 `default` 相同，但由粘性的
@@ -235,8 +247,9 @@ protocol = "responses"
   走普通模型，`jev` 调用该 provider 的 Jev 接口。provider 上的
   `reviewer = "jev"` 是旧版标记，仅用于兼容已有配置。
 - `[fake.codex]`、`[fake.claude]` 与 `[fake.antigravity]` 省略的字段按真实主机或所模拟客户端的典型值推导；`fake.antigravity.style` 仅接受 `gateway`、`ide`、`cli`；`identity.installation_id` 必须是 UUID，否则会被替换；`clock.timezone` 需为 IANA 名。
+- `fake.codex.git_remote_url` 显式指定请求头中的 Git 远端地址。省略时，系统从 `origin` 读取网络 URL 或 SSH 简写地址，跳过本地路径和 `file://` 地址。
 - `[fake.codex.extra]` 的键不超过 64 字节且首字符为 ASCII 字母、只含字母数字与 `_` `.` `-`，值不超过 128 字节；不得使用 turn metadata 已占用的键（如 `session_id`、`thread_id`、`turn_id`、`agent_name`、`request_kind`）。
-- `global.redact` 默认开启。一段内容是否脱敏只由它产生时的开关决定：开启期间产生的内容在写入时换成占位符，回复、工具执行与本地显示时还原；关闭期间产生的内容保持原样，不追溯扫描。请求组装不做脱敏，切换开关不触发重新推理。系统提示、指令文件与 skills 不脱敏。检测只在本地。模型下载或加载期间不能发送消息。会话内用 `/redact` 切换。
+- `global.redact` 默认开启。`/redact` 修改全局配置，各会话按队列应用。正在生成回复的会话在本回合结束后处理变更。开关只影响新产生的内容。启用后在写入时用占位符替换密钥和个人信息，在回复、工具执行和本地显示时还原。系统提示、指令文件和技能正文保留原文。检测在本地执行，模型就绪后即可发送消息。
 - `global.submit_while_running` 控制活动回合中新输入的处理时机，适用于本地提交与跨实例消息：`insert`（默认）在当前工具批次结束时关闭回合并作为下一回合执行，没有工具批次时在回合结束时执行，`queue` 等当前回合结束后按 FIFO 执行。
 - `[providers.<name>.retry]` 从 `[global.retry]` 继承未填写字段。`enabled` 控制是否重试；`exponential_backoff = false` 时每次固定等待 `initial_delay_secs`（不叠加 jitter），`true` 时按 `backoff_multiplier` 指数增长并可叠加 `jitter_secs`。服务端有效的 `Retry-After` 仍优先。`max_attempts` 包含首次请求。
 - `[server]` 用于 `letcode serve` 与 `letcode web`，修改需重启生效。`bind` 须为合法 `host:port`；`token` 与 `token_env` 互斥，优先级为 CLI 参数 > 环境变量（`LETCODE_SERVER_BIND` / `LETCODE_SERVER_TOKEN` / `LETCODE_SERVER_PUBLIC_URL`） > `[server]` > 默认值；`public_url` 与 `cors_origins` 项须以 `http://` 或 `https://` 开头；`push_idle_delay_secs` 范围为 `0`–`300`。
@@ -276,15 +289,34 @@ letcode 把指令 markdown 载入 agent prompt：
 
 ## 主题
 
+侧栏至少需要 126 列。按 `Ctrl+X` 再按 `B` 切换侧栏，或拖动分隔线调整宽度。拖到边缘松手可收起，从边缘向内拖可重新展开。双击分隔线恢复当前骨架的默认宽度。宽度随窗口比例调整，偏好自动保存在 `tui-preferences.json` 中。
+
 自定义 TUI 主题路径为 `~/.config/letcode/themes/<id>.toml`。
 
 - 文件名 stem 即主题 `id`，由小写 ASCII 字母、数字、`-` 和 `_` 组成。
 - 保留 id（文件会被忽略，不能覆盖）：`dark`（别名 `default`）、`plain`、`glass`（别名 `transparent`）、`wireframe`、`rainbow` 和 `light`。
-- 若不存在会写入捆绑主题：`tokyonight-night`、`matrix`、`github-dark`、`anthropic`、`github-light`、`gruvbox-light`、`catppuccin-latte`、`catppuccin-frappe`、`catppuccin-macchiato`、`catppuccin-mocha`、`tokyonight-storm`、`tokyonight-moon` 和 `tokyonight-day`（可修改，不会覆盖已有文件）。
-- TUI 用 `/theme` 选择，热重载会重新发现主题目录。
+- 随附主题只补写缺失的文件，不覆盖已有文件。
+- 用 `/theme` 查看可用主题，用 `/theme <id>` 切换。热重载会重新扫描主题目录。
 
-可接受字段（均为可选；颜色未写则回退 dark 调色板）。颜色值必须是
-`#RRGGBB` 或 `#RGB` 字符串：
+`skin` 选择已编译的界面骨架，默认 `default`。复用某个主题的布局时，沿用它的 `skin` 值，主题 id 不一定是骨架名。
+
+`palette` 引用内置主题或同目录主题的 id，默认 `dark`。只继承颜色，不继承布局。文件中的颜色和样式分别覆盖所选配色和骨架。引用不能成环。
+
+例如，保存为 `themes/reading.toml`，用 `/theme reading` 选择。`[composer]` 和 `[sidebar]` 放在所有顶层字段之后。
+
+```toml
+skin = "tidy"
+palette = "light"
+
+[composer]
+accent = "#1555bb"  # 普通输入提示，默认跟随 user
+
+[sidebar]
+title = "#334488"   # 侧栏标题，默认跟随 accent
+```
+
+以下字段均为可选。颜色值必须是
+`#RRGGBB`、`#RGB` 或 `"default"`（交由终端默认色）字符串：
 
 ```toml
 # 元数据
@@ -317,6 +349,14 @@ fake = "#e879f9"
 diff_add_bg = "#162d20"
 diff_delete_bg = "#36202a"
 diff_hunk_bg = "#1f283c"
+
+# 布局与样式（省略时沿用所选骨架的样式，非法值报错）
+frame_style = "none"             # none | square | rounded（消息卡、弹窗与选择器框线）
+transcript_style = "classic"     # classic | cards（传统对话流或带内嵌标题的卡片、自适应用户气泡与斜体思考块）
+separator_style = "dot"          # dot | space（页脚、输入区元信息与弹窗提示分隔符）
+meter_style = "block"            # block | hairline（上下文用量条、页脚预算条与滚动条）
+composer_layout = "standard"     # standard | compact（标准面板或紧凑无框输入区）
+spinner_style = "scanner"        # scanner | ripple（页脚运行中指示器动画）
 ```
 
 只写需要覆盖的键即可，例如：

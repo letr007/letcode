@@ -72,16 +72,14 @@ tools = true
         agent.set_primary_route_factory(factory);
         agent.set_subagents_policy(config.subagents.clone());
         crate::configure_agent_runtime_snapshot_provider(&mut agent, &transcript);
-        let mut settings = crate::session_engine_config(&config, Default::default(), String::new(), None);
+        let mut settings = crate::session_engine_config(&config, Default::default(), String::new(), Vec::new());
         settings.route_api_key_configured.insert("test/model".into(), true);
         let runtime = SubagentPool::new();
-        let (_mcp, mcp_rx) = mpsc::unbounded_channel();
-        let (_reload, reload_rx) = mpsc::unbounded_channel();
         let (control, control_rx) = mpsc::unbounded_channel();
-        let (events, mut event_rx) = mpsc::unbounded_channel();
-        let (title, _titles) = mpsc::unbounded_channel();
-        let task = tokio::spawn(run_engine_loop(agent, transcript.clone(), settings, None, mcp_rx, reload_rx, control_rx, control.clone(), events.clone(), title, runtime.clone(), Default::default(), events));
-        control.send(SessionEngineControl::Command(SessionEngineCommand::Prompt(crate::user_content::UserMessageSubmission::new("initial", crate::user_content::UserMessageContent::from("initial"))))).unwrap();
+        let (events, mut event_rx) = crate::session::runner::SessionTransportEventSender::channel();
+        let lease = Lease(SessionEngineIngress::new(root.clone(), settings.manager.clone(), events.clone(), Publication::new(SessionView::new(Default::default())), control.clone(), runtime.clone(), std::sync::Weak::new()));
+        let task = tokio::spawn(runtime::run(agent, transcript.clone(), settings, lease, None, control_rx, control.clone(), events.clone(), runtime.clone(), Default::default(), events));
+        control.send(SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::SubmitPrompt(crate::projection::user_content::UserMessageSubmission::new("initial", crate::projection::user_content::UserMessageContent::from("initial")))))).unwrap();
         loop {
             match event_rx.recv().await.unwrap() {
                 SessionTransportEvent::TurnFinished { .. } => break,
@@ -104,10 +102,10 @@ tools = true
         assert_eq!(users, ["initial", delivered.as_str()]);
         let turns: Vec<_> = records.iter().filter_map(|record| match &record.event { TranscriptEvent::TurnStarted(event) => Some(event.turn_id), _ => None }).collect();
         assert_eq!(turns, [1, 2]);
-        let mut child = TranscriptRecorder::create(crate::transcript::child_sessions_dir(&sessions)).unwrap();
+        let mut child = TranscriptRecorder::create(crate::event_store::child_sessions_dir(&sessions)).unwrap();
         child.record_session_started("test/model").unwrap();
         child.record_subagents_policy(&config.subagents).unwrap();
-        let member = crate::subagent::SwarmMember { root_session_id: root.clone(), parent_session_id: root.clone(), child_session_id: child.session_id().into(), depth: 1, agent_name: "explorer".into(), pool_ordinal: 1 };
+        let member = crate::session::subagent::SwarmMember { root_session_id: root.clone(), parent_session_id: root.clone(), child_session_id: child.session_id().into(), depth: 1, agent_name: "explorer".into(), pool_ordinal: 1 };
         {
             let mut parent = transcript.lock().unwrap();
             for recorder in [&mut *parent, &mut child] {
@@ -120,7 +118,7 @@ tools = true
         drop(child);
         let records = read_records(transcript.lock().unwrap().path()).unwrap();
         assert_eq!(runtime.swarm_snapshot(&sessions, &records).unwrap().members.len(), 1);
-        control.send(SessionEngineControl::Command(SessionEngineCommand::NewSession)).unwrap();
+        control.send(SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::NewSession))).unwrap();
         loop { match event_rx.recv().await.unwrap() {
             SessionTransportEvent::SessionStarted { session_id, .. } => { assert_ne!(session_id, root); break; }
             SessionTransportEvent::Error(error) => panic!("{}", error.message), _ => {}
@@ -129,7 +127,7 @@ tools = true
         assert!(runtime.enqueue_member_message(&sessions, &records, &root, "blocked").is_err());
         for message in ["after explicit resume", "after self resume"] {
             let previous_generation = runtime.swarm_generation(&root).unwrap();
-            control.send(SessionEngineControl::Command(SessionEngineCommand::ResumeSession(root.clone()))).unwrap();
+            control.send(SessionEngineControl::Command(SessionEngineCommand::Request(crate::session::SessionCommand::ResumeSession(root.clone())))).unwrap();
             loop { match event_rx.recv().await.unwrap() {
                 SessionTransportEvent::SessionResumed { session_id, .. } => { assert_eq!(session_id, root); break; }
                 SessionTransportEvent::Error(error) => panic!("{}", error.message), _ => {}
@@ -138,7 +136,7 @@ tools = true
             assert!(runtime.swarm_generation(&root).unwrap() > previous_generation);
             control.send(SessionEngineControl::Command(SessionEngineCommand::SwarmMessageReady { root_session_id: root.clone(), generation: previous_generation })).unwrap();
             for result in [Ok(run_summary("recorded-child", &member.child_session_id, "explorer", SubagentStatus::Completed)), Err("late failure".into())] {
-                control.send(SessionEngineControl::Command(SessionEngineCommand::BackgroundSubagentCompleted { generation: Some(previous_generation), parent_session_id: root.clone(), parent_tool_call_id: None, result })).unwrap();
+                control.send(SessionEngineControl::Command(SessionEngineCommand::BackgroundSubagentCompleted { generation: Some(previous_generation), launch_revision: 0, parent_session_id: root.clone(), result })).unwrap();
             }
             let records = read_records(transcript.lock().unwrap().path()).unwrap();
             runtime.enqueue_member_message(&sessions, &records, &root, message).unwrap();
@@ -153,13 +151,11 @@ tools = true
             assert_eq!(snapshot.members[&member.child_session_id], member);
         }
         control.send(SessionEngineControl::Shutdown).unwrap();
-        task.await.unwrap();
+        task.await.unwrap().unwrap();
         assert!(runtime.enqueue_member_message(&sessions, &records, &root, "late").unwrap_err().to_string().contains("stopping"));
         assert!(!runtime.is_running());
-        let (notifications, _notification_rx) = mpsc::unbounded_channel();
-        let mut deliveries = HashMap::new();
         for result in [Ok(run_summary("late-run", "late-child", "explorer", SubagentStatus::Completed)), Err("late failure".into())] {
-            assert!(!observe_background_subagent_completion(&transcript, &runtime, &mut deliveries, &notifications, &root, None, &result));
+            assert!(!should_deliver_subagent_completion(&transcript, &runtime, &root, &result));
         }
         server.await.unwrap();
     }).await.unwrap();

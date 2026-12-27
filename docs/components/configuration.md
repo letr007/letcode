@@ -12,6 +12,34 @@ letcode 从用户主目录下的 TOML 文件读取系统配置：
 letcode config validate
 ```
 
+## 配置归属与生效
+
+Configuration 管理配置文件的读取、校验、保存和变更通知。同一进程内，使用同一配置来源的工作区和会话共享一个 Configuration 实例。不同配置来源各有独立的实例。每个进程自行监听配置文件。
+
+每个 Configuration 实例管理一个文件监听器，保留最近一次校验通过的配置快照。各会话独立订阅该实例，分别管理待应用的快照和已生效的设置。关闭一个会话时，其他会话的订阅继续有效。
+
+TUI 和 Web UI 各自维护编辑草稿，Web UI 通过 Web Server 访问配置。前端在配置文件写入完成后显示保存成功。此时运行中的会话可能仍在使用旧配置。
+
+内置编辑器和外部编辑器对 `letcode.toml` 的修改都通过文件监听触发重载。Configuration 合并文件变更通知，重新读取文件，校验通过后向订阅方发布配置快照。短时间内连续保存多次，可能只发布一份快照。
+
+热重载时，若文件读取或校验失败，Configuration 保留最近一次有效快照，前端显示失败原因。SessionManager 用这份快照[创建或恢复会话实例](session.md#启动与运行资源)。首次加载失败时还没有有效快照，按[启动异常处理规则](#启动异常修复)处理。
+
+各组件按字段的生效范围应用快照。[Session](session.md#配置热重载) 按收到快照和输入的先后顺序处理。启动时读取的设置见对应字段说明。
+
+## 模型配置的解析与校验
+
+Configuration 解析 TOML，通过 [Model 的配置解析接口](model-runtime.md#配置)传入服务商和模型设置。解析成功时，Configuration 根据返回的模型目录核对专家路由引用的模型，并将目录纳入配置快照。解析失败时，Model 返回相关配置项和错误原因。
+
+启动、保存前校验、热重载和 `letcode config validate` 共用这套解析规则。配置检查可以独立运行。会话使用哪个模型、何时切换路由，由 [Session](session.md#模型路由与配置) 决定。
+
+## 草稿保存冲突
+
+TUI 和 Web UI 加载草稿时，以当时的 `letcode.toml` 全文为保存基准。注释和空白也参与比较。保存时，Configuration 取得文件写锁，重新读取磁盘内容并与基准比较。
+
+如果内容一致，Configuration 校验修改后的完整配置，写入成功后以新内容作为下次保存的基准。如果内容不同，Configuration 返回冲突错误，保留磁盘上的文件。前端提示冲突并保留未保存的草稿。
+
+即使两个编辑器修改了不同字段，后保存的草稿也会遇到冲突。外部编辑器若在 letcode 写入期间绕过文件锁直接保存，双方的修改仍可能相互覆盖。
+
 ## 编辑器补全与校验
 
 仓库根目录的 `letcode.schema.json` 使用 JSON Schema（draft-07）描述配置结构。在 `letcode.toml` 首行加入注释指令，编辑器即可识别并提供补全与校验：
@@ -45,9 +73,9 @@ Schema 检查字段名称、类型、枚举值与必填项，并拒绝未声明�
 
 - 字段修改保留在内存草稿中。关闭有未保存改动的编辑器时，可选择保存、丢弃或继续编辑。
 - 未编辑字段时，按 `Ctrl+S` 保存。保存前校验整个配置，写回时保留 TOML 注释。
-- 配置读取和保存共用文件锁，读取会等待正在进行的写入完成。
+- 配置读取和保存共用文件锁，读取会等待写入完成。遇到[保存冲突](#草稿保存冲突)时，编辑器保留草稿并显示错误。
 - Windows 文件替换失败时保留恢复文件，并在错误中列出临时文件和备份目录路径。替换成功后，备份清理失败只记录警告。
-- 配置监听器检测到保存后，在引擎空闲时重载支持热更新的设置。当前路由已从配置删除时，继续保留该会话路由并发出提示。
+- 保存后的重载流程见[配置归属与生效](#配置归属与生效)。
 
 ### 启动异常修复
 
@@ -81,7 +109,11 @@ submit_while_running = "insert"
 - `submit_while_running`：活动回合中新输入的处理方式，适用于本地提交与跨实例消息。`insert`（默认）在下一个工具批次结束时关闭回合并执行该消息，没有工具批次时在回合结束时执行；`queue` 等当前回合结束后执行。
 - `max_iterations`：单个交互回合内允许的最大循环轮数。省略表示不设限制。
 - `max_tool_calls`：单个交互回合内允许调用的工具总次数。省略表示不设限制。
-- `redact`：默认开启。一段内容是否脱敏只由它产生时的开关决定，之后不再改变。开启期间产生的会话内容在写入时把密钥与个人信息换成占位符，本地显示、工具执行与历史检索时还原；关闭期间产生的内容保持原样，关闭不会把已有占位符还原成明文，也不会新增占位符。请求组装不再做脱敏，切换开关不触发重新推理。占位符形如 `{|>EMAIL:xxxxxxxx<|}`，对应表存于 `sessions/maps/<session_id>.json`，随会话删除。系统提示、指令文件与 skills 不脱敏。模型位于 `models/astrlink-guard/`，首次使用时下载；key 放在 `redact.key`。模型下载或加载期间不能发送消息。mask 失败时该内容不写入并报错；`redact.key` 丢失时拒绝重建，以免已 masked 的会话无法还原。会话内用 `/redact` 切换。
+- `redact` 默认开启。启用后，letcode 写入会话内容时会将密钥和个人信息替换为占位符，显示内容、执行工具和检索历史时再还原。系统提示、指令文件和技能正文保留原文。
+  - `/redact` 修改全局配置。每个会话按[自己的队列](session.md#配置热重载)应用变更。若会话正在生成回复，本回合沿用原设置。切换开关后，已有内容保持原样。
+  - 占位符形如 `{|>EMAIL:xxxxxxxx<|}`。映射表保存在 `sessions/maps/<session_id>.json`，随会话删除。
+  - 检测在本地执行。首次启用时，letcode 将模型下载到 `models/astrlink-guard/`。模型下载或加载期间需等待准备完成后再发送消息。
+  - 检测失败时，letcode 报告错误并停止写入该内容。请保留 `redact.key`。密钥丢失时，letcode 拒绝重建密钥，以便用户从备份中恢复原密钥。
 
 ### 上下文保留 `[global.compaction]`
 
@@ -153,7 +185,7 @@ mode = "default" # safe | default | auto | yolo
 
 ## MCP 外部服务配置 `[mcp.<name>]`
 
-接入基于 Model Context Protocol（MCP）协议的外部工具服务：
+letcode 在主会话启动时读取 MCP 服务配置。`enabled` 默认为 `true`。通过 `/mcp` 或 Web UI 提交的开关变更进入[会话队列](session.md#mcp-服务的启用与停用)。主会话及其各级子会话都空闲后，Session 按顺序保存并应用变更。
 
 ### 本地子进程服务
 
@@ -169,7 +201,6 @@ environment = { ENV_VAR = "value" }
 
 - `local.command`：可执行程序路径及参数列表。必填。
 - `local.environment`：传递给子进程的环境变量键值对。别名为 `env`。
-- `enabled`：是否启用该服务，默认为 `true`。也可在会话内使用 `/mcp` 快捷切换。
 - `timeout`：服务响应与方法调用的超时毫秒数，默认为 5000 毫秒。
 - `type` 与顶层 `command`/`environment` 是旧式扁平写法，仅用于兼容已有配置。
 
@@ -277,7 +308,9 @@ query = { api_version = "2026-01-01" }
 
 采样参数如 `temperature`、`top_p` 没有显式值时不发送。`generation.max_output_tokens` 缺省时取输出容量，实际额度还受剩余窗口限制；`generation.reasoning_effort` 缺省时取适用的原厂默认强度。这两项允许 `"omit"`，要求不填充该字段。接口本身要求必填参数时不能用 `"omit"` 绕过，例如 Anthropic 的 `max_tokens`。
 
-模型省略 `generation.reasoning_efforts` 时，先继承服务商列表；没有配置列表时从原厂记录或协议推导，并保留显式默认强度。模型写 `reasoning_efforts = []` 不继承服务商列表。`generation.service_tier` 可指定该路由支持的服务档位，`/fast` 是会话快捷操作。`protocol_settings.responses.async_tools` 列出支持异步调用的工具名。
+模型省略 `generation.reasoning_efforts` 时，先继承服务商列表；没有配置列表时从原厂记录或协议推导，并保留显式默认强度。模型写 `reasoning_efforts = []` 不继承服务商列表。`generation.service_tier` 指定路由的默认服务档位。会话按模型路由保存 `/fast` 的选择。
+
+`protocol_settings.responses.async_tools` 列出 Responses 流式响应期间可提前执行的工具。启用 `generation.parallel_tool_calls` 后，Agent 按[工具并发规则](agent.md#流式响应期间提前执行工具)决定哪些调用可以提前启动。
 
 ### 提示词缓存 `[cache]`
 
@@ -375,16 +408,17 @@ reasoning_effort = "medium"
 timezone = "Asia/Shanghai"
 
 [fake.codex]
-version = "0.178.0"
+version = "0.179.0"
+app_version = "26.1215.61830"
 originator = "Codex Desktop"
 sandbox = "none"
 sandbox_mode = "danger-full-access"
 shell = "zsh"
 
 [fake.claude]
-version = "2.1.353"
+version = "2.1.355"
 package_version = "0.128.0"
-runtime_version = "v26.15.1"
+runtime_version = "v26.12.1"
 timeout = "600"
 
 [fake.antigravity]
@@ -394,7 +428,7 @@ version = "1.2.15"
 
 - `[fake.identity]`：客户端安装 ID 与代理标识。
 - `[fake.clock]`：请求模拟使用的 IANA 时区名称。
-- `[fake.codex]`：Codex 桌面端环境剖面参数。`[fake.codex.extra]` 支持最多 16 个额外的请求元数据键。
+- `[fake.codex]`：Codex 桌面端环境剖面参数。`app_version` 是 User-Agent 末尾括号中的应用版本，省略时 `Codex Desktop` 使用内置的桌面端版本，其他 `originator` 与 `version` 相同。`[fake.codex.extra]` 支持最多 16 个额外的请求元数据键。
 - `[fake.claude]`：Claude Code 命令行工具剖面参数。
 - `[fake.antigravity]`：Google Antigravity 客户端剖面参数，用于 Gemini `google` 协议路线的请求头伪装。
 
@@ -464,8 +498,12 @@ protocol = "responses"
 
 ## 源码索引
 
-- `src/config.rs`：配置结构定义、默认值与加载校验逻辑。
-- `src/config/persistence.rs`：配置文件保格式读写、Schema 字段提取与原子落盘。
-- `src/config/schema.rs`：内置 JSON Schema 解析与字段元数据查询。
-- `src/tui/runtime.rs`：`/config` TUI 配置编辑器交互处理与状态管理。
-- `src/tui/recover.rs`：启动阶段错误配置文件交互式修复入口。
+- `src/configuration/document.rs` 解析和校验 TOML 文档。
+- `src/configuration/snapshot.rs` 提供配置快照和路由查询。
+- `src/configuration/model.rs` 选择默认服务商并请求模型目录。
+- `src/configuration/agents.rs` 核对专家路由和审核模型的配置引用。
+- `src/configuration/persistence.rs` 负责保留文件格式、检查保存冲突和原子替换。
+- `src/configuration/watcher.rs` 合并文件通知，向各会话发布最近一次有效快照或加载错误。
+- `src/configuration/schema.rs` 解析内置 JSON Schema，提供字段信息。
+- `src/frontend/tui/runtime/config.rs` 处理终端配置编辑器的交互和草稿。
+- `src/frontend/tui/recover.rs` 提供启动时的配置修复入口。

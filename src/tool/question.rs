@@ -1,11 +1,42 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{
-    QuestionRequest, QuestionResponse, QuestionSpec, ToolExecutionContext, ToolHandler,
-    ToolParallelism, ToolRegistry,
-};
+use super::{ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionSpec {
+    pub question: String,
+    pub header: String,
+    #[serde(default)]
+    pub options: Vec<QuestionOption>,
+    #[serde(default)]
+    pub multiple: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionRequest {
+    pub questions: Vec<QuestionSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionResponse {
+    pub answers: Vec<Vec<String>>,
+}
+
+pub type QuestionCallbackFuture = Pin<Box<dyn Future<Output = Result<QuestionResponse>> + Send>>;
+pub type QuestionCallback = Arc<dyn Fn(QuestionRequest) -> QuestionCallbackFuture + Send + Sync>;
 
 const MAX_QUESTION_HEADER_CHARS: usize = 30;
 const MAX_QUESTION_OPTIONS: usize = 9;
@@ -19,7 +50,7 @@ struct QuestionTool;
 #[async_trait]
 impl ToolHandler for QuestionTool {
     fn name(&self) -> &'static str {
-        crate::tool_names::TOOL_QUESTION
+        crate::tool::names::TOOL_QUESTION
     }
 
     fn description(&self) -> &'static str {
@@ -103,7 +134,6 @@ impl ToolHandler for QuestionTool {
         };
 
         let response = handler(request.clone()).await?;
-        validate_question_response(&request, &response)?;
 
         Ok(json!({
             "answers": response.answers,
@@ -183,13 +213,6 @@ pub(crate) fn validate_question_answers(
     Ok(())
 }
 
-fn validate_question_response(
-    request: &QuestionRequest,
-    response: &QuestionResponse,
-) -> Result<()> {
-    validate_question_answers(&request.questions, &response.answers)
-}
-
 fn render_question_answers(request: &QuestionRequest, response: &QuestionResponse) -> String {
     let mut lines = vec!["User has answered your questions:".to_string()];
     for (question, answers) in request.questions.iter().zip(response.answers.iter()) {
@@ -202,7 +225,3 @@ fn render_question_answers(request: &QuestionRequest, response: &QuestionRespons
     }
     lines.join("\n")
 }
-
-#[cfg(test)]
-#[path = "../../tests/internal/tool/question/integration_tests.rs"]
-mod integration_tests;
