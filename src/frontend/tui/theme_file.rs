@@ -14,54 +14,8 @@ use super::{palette::Palette, skin::Skin};
 const THEMES_DIR: &str = "themes";
 
 const BUNDLED_THEMES: &[(&str, &str)] = &[
-    (
-        "tokyonight-night",
-        include_str!("../../../themes/tokyonight-night.toml"),
-    ),
-    ("matrix", include_str!("../../../themes/matrix.toml")),
-    ("tidy", include_str!("../../../themes/tidy.toml")),
     ("folio", include_str!("../../../themes/folio.toml")),
-    (
-        "github-dark",
-        include_str!("../../../themes/github-dark.toml"),
-    ),
-    ("anthropic", include_str!("../../../themes/anthropic.toml")),
-    (
-        "github-light",
-        include_str!("../../../themes/github-light.toml"),
-    ),
-    (
-        "gruvbox-light",
-        include_str!("../../../themes/gruvbox-light.toml"),
-    ),
-    (
-        "catppuccin-latte",
-        include_str!("../../../themes/catppuccin-latte.toml"),
-    ),
-    (
-        "catppuccin-frappe",
-        include_str!("../../../themes/catppuccin-frappe.toml"),
-    ),
-    (
-        "catppuccin-macchiato",
-        include_str!("../../../themes/catppuccin-macchiato.toml"),
-    ),
-    (
-        "catppuccin-mocha",
-        include_str!("../../../themes/catppuccin-mocha.toml"),
-    ),
-    (
-        "tokyonight-storm",
-        include_str!("../../../themes/tokyonight-storm.toml"),
-    ),
-    (
-        "tokyonight-moon",
-        include_str!("../../../themes/tokyonight-moon.toml"),
-    ),
-    (
-        "tokyonight-day",
-        include_str!("../../../themes/tokyonight-day.toml"),
-    ),
+    ("tidy", include_str!("../../../themes/tidy.toml")),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

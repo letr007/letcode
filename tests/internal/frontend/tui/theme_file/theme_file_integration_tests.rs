@@ -72,20 +72,15 @@ fn ensure_bundled_themes_seeds_missing_only() {
     let prefs = temp_prefs_dir("bundled");
     ensure_bundled_themes(&prefs);
 
-    let anthropic_path = theme_file_path(&prefs, "anthropic");
-    assert!(anthropic_path.exists());
-    assert_eq!(
-        load_custom_theme(&prefs, "anthropic")
-            .expect("load anthropic")
-            .accent,
-        Color::Rgb(0xd9, 0x77, 0x57)
-    );
+    let folio = load_custom_theme(&prefs, "folio").expect("load bundled folio");
+    assert_eq!(folio.skin, Skin::parse("folio").unwrap());
+    assert!(folio.light);
 
-    fs::write(&anthropic_path, r##"accent = "#010203""##).expect("edit anthropic");
+    fs::write(theme_file_path(&prefs, "folio"), r##"accent = "#010203""##).expect("edit folio");
     ensure_bundled_themes(&prefs);
     assert_eq!(
-        load_custom_theme(&prefs, "anthropic")
-            .expect("reload anthropic")
+        load_custom_theme(&prefs, "folio")
+            .expect("reload folio")
             .accent,
         Color::Rgb(0x01, 0x02, 0x03)
     );
@@ -94,26 +89,7 @@ fn ensure_bundled_themes_seeds_missing_only() {
         .into_iter()
         .map(|theme| theme.id)
         .collect::<Vec<_>>();
-    assert_eq!(
-        ids,
-        vec![
-            "anthropic",
-            "catppuccin-frappe",
-            "catppuccin-latte",
-            "catppuccin-macchiato",
-            "catppuccin-mocha",
-            "folio",
-            "github-dark",
-            "github-light",
-            "gruvbox-light",
-            "matrix",
-            "tidy",
-            "tokyonight-day",
-            "tokyonight-moon",
-            "tokyonight-night",
-            "tokyonight-storm",
-        ]
-    );
+    assert_eq!(ids, ["folio", "tidy"]);
 
     let tidy = load_custom_theme(&prefs, "tidy").expect("load bundled tidy");
     assert!(!tidy.paints_panels());
@@ -222,16 +198,13 @@ fn palette_references_carry_only_colors_and_keep_local_overrides() {
         load_custom_theme(prefs, "tidy").unwrap().palette
     );
 
-    fs::write(&path, "skin = 'tidy'\npalette = 'github-light'\n[composer]\naccent = '#abc'\n[sidebar]\ntitle = '#123'\n").unwrap();
+    fs::write(&path, "skin = 'tidy'\npalette = 'light'\n[composer]\naccent = '#abc'\n[sidebar]\ntitle = '#123'\n").unwrap();
     let light = load_custom_theme(prefs, "reading").unwrap();
     assert_eq!(light.skin, Skin::TIDY);
     assert!(light.light);
     assert_eq!(light.composer_accent, Some(Color::Rgb(170, 187, 204)));
     assert_eq!(light.sidebar_title, Some(Color::Rgb(17, 34, 51)));
-    assert_eq!(
-        light.accent,
-        load_custom_theme(prefs, "github-light").unwrap().accent
-    );
+    assert_eq!(light.accent, Theme::light().accent);
 
     fs::write(
         &path,
