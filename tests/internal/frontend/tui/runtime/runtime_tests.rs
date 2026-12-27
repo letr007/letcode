@@ -621,14 +621,14 @@ fn footer_tracks_reported_cache_across_tool_output_and_request_preparation() {
     let mut terminal = Terminal::new(TestBackend::new(80, 1)).unwrap();
     let mut footer = |runtime: &TuiRuntime| {
         terminal
-            .draw(|frame| {
+            .draw(crate::frontend::tui::paint_test(|frame| {
                 crate::frontend::tui::components::footer::render_footer(
                     frame,
                     runtime.state(),
                     frame.area(),
                     Theme::dark(),
                 )
-            })
+            }))
             .unwrap();
         terminal
             .backend()
@@ -711,7 +711,9 @@ fn sidebar_scroll_actions_update_independent_offset() {
     let mut first_row = |state: &mut TuiState| {
         let theme = state.theme();
         let completed = terminal
-            .draw(|frame| render_sidebar(frame, state, frame.area(), theme))
+            .draw(crate::frontend::tui::paint_test(|frame| {
+                render_sidebar(frame, state, frame.area(), theme)
+            }))
             .expect("draw");
         (0..42)
             .filter_map(|x| completed.buffer.cell((x, 1)))

@@ -11,7 +11,9 @@ fn sidebar_renders_compact_session_and_model_details() {
     let backend = TestBackend::new(42, 18);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
     let rendered = terminal
         .backend()
@@ -37,7 +39,9 @@ fn sidebar_registers_the_session_id_row_only_when_present() {
     let backend = TestBackend::new(42, 18);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
 
     let area = state.skin.sidebar.geometry.session_id;
@@ -58,7 +62,9 @@ fn sidebar_registers_the_session_id_row_only_when_present() {
 
     state.session_id = None;
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
     assert_eq!(state.skin.sidebar.geometry.session_id, Rect::default());
 }
@@ -112,7 +118,9 @@ fn sidebar_renders_detailed_context_usage_breakdown() {
     let backend = TestBackend::new(42, 28);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
     let rendered = terminal
         .backend()
@@ -165,7 +173,9 @@ fn context_breakdown_excludes_current_output_tokens() {
     let backend = TestBackend::new(42, 22);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
     let rendered = terminal
         .backend()
@@ -225,7 +235,9 @@ fn sidebar_wraps_long_context_summary_and_todo_content() {
     let backend = TestBackend::new(32, 24);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
     let rows = (0..terminal.backend().buffer().area.height)
         .map(|y| {
@@ -305,7 +317,9 @@ fn context_details_leave_room_for_mcp_and_todos() {
     let backend = TestBackend::new(42, 20);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
     let rendered = terminal
         .backend()
@@ -318,7 +332,9 @@ fn context_details_leave_room_for_mcp_and_todos() {
     assert!(state.skin.sidebar.geometry.max_scroll > 0);
     state.skin.sidebar.scroll = state.skin.sidebar.geometry.max_scroll;
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw scrolled sidebar");
     let rendered = terminal
         .backend()
@@ -371,7 +387,9 @@ fn mcp_list_respects_width_and_height_limits() {
     let backend = TestBackend::new(24, 10);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
     let rows = (0..terminal.backend().buffer().area.height)
         .map(|y| {
@@ -436,7 +454,9 @@ fn sidebar_collapses_context_mcp_and_todo_sections() {
         SidebarAction::ToggleTodos,
     ] {
         terminal
-            .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+            .draw(crate::frontend::tui::paint_test(|frame| {
+                render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+            }))
             .expect("draw");
         let geometry = &state.skin.sidebar.geometry;
         let area = match expected {
@@ -454,7 +474,9 @@ fn sidebar_collapses_context_mcp_and_todo_sections() {
         assert_eq!(state.skin.sidebar.apply(expected, None), None);
     }
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
     let rendered = terminal
         .backend()
@@ -498,7 +520,9 @@ fn sidebar_scroll_reveals_overflow_content() {
     let backend = TestBackend::new(42, 16);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
 
     assert!(state.skin.sidebar.geometry.max_scroll > 0);
@@ -507,7 +531,9 @@ fn sidebar_scroll_reveals_overflow_content() {
     assert!(state.skin.sidebar.bounds().is_empty());
     state.set_sidebar_preference(false, true);
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("redraw");
     assert_eq!(state.skin.sidebar.scroll, 3);
     assert_eq!(
@@ -538,7 +564,9 @@ fn sidebar_renders_mcp_server_list() {
     let backend = TestBackend::new(42, 18);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
     let rendered = terminal
         .backend()
@@ -781,7 +809,9 @@ fn sidebar_renders_builtin_and_mcp_tool_buckets_in_en_and_zh_with_distinct_color
         let backend = TestBackend::new(42, 24);
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal
-            .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+            .draw(crate::frontend::tui::paint_test(|frame| {
+                render_sidebar(frame, &mut state, frame.area(), Theme::dark())
+            }))
             .expect("draw");
         let buffer = terminal.backend().buffer();
         let mut rendered = String::new();

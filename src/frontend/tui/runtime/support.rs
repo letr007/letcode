@@ -14,7 +14,6 @@ const TERMINAL_TITLE_APP_NAME: &str = "LetCode";
 const TERMINAL_TITLE_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const MCP_DISCOVERY_LOADING_DESCRIPTION: &str = "Discovering MCP servers";
 static NEXT_SUBMISSION_ID: AtomicU64 = AtomicU64::new(1);
-static NEXT_ATTACHMENT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn mcp_discovery_description(discovery: McpDiscoveryState) -> Option<String> {
     match discovery {
@@ -27,13 +26,6 @@ pub(crate) fn next_submission_id() -> String {
     format!(
         "user-submission-{}",
         NEXT_SUBMISSION_ID.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
-pub(crate) fn next_attachment_id() -> String {
-    format!(
-        "user-attachment-{}",
-        NEXT_ATTACHMENT_ID.fetch_add(1, Ordering::Relaxed)
     )
 }
 

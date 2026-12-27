@@ -39,6 +39,17 @@ pub struct HyperlinkCell {
     expected: Vec<Cell>,
 }
 
+impl HyperlinkCell {
+    pub(super) fn area(&self) -> Rect {
+        Rect::new(
+            self.position.0,
+            self.position.1,
+            self.expected.len() as u16,
+            1,
+        )
+    }
+}
+
 /// Collect hyperlink cells without changing the Ratatui buffer or its display-width accounting.
 pub fn collect_hyperlink_cells(
     buffer: &Buffer,
@@ -177,7 +188,7 @@ fn cell_footprint(buffer: &Buffer, position: (u16, u16), width: u16) -> Vec<Cell
         .collect()
 }
 
-fn leading_cells_intersecting(
+pub(super) fn leading_cells_intersecting(
     buffer: &Buffer,
     start: u16,
     end: u16,

@@ -1,6 +1,5 @@
 use super::*;
-use crate::frontend::tui::theme::FrameStyle;
-use crate::projection::user_content::UserAttachment;
+use crate::frontend::tui::{FrameComposition, paint_test, theme::FrameStyle};
 use crate::session::{PermissionRequestEvent, SessionEvent};
 use ratatui::style::Color;
 use ratatui::{Terminal, backend::TestBackend};
@@ -22,10 +21,10 @@ fn draw_to_string(state: &mut TuiState, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(backend).expect("terminal");
 
     terminal
-        .draw(|frame| {
+        .draw(paint_test(|frame| {
             let area = Rect::new(0, 0, width, height);
             render_composer(frame, state, area, Theme::dark());
-        })
+        }))
         .expect("draw");
 
     terminal
@@ -45,10 +44,10 @@ fn draw_rows(state: &mut TuiState, width: u16, height: u16) -> Vec<String> {
     let mut terminal = Terminal::new(backend).expect("terminal");
 
     terminal
-        .draw(|frame| {
+        .draw(paint_test(|frame| {
             let area = Rect::new(0, 0, width, height);
             render_composer(frame, state, area, Theme::dark());
-        })
+        }))
         .expect("draw");
 
     let buffer = terminal.backend().buffer();
@@ -66,10 +65,10 @@ fn leading_bar_color(state: &mut TuiState, width: u16, height: u16) -> Option<Co
     let mut terminal = Terminal::new(backend).expect("terminal");
 
     terminal
-        .draw(|frame| {
+        .draw(paint_test(|frame| {
             let area = Rect::new(0, 0, width, height);
             render_composer(frame, state, area, Theme::dark());
-        })
+        }))
         .expect("draw");
 
     terminal.backend().buffer().cell((0, 0)).map(|cell| cell.fg)
@@ -86,10 +85,10 @@ fn composer_cell_style(
     let mut terminal = Terminal::new(backend).expect("terminal");
 
     terminal
-        .draw(|frame| {
+        .draw(paint_test(|frame| {
             let area = Rect::new(0, 0, width, height);
             render_composer(frame, state, area, Theme::dark());
-        })
+        }))
         .expect("draw");
 
     terminal
@@ -287,6 +286,138 @@ fn composer_metrics_wrap_attachment_tokens_atomically() {
     assert_eq!(metrics.cursor, ComposerCursor { row: 0, column: 2 });
 }
 
+fn draw_preview_rows(state: &mut TuiState, area: Rect, theme: Theme) -> (Vec<Rect>, Vec<String>) {
+    let mut terminal =
+        Terminal::new(TestBackend::new(area.right(), area.bottom())).expect("terminal");
+    let mut composition = FrameComposition::default();
+    terminal
+        .draw(|frame| {
+            let mut paint = Paint::new(frame, &mut composition);
+            render_composer(&mut paint, state, area, theme);
+        })
+        .expect("draw");
+    let images = composition.images.iter().map(|image| image.area).collect();
+    let buffer = terminal.backend().buffer();
+    let rows = (area.y..area.bottom())
+        .map(|y| {
+            (area.x..area.right())
+                .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol()))
+                .collect::<String>()
+        })
+        .collect();
+    (images, rows)
+}
+
+#[test]
+fn previews_leave_inline_chips_cursor_and_queue_aligned_across_layouts() {
+    let mut state = TuiState::default();
+    state.set_input("first\n界");
+    state.add_composer_attachment(test_attachment("img-1", "one"));
+    state.add_composer_pasted_text("a\nb".into());
+    state.add_composer_attachment(test_attachment("img-2", "two"));
+    state.pending_queue = "queued".into();
+    let workspace = Rect::new(4, 2, 60, 24);
+    for (layout, style) in [
+        (ComposerLayout::Standard, FrameStyle::None),
+        (ComposerLayout::Standard, FrameStyle::Rounded),
+        (ComposerLayout::Compact, FrameStyle::Square),
+    ] {
+        let mut theme = Theme::dark();
+        theme.skin.composer_layout = layout;
+        theme.skin.frame_style = style;
+        state.graphics_enabled = false;
+        let plain = Rect {
+            height: measure(&state, workspace, theme),
+            ..workspace
+        };
+        let (images, original) = draw_preview_rows(&mut state, plain, theme);
+        assert!(images.is_empty());
+        let (x, y) = state.composer_cursor_position.expect("input cursor");
+        state.graphics_enabled = true;
+        let area = Rect {
+            height: measure(&state, workspace, theme),
+            ..workspace
+        };
+        assert_eq!(
+            measure_dashboard(&state, workspace.width, workspace.height, theme),
+            area.height
+        );
+        let (images, rows) = draw_preview_rows(&mut state, area, theme);
+        assert_eq!(images.len(), 2);
+        assert_eq!(images[0].y, area.y);
+        assert_eq!(images[1].y, area.y);
+        assert!(images[0].right() < images[1].x && images[1].right() <= area.right());
+        let extra = area.height - plain.height;
+        assert_eq!(extra, images[0].height);
+        assert_eq!(state.composer_cursor_position, Some((x, y + extra)));
+        assert_eq!(&rows[usize::from(extra)..], original.as_slice());
+        let line = &rows[usize::from(y + extra - area.y)];
+        assert!(line.contains("[Image 1]") && line.contains("[Image 2]"));
+        assert!(rows.iter().any(|row| row.contains("queued")));
+    }
+}
+
+#[test]
+fn text_and_files_keep_the_same_geometry_with_graphics_enabled() {
+    let mut state = TuiState::default();
+    let theme = Theme::dark();
+    let workspace = Rect::new(0, 0, 44, 18);
+    state.set_input("hello\n界");
+    for with_file in [false, true] {
+        if with_file {
+            state.add_composer_attachment(UserAttachment {
+                mime: "text/plain".into(),
+                data_url: "data:text/plain;base64,YQ==".into(),
+                ..test_attachment("file", "a.txt")
+            });
+        }
+        state.graphics_enabled = false;
+        let height = measure(&state, workspace, theme);
+        let plain = draw_preview_rows(&mut state, workspace, theme);
+        let cursor = state.composer_cursor_position;
+        state.graphics_enabled = true;
+        assert_eq!(measure(&state, workspace, theme), height);
+        assert_eq!(draw_preview_rows(&mut state, workspace, theme), plain);
+        assert_eq!(state.composer_cursor_position, cursor);
+    }
+}
+
+#[test]
+fn previews_yield_to_input_rows_and_only_use_complete_slots() {
+    let mut state = TuiState::default();
+    state.set_input("one\ntwo\nthree\n");
+    state.add_composer_attachment(test_attachment("img-1", "one"));
+    state.add_composer_attachment(test_attachment("img-2", "two"));
+    let theme = Theme::dark();
+    let workspace = Rect::new(3, 1, 20, 14);
+    state.graphics_enabled = false;
+    let plain = Rect {
+        height: measure(&state, workspace, theme),
+        ..workspace
+    };
+    let (_, original) = draw_preview_rows(&mut state, plain, theme);
+    let cursor = state.composer_cursor_position;
+    state.graphics_enabled = true;
+    assert_eq!(measure(&state, workspace, theme), plain.height);
+    let (images, rows) = draw_preview_rows(&mut state, plain, theme);
+    assert!(images.is_empty());
+    assert_eq!(rows, original);
+    assert_eq!(state.composer_cursor_position, cursor);
+
+    let taller = Rect {
+        height: 24,
+        ..workspace
+    };
+    let area = Rect {
+        height: measure(&state, taller, theme),
+        ..taller
+    };
+    let (images, rows) = draw_preview_rows(&mut state, area, theme);
+    assert_eq!(images.len(), 1);
+    assert!(images[0].x >= area.x && images[0].right() <= area.right());
+    assert_eq!(&rows[usize::from(images[0].height)..], original.as_slice());
+}
+
 #[test]
 fn composer_view_returns_the_screen_cursor_to_the_caller() {
     let mut state = TuiState::default();
@@ -297,11 +428,11 @@ fn composer_view_returns_the_screen_cursor_to_the_caller() {
     let area = Rect::new(5, 2, 40, 3);
     let mut terminal = Terminal::new(TestBackend::new(50, 6)).expect("terminal");
     terminal
-        .draw(|frame| {
+        .draw(paint_test(|frame| {
             assert_eq!(render_view(frame, &view, area, theme), Some((9, 2)));
             view.dialog_open = true;
             assert_eq!(render_view(frame, &view, area, theme), None);
-        })
+        }))
         .expect("draw");
     assert_eq!(state.composer_cursor_position, None);
 }
@@ -314,10 +445,10 @@ fn render_composer_tiny_does_not_panic_on_minuscule_areas() {
     state.input_buffer = "你".into();
 
     terminal
-        .draw(|frame| {
+        .draw(paint_test(|frame| {
             let area = Rect::new(0, 0, 2, 1);
             render_composer(frame, &mut state, area, Theme::dark());
-        })
+        }))
         .expect("draw");
 }
 
@@ -473,14 +604,14 @@ fn wireframe_composer_uses_a_continuous_box() {
     let backend = TestBackend::new(60, 6);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| {
+        .draw(paint_test(|frame| {
             render_composer(
                 frame,
                 &mut state,
                 Rect::new(0, 0, 60, 6),
                 Theme::wireframe(),
             );
-        })
+        }))
         .expect("draw");
 
     let buffer = terminal.backend().buffer();
@@ -519,7 +650,9 @@ fn prompt_cap_bands_need_painted_panels() {
         let backend = TestBackend::new(60, 5);
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal
-            .draw(|frame| render_composer(frame, state, Rect::new(0, 0, 60, 5), theme))
+            .draw(paint_test(|frame| {
+                render_composer(frame, state, Rect::new(0, 0, 60, 5), theme)
+            }))
             .expect("draw");
         terminal
             .backend()
@@ -608,9 +741,9 @@ fn pending_settings_appear_dimmed_below_the_current_values() {
         let backend = TestBackend::new(100, 8);
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal
-            .draw(|frame| {
+            .draw(paint_test(|frame| {
                 render_composer(frame, &mut state, Rect::new(0, 0, 100, 8), theme);
-            })
+            }))
             .expect("draw");
 
         let buffer = terminal.backend().buffer();
@@ -675,7 +808,9 @@ fn compact_composer_renders_frameless_prompt_localized_placeholder_and_aligned_c
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_composer(frame, &mut state, area, theme))
+        .draw(paint_test(|frame| {
+            render_composer(frame, &mut state, area, theme)
+        }))
         .expect("draw");
     let rows = (0..area.height)
         .map(|y| {
@@ -715,7 +850,9 @@ fn compact_composer_renders_frameless_prompt_localized_placeholder_and_aligned_c
     let backend = TestBackend::new(multi_area.width, multi_area.height);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_composer(frame, &mut state, multi_area, theme))
+        .draw(paint_test(|frame| {
+            render_composer(frame, &mut state, multi_area, theme)
+        }))
         .expect("draw");
     let geom = compact_composer_geometry(multi_area, false);
     assert_eq!(geom.textarea_area, Rect::new(2, 0, 78, 2));
@@ -726,7 +863,9 @@ fn compact_composer_renders_frameless_prompt_localized_placeholder_and_aligned_c
     let backend = TestBackend::new(tiny_area.width, tiny_area.height);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_composer(frame, &mut state, tiny_area, theme))
+        .draw(paint_test(|frame| {
+            render_composer(frame, &mut state, tiny_area, theme)
+        }))
         .expect("draw");
     let (cx, cy) = state.composer_cursor_position.expect("tiny cursor");
     assert!(cx >= 2 && cx < tiny_area.width && cy == 0);
@@ -742,7 +881,9 @@ fn rounded_standard_composer_draws_rounded_corners_orthogonally() {
     let backend = TestBackend::new(60, 6);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| render_composer(frame, &mut state, Rect::new(0, 0, 60, 6), theme))
+        .draw(paint_test(|frame| {
+            render_composer(frame, &mut state, Rect::new(0, 0, 60, 6), theme)
+        }))
         .expect("draw");
     let rows = (0..6)
         .map(|y| {
@@ -807,7 +948,9 @@ fn composer_and_theme_share_permission_and_reasoning_semantic_colors() {
                 let mut terminal =
                     Terminal::new(TestBackend::new(area.width, area.height)).expect("terminal");
                 terminal
-                    .draw(|frame| render_composer(frame, &mut state, area, theme))
+                    .draw(paint_test(|frame| {
+                        render_composer(frame, &mut state, area, theme)
+                    }))
                     .expect("draw");
                 let buf = terminal.backend().buffer();
                 let row: String = (0..area.width)

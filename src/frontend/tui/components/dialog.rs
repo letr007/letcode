@@ -1,9 +1,9 @@
+use crate::frontend::tui::Paint;
 use ratatui::{
-    Frame,
     layout::{Margin, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
 
 use crate::frontend::tui::{
@@ -17,7 +17,7 @@ use crate::frontend::tui::{
 const DIALOG_MIN_WIDTH: u16 = 36;
 const DIALOG_MAX_WIDTH: u16 = 72;
 
-pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+pub fn render_dialog(frame: &mut Paint<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
     if state.chatgpt.is_some() {
         picker::render_chatgpt(frame, state, area, theme);
         return;
@@ -56,14 +56,14 @@ pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, th
 }
 
 fn render_delete_confirmation(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     translator: &Translator,
     area: Rect,
     theme: Theme,
     dialog: &DialogState,
 ) {
     let dialog_area = centered_dialog_area(area, dialog);
-    frame.render_widget(Clear, dialog_area);
+    frame.clear(dialog_area);
     frame.render_widget(Block::default().style(theme.elevated_style()), dialog_area);
 
     let inner = dialog_area.inner(Margin::new(3, 2));
@@ -120,7 +120,7 @@ fn render_delete_confirmation(
 }
 
 fn render_rename_dialog(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     translator: &Translator,
     area: Rect,
     theme: Theme,
@@ -141,7 +141,7 @@ fn render_rename_dialog(
 }
 
 pub(super) fn render_name_dialog(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     translator: &Translator,
     area: Rect,
     theme: Theme,
@@ -159,7 +159,7 @@ pub(super) fn render_name_dialog(
         width,
         height,
     );
-    frame.render_widget(Clear, dialog_area);
+    frame.clear(dialog_area);
     frame.render_widget(Block::default().style(theme.elevated_style()), dialog_area);
 
     let inner = dialog_area.inner(Margin::new(3, if height < 9 { 1 } else { 2 }));

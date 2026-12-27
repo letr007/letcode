@@ -1,9 +1,9 @@
+use crate::frontend::tui::Paint;
 use ratatui::{
-    Frame,
     layout::{Constraint, Direction, Layout, Margin, Rect},
     style::{Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -35,7 +35,7 @@ const AGENT_MODEL_INDENT: u16 = 4;
 const MODEL_SEPARATOR: &str = " · ";
 
 pub(in crate::frontend::tui) fn render_chatgpt(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     state: &TuiState,
     area: Rect,
     theme: Theme,
@@ -43,7 +43,7 @@ pub(in crate::frontend::tui) fn render_chatgpt(
     let Some(view) = &state.chatgpt else { return };
     let translator = state.translator();
     let panel = centered_picker_area(area);
-    frame.render_widget(Clear, panel);
+    frame.clear(panel);
     frame.render_widget(Block::default().style(theme.elevated_style()), panel);
     render_three_sided_frame(frame, panel, theme);
     let inner = panel.inner(Margin::new(2, 1));
@@ -110,7 +110,7 @@ pub(in crate::frontend::tui) fn render_chatgpt(
     frame.render_widget(Paragraph::new(Line::from(hints)), footer);
 }
 
-pub(super) fn render_picker(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+pub(super) fn render_picker(frame: &mut Paint<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
     let Some(dialog) = state.dialog() else {
         return;
     };
@@ -134,7 +134,7 @@ pub(super) fn render_picker(frame: &mut Frame<'_>, state: &mut TuiState, area: R
     } else {
         centered_picker_area(area)
     };
-    frame.render_widget(Clear, picker_area);
+    frame.clear(picker_area);
     frame.render_widget(Block::default().style(theme.elevated_style()), picker_area);
 
     let inner = if dialog.kind == DialogKind::ConfigEditor && picker_area.height < 16 {
@@ -205,7 +205,7 @@ pub(super) fn render_picker(frame: &mut Frame<'_>, state: &mut TuiState, area: R
 }
 
 fn render_picker_list(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     inner: Rect,
     theme: Theme,
     state: &TuiState,
@@ -321,7 +321,7 @@ fn render_picker_list(
     preview
 }
 
-pub(super) fn render_three_sided_frame(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
+pub(super) fn render_three_sided_frame(frame: &mut Paint<'_>, area: Rect, theme: Theme) {
     if !theme.skin.frame_style.is_framed() || area.width < 3 || area.height < 3 {
         return;
     }
@@ -378,7 +378,7 @@ fn picker_has_search(dialog: &DialogState) -> bool {
     dialog.kind.is_searchable() || dialog.kind == DialogKind::AgentPicker
 }
 
-fn render_description(frame: &mut Frame<'_>, area: Rect, theme: Theme, description: &str) {
+fn render_description(frame: &mut Paint<'_>, area: Rect, theme: Theme, description: &str) {
     frame.render_widget(
         Paragraph::new(description)
             .style(theme.elevated_style())
@@ -387,7 +387,7 @@ fn render_description(frame: &mut Frame<'_>, area: Rect, theme: Theme, descripti
     );
 }
 
-pub(super) fn render_header(frame: &mut Frame<'_>, area: Rect, theme: Theme, title: &str) {
+pub(super) fn render_header(frame: &mut Paint<'_>, area: Rect, theme: Theme, title: &str) {
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             title,
@@ -415,7 +415,7 @@ pub(super) fn render_header(frame: &mut Frame<'_>, area: Rect, theme: Theme, tit
 }
 
 fn render_search(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     translator: &Translator,
@@ -434,7 +434,7 @@ fn render_search(
 }
 
 fn render_picker_body(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     state: &TuiState,
@@ -624,7 +624,7 @@ fn render_picker_body(
 }
 
 fn render_session_picker_footer(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     translator: &Translator,
@@ -661,7 +661,7 @@ fn render_session_picker_footer(
 }
 
 fn render_expert_model_picker_footer(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     translator: &Translator,
@@ -690,7 +690,7 @@ fn render_expert_model_picker_footer(
 }
 
 fn render_mcp_picker_footer(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     translator: &Translator,
@@ -724,7 +724,7 @@ fn render_mcp_picker_footer(
 }
 
 fn render_context_list(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     state: &TuiState,
@@ -770,7 +770,7 @@ fn render_context_list(
 }
 
 fn render_context_preview(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     translator: &Translator,
@@ -818,7 +818,7 @@ fn render_context_preview(
 }
 
 fn render_context_picker_footer(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     dialog: &DialogState,
@@ -990,7 +990,7 @@ fn agent_model_text_width(body_width: u16) -> u16 {
 }
 
 pub(super) fn render_navigation_row(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     row_area: Rect,
     theme: Theme,
     label: &str,
@@ -1012,7 +1012,7 @@ pub(super) fn render_navigation_row(
 }
 
 fn render_section_heading(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     heading: &str,
@@ -1032,7 +1032,7 @@ fn render_section_heading(
 }
 
 fn render_model_row(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     item: &DialogItem,
@@ -1077,7 +1077,7 @@ fn render_model_row(
 }
 
 fn render_permission_row(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     item: &DialogItem,
@@ -1088,7 +1088,7 @@ fn render_permission_row(
 }
 
 fn render_reasoning_row(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     item: &DialogItem,
@@ -1107,7 +1107,7 @@ fn reasoning_item_is_current(current: Option<&str>, item_id: &str) -> bool {
 }
 
 fn render_agent_row(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     item: &DialogItem,
@@ -1200,7 +1200,7 @@ fn wrap_model_list(models: &str, width: usize) -> Vec<String> {
 }
 
 fn render_session_row(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     item: &DialogItem,

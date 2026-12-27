@@ -72,7 +72,7 @@ fn both_sides_push_the_workspace_and_keep_the_divider_draggable() {
         let start = Instant::now();
         let mut draw = |state: &mut TuiState, ms| {
             let frame = terminal
-                .draw(|frame| {
+                .draw(crate::frontend::tui::paint_test(|frame| {
                     state.last_terminal_width = frame.area().width;
                     state.skin.reset_geometry();
                     theme.skin.workspace.render_at(
@@ -82,7 +82,7 @@ fn both_sides_push_the_workspace_and_keep_the_divider_draggable() {
                         theme,
                         start + Duration::from_millis(ms),
                     );
-                })
+                }))
                 .unwrap();
             let x = state.skin.panel.divider().unwrap().x;
             assert_eq!(frame.buffer[(x, 13)].symbol(), "┆");

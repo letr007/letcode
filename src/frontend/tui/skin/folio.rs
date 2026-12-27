@@ -1,6 +1,6 @@
+use crate::frontend::tui::Paint;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
-    Frame,
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -75,7 +75,7 @@ fn tasks(state: &TuiState) -> &[TodoItem] {
 }
 
 pub(super) fn render(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     state: &mut TuiState,
     area: Rect,
     theme: Theme,
@@ -98,7 +98,7 @@ pub(super) fn render(
 }
 
 fn draw_margin(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     state: &mut TuiState,
     margin: Rect,
     regions: &mut SidebarLayout,
@@ -140,7 +140,7 @@ fn draw_margin(
     }
 }
 
-fn draw_tab(frame: &mut Frame<'_>, area: Rect, details: bool, title: String, p: Palette) {
+fn draw_tab(frame: &mut Paint<'_>, area: Rect, details: bool, title: String, p: Palette) {
     let row = Rect::new(area.x + 2, area.y + 1, area.width - 4, 1);
     let mark = if details {
         "‹ F O L I O"
@@ -187,7 +187,7 @@ fn progress(tasks: &[TodoItem]) -> String {
 }
 
 impl Index<'_> {
-    fn draw(&self, frame: &mut Frame<'_>, area: Rect, p: Palette) {
+    fn draw(&self, frame: &mut Paint<'_>, area: Rect, p: Palette) {
         let width = area.width - 4;
         let row = |y| Rect::new(area.x + 2, area.y + y, width, 1);
         let label = |key: &str| self.translator.t(key);
@@ -317,7 +317,7 @@ fn task_mark(status: &TodoStatus, p: Palette) -> (&'static str, Color) {
 }
 
 fn render_status(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     state: &TuiState,
     mut area: Rect,
     theme: Theme,

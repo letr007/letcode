@@ -19,7 +19,9 @@ fn mcp_tools_picker_hides_raw_offline_diagnostics() {
 
     state.open_dialog(dialog);
     terminal
-        .draw(|frame| render_picker(frame, &mut state, area, theme))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_picker(frame, &mut state, area, theme)
+        }))
         .expect("draw");
 
     let rendered = terminal
@@ -57,7 +59,9 @@ fn fast_picker_marks_off_as_current_when_no_tier_is_selected() {
 
     state.open_dialog(dialog);
     terminal
-        .draw(|frame| render_picker(frame, &mut state, area, theme))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_picker(frame, &mut state, area, theme)
+        }))
         .expect("draw");
 
     let rendered = terminal
@@ -111,7 +115,9 @@ fn agent_picker_wraps_long_model_lists_without_truncating() {
 
     state.open_dialog(dialog);
     terminal
-        .draw(|frame| render_picker(frame, &mut state, area, theme))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_picker(frame, &mut state, area, theme)
+        }))
         .expect("draw");
 
     let rendered = terminal
@@ -146,7 +152,9 @@ fn config_buffer(state: &mut TuiState, width: u16, height: u16) -> ratatui::buff
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
     let theme = state.theme();
     terminal
-        .draw(|frame| render_picker(frame, state, frame.area(), theme))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_picker(frame, state, frame.area(), theme)
+        }))
         .expect("draw");
     terminal.backend().buffer().clone()
 }
@@ -169,7 +177,9 @@ fn buffer_rows(buffer: &ratatui::buffer::Buffer) -> Vec<String> {
 fn config_footer_text(state: &TuiState, width: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, 1)).expect("terminal");
     terminal
-        .draw(|frame| render_config_footer(frame, frame.area(), state.theme(), state))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_config_footer(frame, frame.area(), state.theme(), state)
+        }))
         .expect("draw");
     buffer_rows(terminal.backend().buffer()).join("\n")
 }
@@ -339,7 +349,9 @@ fn zh_cn_language_picker_marks_current_language() {
 
     state.open_dialog(dialog);
     terminal
-        .draw(|frame| render_picker(frame, &mut state, area, theme))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_picker(frame, &mut state, area, theme)
+        }))
         .expect("draw");
 
     let rendered = terminal

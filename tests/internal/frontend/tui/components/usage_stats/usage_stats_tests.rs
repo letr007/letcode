@@ -24,7 +24,9 @@ fn usage_stats_respects_frame_style_and_separator_style() {
     let area = Rect::new(0, 0, 100, 28);
     let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).expect("term");
     terminal
-        .draw(|frame| render_usage_stats(frame, &state, area, theme))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_usage_stats(frame, &state, area, theme)
+        }))
         .expect("draw");
     let buffer = terminal.backend().buffer();
     let panel = panel_area(area);

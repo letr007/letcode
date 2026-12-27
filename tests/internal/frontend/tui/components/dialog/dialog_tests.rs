@@ -5,7 +5,9 @@ use ratatui::{Terminal, backend::TestBackend};
 fn draw(state: &mut TuiState, height: u16) -> String {
     let mut terminal = Terminal::new(TestBackend::new(100, height)).expect("terminal");
     terminal
-        .draw(|frame| render_dialog(frame, state, frame.area(), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_dialog(frame, state, frame.area(), Theme::dark())
+        }))
         .expect("draw");
     terminal
         .backend()

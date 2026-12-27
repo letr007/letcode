@@ -64,7 +64,7 @@ mod support;
 use support::{
     ClipboardPasteChoice, ClipboardPasteContext, TERMINAL_TITLE_TICKS_PER_FRAME,
     choose_clipboard_paste, dropped_file_paths, file_attachment, file_label, format_terminal_title,
-    mcp_discovery_description, next_attachment_id, next_submission_id,
+    mcp_discovery_description, next_submission_id,
 };
 mod command_dispatch;
 mod config;
@@ -4287,7 +4287,6 @@ impl TuiRuntime {
         image: Option<arboard::ImageData<'_>>,
         files: &[PathBuf],
     ) -> Result<()> {
-        use base64::{Engine as _, engine::general_purpose::STANDARD};
         use image::{ColorType, ImageEncoder, codecs::png::PngEncoder};
 
         if image.is_none()
@@ -4327,13 +4326,12 @@ impl TuiRuntime {
                     height,
                     ColorType::Rgba8.into(),
                 )?;
-                let data_url = format!("data:image/png;base64,{}", STANDARD.encode(png_bytes));
-                self.state.add_composer_attachment(UserAttachment {
-                    id: next_attachment_id(),
-                    label: "clipboard".into(),
-                    mime: "image/png".into(),
-                    data_url,
-                });
+                self.state
+                    .add_composer_attachment(UserAttachment::from_bytes(
+                        "clipboard",
+                        "image/png",
+                        &png_bytes,
+                    ));
                 self.reset_history_navigation();
             }
             ClipboardPasteChoice::Text => {
@@ -4639,11 +4637,12 @@ pub async fn run_tui(
         runtime
             .state
             .set_terminal_bg(super::terminal_bg::query_background());
+        let graphics = super::graphics::Graphics::new(ingress.manager().workspace().root());
         // Restore platform input modes before OwnedTerminal restores raw mode.
         let mut input = super::terminal_input::TerminalInput::new()?;
         runtime.update_terminal_title(&mut terminal)?;
         terminal.set_status(runtime.terminal_status())?;
-        let mut drawer = TerminalDrawer::new(&mut terminal);
+        let mut drawer = TerminalDrawer::new(&mut terminal, graphics);
 
         if let Some(session_id) = resume_session_id {
             runtime.session_resume_pending = true;
@@ -4711,12 +4710,14 @@ pub async fn run_tui(
 struct TerminalDrawer<'a> {
     terminal: &'a mut OwnedTerminal,
     applied_hyperlink_cells: Vec<super::transcript_ratatui::HyperlinkCell>,
+    graphics: super::graphics::Graphics,
 }
 
 impl<'a> TerminalDrawer<'a> {
-    fn new(terminal: &'a mut OwnedTerminal) -> Self {
+    fn new(terminal: &'a mut OwnedTerminal, graphics: super::graphics::Graphics) -> Self {
         Self {
             terminal,
+            graphics,
             applied_hyperlink_cells: Vec::new(),
         }
     }
@@ -4730,6 +4731,14 @@ impl<'a> TerminalDrawer<'a> {
     }
 }
 
+impl Drop for TerminalDrawer<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .graphics
+            .release(self.terminal.terminal_mut().backend_mut());
+    }
+}
+
 impl RuntimeDrawer for TerminalDrawer<'_> {
     fn draw(&mut self, state: &mut TuiState) -> io::Result<()> {
         // IMEs place preedit on the VT cursor, which Ratatui leaves on the last diffed cell.
@@ -4740,13 +4749,22 @@ impl RuntimeDrawer for TerminalDrawer<'_> {
             crossterm::terminal::BeginSynchronizedUpdate
         )?;
         let result = (|| -> io::Result<()> {
-            let completed = terminal.draw(|frame| render::render(frame, state))?;
+            let mut composition = super::FrameComposition::default();
+            let completed = terminal.draw(|frame| {
+                state.graphics_enabled = self.graphics.begin_frame(frame.area());
+                let mut paint =
+                    super::Paint::new(frame, &mut composition).with_cache(&mut self.graphics.cache);
+                render::paint(&mut paint, state);
+            })?;
+            let graphics = self.graphics.plan(&composition, completed.buffer);
             let overlay = super::transcript_ratatui::plan_hyperlink_overlay(
                 completed.buffer,
                 &self.applied_hyperlink_cells,
-                &state.frame_hyperlink_cells,
+                &composition.links,
             );
+            super::graphics::Graphics::restore(terminal.backend_mut(), &graphics)?;
             super::transcript_ratatui::write_hyperlink_overlay(terminal.backend_mut(), &overlay)?;
+            self.graphics.commit(terminal.backend_mut(), graphics)?;
             self.applied_hyperlink_cells = overlay.applied;
             if let Some((x, y)) = state.composer_cursor_position {
                 terminal.set_cursor_position(ratatui::layout::Position::new(x, y))?;

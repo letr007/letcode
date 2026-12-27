@@ -57,6 +57,19 @@ pub fn render_markdown_document(
     MarkdownRenderer::new(theme, options).render_document(&normalized)
 }
 
+pub(super) fn render_assistant_images(
+    markdown: &str,
+    theme: Theme,
+    width: usize,
+    height: usize,
+) -> (Document<Style>, Vec<(usize, String)>) {
+    let mut renderer = MarkdownRenderer::new(theme, MarkdownRenderOptions::new(width));
+    let mut images = Vec::new();
+    renderer.images = Some((height, &mut images));
+    let document = renderer.render_document(&normalize_markdown_math_delimiters(markdown));
+    (document, images)
+}
+
 /// Re-parses only the blocks that can still change and reuses the final lines.
 #[derive(Debug, Clone)]
 pub struct StreamingMarkdownRenderer {
@@ -249,7 +262,8 @@ struct BlockBoundary {
 }
 
 #[derive(Debug)]
-struct MarkdownRenderer {
+struct MarkdownRenderer<'a> {
+    images: Option<(usize, &'a mut Vec<(usize, String)>)>,
     theme: Theme,
     options: MarkdownRenderOptions,
     document: Document<Style>,
@@ -266,9 +280,10 @@ struct MarkdownRenderer {
     boundaries: Vec<BlockBoundary>,
 }
 
-impl MarkdownRenderer {
+impl MarkdownRenderer<'_> {
     fn new(theme: Theme, options: MarkdownRenderOptions) -> Self {
         Self {
+            images: None,
             theme,
             options,
             document: Document::default(),
@@ -439,6 +454,19 @@ impl MarkdownRenderer {
             Tag::Image {
                 title, dest_url, ..
             } => {
+                if self.images.is_some()
+                    && self.table.is_none()
+                    && super::graphics::workspace_image_path(&dest_url)
+                {
+                    self.flush_spans(Break::BlockBreak);
+                    let (height, slots) = self.images.as_mut().unwrap();
+                    slots.push((self.document.lines.len(), dest_url.into_string()));
+                    for _ in 0..*height {
+                        self.document
+                            .push_line(RenderLine::default(), Break::SoftWrap);
+                    }
+                    return;
+                }
                 self.push_text(if title.is_empty() { "image" } else { &title });
                 if !dest_url.is_empty() {
                     self.push_text(&format!(" <{dest_url}>"));

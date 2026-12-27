@@ -2,14 +2,13 @@
 //!
 //! The terminal-facing transcript component: takes the already model-ized
 //! `Timeline` plus markdown/theme, and draws the transcript viewport to the
-//! `Frame`. Layout primitives come from `transcript_render` via the
+//! `Paint`. Layout primitives come from `transcript_render` via the
 //! `transcript_ratatui` bridge; the model itself comes from
 //! `transcript_read_model`.
 
 use unicode_segmentation::UnicodeSegmentation;
 
 use ratatui::{
-    Frame,
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
@@ -18,7 +17,9 @@ use ratatui::{
 
 use crate::frontend::command::{ThoughtsDisplayMode, ToolsDisplayMode};
 use crate::frontend::tui::{
+    Paint,
     assistant_fade::{self, AssistantFade},
+    graphics,
     i18n::Translator,
     markdown::{MarkdownRenderOptions, StreamingMarkdownRenderer, render_markdown_document},
     measure::{display_width, wrap_text_to_width, wrap_text_to_width_with_offsets},
@@ -102,6 +103,8 @@ pub struct TranscriptRenderCache {
     animated_items: Vec<usize>,
     total_rows: Option<usize>,
     entries: Vec<TranscriptRenderCacheEntry>,
+    graphics_enabled: bool,
+    thumbnails: Vec<Vec<Thumbnail>>,
     row_starts: Vec<usize>,
     row_counts: Vec<usize>,
     live_render_frames: Vec<Option<usize>>,
@@ -133,6 +136,8 @@ impl TranscriptRenderCache {
         self.animated_items.clear();
         self.total_rows = None;
         self.entries.clear();
+        self.graphics_enabled = false;
+        self.thumbnails.clear();
         self.row_starts.clear();
         self.row_counts.clear();
         self.live_render_frames.clear();
@@ -150,6 +155,7 @@ impl TranscriptRenderCache {
             && self.row_metadata_revision.is_none()
             && self.total_rows.is_none()
             && self.entries.is_empty()
+            && self.thumbnails.is_empty()
             && self.row_starts.is_empty()
             && self.row_counts.is_empty()
             && self.live_render_frames.is_empty()
@@ -157,18 +163,27 @@ impl TranscriptRenderCache {
             && self.streaming_markdown.is_none()
     }
 
-    pub(crate) fn prepare(&mut self, width: usize, theme: Theme, timeline_cache_id: u64) -> bool {
-        let width_changed = self.width.is_some() && self.width != Some(width);
+    pub(crate) fn prepare(
+        &mut self,
+        width: usize,
+        theme: Theme,
+        timeline_cache_id: u64,
+        graphics_enabled: bool,
+    ) -> bool {
+        let reflow = self.width.is_some()
+            && (self.width != Some(width) || self.graphics_enabled != graphics_enabled);
         if self.width != Some(width)
+            || self.graphics_enabled != graphics_enabled
             || self.theme != Some(theme)
             || self.timeline_cache_id != Some(timeline_cache_id)
         {
             self.clear();
             self.width = Some(width);
+            self.graphics_enabled = graphics_enabled;
             self.theme = Some(theme);
             self.timeline_cache_id = Some(timeline_cache_id);
         }
-        width_changed
+        reflow
     }
 
     fn reading_anchor(&self, scroll_from_bottom: usize) -> Option<(usize, usize, usize)> {
@@ -251,13 +266,13 @@ pub struct TranscriptRenderCacheEntry {
     pub document: Document<Style>,
 }
 
-pub fn render_transcript(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+pub fn render_transcript(frame: &mut Paint<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
     let panel_in_motion = state.skin.panel.in_motion();
     render_transcript_with_motion(frame, state, area, theme, panel_in_motion);
 }
 
 fn render_transcript_with_motion(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     state: &mut TuiState,
     area: Rect,
     theme: Theme,
@@ -339,11 +354,15 @@ fn render_transcript_with_motion(
     frame.render_widget(paragraph, content_area);
     let visible_lines =
         visible_document_lines_with_ranges(&state.transcript_render_cache, &ranges, visible_rows);
-    state.frame_hyperlink_cells = transcript_ratatui::collect_hyperlink_cells(
+    let links = transcript_ratatui::collect_hyperlink_cells(
         frame.buffer_mut(),
         content_area,
         &visible_lines,
     );
+    frame.links(links);
+    if state.graphics_enabled {
+        render_visible_thumbnails(frame, state, content_area, &ranges);
+    }
 
     if let Some(scrollbar_area) = scrollbar_area
         && visible_rows > 0
@@ -361,6 +380,76 @@ fn render_transcript_with_motion(
             let (symbol, style) = geometry.cell(usize::from(row), theme, backdrop, active);
             if let Some(cell) = buffer.cell_mut((scrollbar_area.x, scrollbar_area.y + row)) {
                 cell.set_char(symbol).set_style(style);
+            }
+        }
+    }
+}
+
+const THUMBNAIL_WIDTH: usize = 44;
+const THUMBNAIL_HEIGHT: usize = 10;
+
+#[derive(Debug, Clone)]
+enum ThumbnailSource {
+    Attachment(usize),
+    Workspace(String),
+}
+
+#[derive(Debug, Clone)]
+struct Thumbnail {
+    source: ThumbnailSource,
+    line: usize,
+    column: u16,
+    width: u16,
+}
+
+fn render_visible_thumbnails(
+    frame: &mut Paint<'_>,
+    state: &TuiState,
+    area: Rect,
+    ranges: &[TranscriptViewportRange],
+) {
+    let cache = &state.transcript_render_cache;
+    let items = state.active_timeline().items();
+    for &range in ranges {
+        let TranscriptViewportRange::Item {
+            index,
+            line_start,
+            line_end,
+        } = range
+        else {
+            continue;
+        };
+        let thumbnails = &cache.thumbnails[index];
+        let first = thumbnails.partition_point(|image| image.line + THUMBNAIL_HEIGHT <= line_start);
+        for image in &thumbnails[first..] {
+            if image.line >= line_end {
+                break;
+            }
+            let width = image.width.min(area.width.saturating_sub(image.column));
+            if width == 0 {
+                continue;
+            }
+            let start = image.line.max(line_start);
+            let end = (image.line + THUMBNAIL_HEIGHT).min(line_end);
+            let row = cache.row_starts[index] + start - state.last_transcript_scroll_top;
+            let visible = Rect::new(
+                area.x + image.column,
+                area.y + row as u16,
+                width,
+                (end - start) as u16,
+            );
+            let size = (image.width, THUMBNAIL_HEIGHT as u16);
+            let offset = (0, (start - image.line) as u16);
+            match &image.source {
+                ThumbnailSource::Attachment(i) => {
+                    let TimelineItem::User(message) = &items[index] else {
+                        unreachable!()
+                    };
+                    frame.image(&message.attachments[*i], visible, size, offset);
+                }
+                ThumbnailSource::Workspace(path) => {
+                    frame.workspace_image(path, visible, size, offset)
+                }
             }
         }
     }
@@ -440,6 +529,7 @@ pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> 
             &view.translator,
             None,
             Some(view.model_label),
+            state.graphics_enabled.then_some(&mut Vec::new()),
         );
         lines.extend(transcript_ratatui::document_to_ratatui(&document));
     }
@@ -464,7 +554,7 @@ fn cached_transcript_row_count_with_reflow(
     let revision = timeline.mutation_revision();
     let id = timeline.cache_id();
     let cache = &mut state.transcript_render_cache;
-    let width_changed = cache.prepare(width, theme, id);
+    let reflow = cache.prepare(width, theme, id, state.graphics_enabled);
     let current_rows = cache
         .total_rows
         .filter(|_| cache.row_metadata_revision == Some(revision));
@@ -473,9 +563,9 @@ fn cached_transcript_row_count_with_reflow(
             cache.live_render_frames[index] == Some(state.status_spinner_frame)
         })
     {
-        return (rows, width_changed);
+        return (rows, reflow);
     }
-    if width_changed {
+    if reflow {
         state.on_timeline_changed();
     }
     let mut cache = std::mem::take(&mut state.transcript_render_cache);
@@ -485,7 +575,7 @@ fn cached_transcript_row_count_with_reflow(
         _ => rebuild_rows(&view, &mut cache, theme, width),
     };
     state.transcript_render_cache = cache;
-    (rows, width_changed)
+    (rows, reflow)
 }
 
 fn refresh_animations(
@@ -526,6 +616,9 @@ fn rebuild_rows(
         });
     cache.live_render_frames.resize(item_count, None);
     cache.reasoning_toggleable.resize(item_count, false);
+    if cache.graphics_enabled {
+        cache.thumbnails.resize_with(item_count, Vec::new);
+    }
 
     cache.animated_items.clear();
     let mut rows = surface::TRANSCRIPT_TOP_SPACER;
@@ -924,7 +1017,11 @@ fn refresh_cached_item_document(
     theme: Theme,
     width: usize,
 ) {
+    let mut thumbnails = cache.thumbnails.get_mut(index);
     if !timeline_item_is_visible(view, index) {
+        if let Some(images) = thumbnails {
+            images.clear();
+        }
         cache.entries[index].revision = None;
         cache.entries[index].document = Document::default();
         cache.live_render_frames[index] = None;
@@ -1025,6 +1122,9 @@ fn refresh_cached_item_document(
         TimelineItem::Reasoning(reasoning) => view.reasoning_toggles.contains(&reasoning.uid),
         _ => false,
     };
+    if let Some(images) = &mut thumbnails {
+        images.clear();
+    }
     let (document, reasoning_toggleable) = render_timeline_item(
         item,
         theme,
@@ -1053,6 +1153,7 @@ fn refresh_cached_item_document(
         &view.translator,
         streaming_slot.as_mut().map(|slot| &mut slot.renderer),
         Some(view.model_label),
+        thumbnails,
     );
     #[cfg(test)]
     let assistant_markdown_chars = match item {
@@ -1153,6 +1254,7 @@ struct TimelineItemComponent<'a> {
     translator: &'a Translator,
     streaming_markdown: Option<&'a mut StreamingMarkdownRenderer>,
     model_label: Option<&'a str>,
+    thumbnails: Option<&'a mut Vec<Thumbnail>>,
 }
 
 impl Component<Style> for TimelineItemComponent<'_> {
@@ -1186,9 +1288,13 @@ impl Component<Style> for TimelineItemComponent<'_> {
             document: std::mem::take(document),
         };
         match self.item {
-            TimelineItem::User(message) => {
-                build_user_message(&mut out, message, self.theme, self.width)
-            }
+            TimelineItem::User(message) => build_user_message(
+                &mut out,
+                message,
+                self.theme,
+                self.width,
+                self.thumbnails.as_deref_mut(),
+            ),
             TimelineItem::Reasoning(reasoning) => {
                 self.reasoning_toggleable = build_reasoning_lines(
                     &mut out,
@@ -1223,6 +1329,7 @@ impl Component<Style> for TimelineItemComponent<'_> {
                     self.streaming_markdown.as_deref_mut(),
                     fade,
                     self.model_label,
+                    self.thumbnails.as_deref_mut(),
                 )
             }
             TimelineItem::Tool(tool) => match self.tools_display {
@@ -1351,6 +1458,7 @@ fn render_timeline_item(
     translator: &Translator,
     streaming_markdown: Option<&mut StreamingMarkdownRenderer>,
     model_label: Option<&str>,
+    thumbnails: Option<&mut Vec<Thumbnail>>,
 ) -> (Document<Style>, bool) {
     let mut document = Document::default();
     let mut component = TimelineItemComponent {
@@ -1374,6 +1482,7 @@ fn render_timeline_item(
         translator,
         streaming_markdown,
         model_label,
+        thumbnails,
     };
     component.render(&mut document);
     document.finish();
@@ -1421,6 +1530,7 @@ fn render_timeline_item_document(
         fade_backdrop,
         translator,
         streaming_markdown,
+        None,
         None,
     )
     .0
@@ -1478,6 +1588,7 @@ fn build_compaction_block_lines(
             streaming,
             theme,
             card_content_width(width, theme),
+            None,
             None,
             None,
             None,
@@ -2398,9 +2509,10 @@ fn build_user_message(
     message: &MessageView,
     theme: Theme,
     width: usize,
+    mut thumbnails: Option<&mut Vec<Thumbnail>>,
 ) {
     if theme.skin.transcript_style.is_cards() && width >= 12 {
-        build_card_user_message(out, message, theme, width);
+        build_card_user_message(out, message, theme, width, thumbnails);
         return;
     }
     let text = message_text(message);
@@ -2490,7 +2602,7 @@ fn build_user_message(
     }
 
     let mut numbering = AttachmentNumbering::default();
-    for attachment in &message.attachments {
+    for (attachment_index, attachment) in message.attachments.iter().enumerate() {
         let title = transcript_attachment_title(numbering.next(attachment));
         let attachment_text = transcript_attachment_text(&title, attachment, content_width);
         let attachment_block = out.add_source(attachment_text.clone());
@@ -2508,6 +2620,20 @@ fn build_user_message(
             theme,
             Break::SoftWrap,
         );
+        if let Some(images) = &mut thumbnails
+            && width > 5
+            && graphics::previewable(attachment)
+        {
+            images.push(Thumbnail {
+                source: ThumbnailSource::Attachment(attachment_index),
+                line: out.document.lines.len(),
+                column: 3,
+                width: content_width.min(THUMBNAIL_WIDTH) as u16,
+            });
+            for _ in 0..THUMBNAIL_HEIGHT {
+                push_user_card_line_into(out, "", None, width, theme, None);
+            }
+        }
     }
 
     if message.queued {
@@ -2637,6 +2763,7 @@ fn build_card_user_message(
     message: &MessageView,
     theme: Theme,
     width: usize,
+    mut thumbnails: Option<&mut Vec<Thumbnail>>,
 ) {
     let text = message_text(message);
     let max_box_width = ((width * 4) / 5).max(32).min(width);
@@ -2722,7 +2849,7 @@ fn build_card_user_message(
             Break::HardBreak,
         );
         let mut numbering = AttachmentNumbering::default();
-        for attachment in &message.attachments {
+        for (attachment_index, attachment) in message.attachments.iter().enumerate() {
             let title = transcript_attachment_title(numbering.next(attachment));
             let attachment_text = transcript_attachment_text(&title, attachment, max_content_width);
             let attachment_block = inner.add_source(attachment_text.clone());
@@ -2737,6 +2864,25 @@ fn build_card_user_message(
             .map(|(span, _)| span)
             .collect();
             inner.push_line(RenderLine { spans }, Break::SoftWrap);
+            if let Some(images) = &mut thumbnails
+                && graphics::previewable(attachment)
+            {
+                let width = max_content_width.min(THUMBNAIL_WIDTH);
+                images.push(Thumbnail {
+                    source: ThumbnailSource::Attachment(attachment_index),
+                    line: out.document.lines.len() + 1 + inner.document.lines.len(),
+                    column: 2,
+                    width: width as u16,
+                });
+                for _ in 0..THUMBNAIL_HEIGHT {
+                    inner.push_line(
+                        RenderLine {
+                            spans: vec![RenderSpan::decoration(" ".repeat(width), text_style)],
+                        },
+                        Break::SoftWrap,
+                    );
+                }
+            }
         }
     }
 
@@ -2808,6 +2954,7 @@ fn build_assistant_message_lines(
     streaming_markdown: Option<&mut StreamingMarkdownRenderer>,
     fade: Option<AssistantFade<'_>>,
     model_label: Option<&str>,
+    thumbnails: Option<&mut Vec<Thumbnail>>,
 ) {
     if text.is_empty() {
         out.push_decoration(
@@ -2833,6 +2980,25 @@ fn build_assistant_message_lines(
     let content_width = assistant_markdown_content_width(width, theme);
     let mut document = match streaming_markdown {
         Some(renderer) if streaming => renderer.render(text),
+        _ if !streaming && thumbnails.is_some() && text.contains("![") => {
+            let (document, slots) = crate::frontend::tui::markdown::render_assistant_images(
+                text,
+                theme,
+                content_width,
+                THUMBNAIL_HEIGHT,
+            );
+            let top = out.document.lines.len()
+                + usize::from(theme.skin.transcript_style.is_cards() && width >= 8);
+            thumbnails
+                .unwrap()
+                .extend(slots.into_iter().map(|(line, path)| Thumbnail {
+                    source: ThumbnailSource::Workspace(path),
+                    line: top + line,
+                    column: 2,
+                    width: content_width.min(THUMBNAIL_WIDTH) as u16,
+                }));
+            document
+        }
         _ => render_markdown_document(text, theme, MarkdownRenderOptions::new(content_width)),
     };
     if let Some(fade) = fade {

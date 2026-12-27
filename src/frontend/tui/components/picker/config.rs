@@ -2,7 +2,7 @@ use super::*;
 use crate::frontend::tui::state::ConfigPanel;
 
 pub(super) fn render_provider_name(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     translator: &Translator,
     area: Rect,
     theme: Theme,
@@ -36,7 +36,7 @@ pub(super) fn render_provider_name(
 }
 
 pub(super) fn render_config_editor(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     state: &TuiState,
     inner: Rect,
     theme: Theme,
@@ -257,7 +257,7 @@ fn provider_label_width(width: usize) -> usize {
 }
 
 fn render_categories(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     state: &TuiState,
     theme: Theme,
@@ -311,7 +311,7 @@ fn render_categories(
 }
 
 pub(super) fn render_config_footer(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     state: &TuiState,
@@ -456,7 +456,7 @@ pub(super) fn render_config_footer(
 }
 
 fn render_config_detail(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     dialog: &DialogState,
@@ -643,7 +643,7 @@ fn config_breadcrumb(state: &TuiState, dialog: &DialogState) -> String {
 }
 
 pub(super) fn render_config_row(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     item: &DialogItem,

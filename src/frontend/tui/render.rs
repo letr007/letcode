@@ -1,11 +1,11 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::frontend::tui::Paint;
 use ratatui::{
-    Frame,
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
 
 use super::{
@@ -94,8 +94,13 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
 ///
 /// Rendering may refresh viewport bookkeeping, but it never invokes tools, resolves permissions,
 /// persists transcripts, or mutates runtime/business state.
-pub fn render(frame: &mut Frame<'_>, state: &mut TuiState) {
-    state.frame_hyperlink_cells.clear();
+#[cfg(test)]
+pub fn render(frame: &mut ratatui::Frame<'_>, state: &mut TuiState) {
+    let mut composition = super::FrameComposition::default();
+    paint(&mut Paint::new(frame, &mut composition), state);
+}
+
+pub(super) fn paint(frame: &mut Paint<'_>, state: &mut TuiState) {
     state.skin.reset_geometry();
     state.last_transcript_area = Rect::default();
     state.last_scrollbar_area = Rect::default();
@@ -115,7 +120,7 @@ pub fn render(frame: &mut Frame<'_>, state: &mut TuiState) {
 }
 
 pub(super) fn render_pending_question(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     state: &mut TuiState,
     area: Rect,
     theme: Theme,
@@ -931,7 +936,7 @@ fn notice_message_lines(
 }
 
 pub(super) fn render_transcript_toast(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     state: &TuiState,
     area: Rect,
     theme: Theme,
@@ -1005,7 +1010,7 @@ pub(super) fn render_transcript_toast(
     .style(body_style)
     .wrap(Wrap { trim: true });
 
-    frame.render_widget(Clear, toast_area);
+    frame.clear(toast_area);
     frame.render_widget(Block::new().style(body_style), body_area);
     frame.render_widget(
         Paragraph::new(bar_lines.clone()).style(bar_style),
@@ -1016,7 +1021,7 @@ pub(super) fn render_transcript_toast(
 }
 
 pub(super) fn render_dashboard(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     state: &mut TuiState,
     content_area: Rect,
     theme: Theme,
@@ -1090,7 +1095,7 @@ pub(super) fn render_dashboard(
     }
 }
 
-fn render_dashboard_hint(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
+fn render_dashboard_hint(frame: &mut Paint<'_>, state: &TuiState, area: Rect, theme: Theme) {
     if area.is_empty() || state.slash_panel_is_open() {
         return;
     }
@@ -1231,7 +1236,7 @@ fn local_tm(_seconds: libc::time_t) -> Option<libc::tm> {
 }
 
 pub(super) fn render_welcome(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     state: &mut TuiState,
     area: Rect,
     theme: Theme,

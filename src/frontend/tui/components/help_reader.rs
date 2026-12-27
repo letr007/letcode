@@ -1,9 +1,9 @@
+use crate::frontend::tui::Paint;
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Margin, Rect},
     style::Color,
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, Paragraph},
 };
 
 use super::picker;
@@ -13,7 +13,7 @@ use crate::frontend::tui::{
     state::TuiState, theme::Theme, transcript_ratatui::line_to_ratatui,
 };
 
-pub fn render_help_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+pub fn render_help_reader(frame: &mut Paint<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
     if area.is_empty() {
         return;
     }
@@ -25,7 +25,7 @@ pub fn render_help_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rec
     };
 
     let panel = reader_area(area);
-    frame.render_widget(Clear, panel);
+    frame.clear(panel);
     frame.render_widget(Block::default().style(theme.elevated_style()), panel);
     picker::render_three_sided_frame(frame, panel, theme);
     let inner = panel.inner(if theme.skin.frame_style.is_framed() {
@@ -179,7 +179,7 @@ fn reader_area(area: Rect) -> Rect {
     )
 }
 
-fn render_contents(frame: &mut Frame<'_>, help: &HelpState, area: Rect, theme: Theme) {
+fn render_contents(frame: &mut Paint<'_>, help: &HelpState, area: Rect, theme: Theme) {
     let start = help
         .selected
         .saturating_sub(usize::from(area.height).saturating_sub(1));
@@ -205,7 +205,7 @@ fn render_contents(frame: &mut Frame<'_>, help: &HelpState, area: Rect, theme: T
 }
 
 fn render_document(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     help: &HelpState,
     text_area: Rect,
     area: Rect,

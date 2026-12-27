@@ -1390,7 +1390,9 @@ fn sidebar_mouse_actions_follow_the_visible_panel() {
     };
     for x in [100, 0] {
         terminal
-            .draw(|frame| render_sidebar(frame, &mut state, Rect::new(x, 0, 40, 22), Theme::dark()))
+            .draw(crate::frontend::tui::paint_test(|frame| {
+                render_sidebar(frame, &mut state, Rect::new(x, 0, 40, 22), Theme::dark())
+            }))
             .expect("draw");
         let column = x + 10;
         assert_eq!(

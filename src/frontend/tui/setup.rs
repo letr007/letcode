@@ -1,11 +1,11 @@
+use crate::frontend::tui::Paint;
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
-    Frame,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, Paragraph, Wrap},
+    widgets::{Block, Borders, Paragraph, Wrap},
 };
 use std::path::Path;
 use std::time::Duration;
@@ -178,9 +178,10 @@ pub(crate) fn run(config_path: &Path) -> Result<bool> {
 
     loop {
         flow.poll(&mut state);
-        terminal
-            .terminal_mut()
-            .draw(|frame| render_setup(frame, &state, &setup))?;
+        terminal.terminal_mut().draw(|frame| {
+            let mut composition = super::FrameComposition::default();
+            render_setup(&mut Paint::new(frame, &mut composition), &state, &setup);
+        })?;
 
         let Some(event) = input.read(Duration::from_millis(100))? else {
             continue;
@@ -253,7 +254,7 @@ fn handle_key(setup: &mut SetupState, key: KeyEvent) -> bool {
     false
 }
 
-pub(crate) fn render_setup(frame: &mut Frame<'_>, state: &TuiState, setup: &SetupState) {
+pub(crate) fn render_setup(frame: &mut Paint<'_>, state: &TuiState, setup: &SetupState) {
     let area = frame.area();
     if area.is_empty() {
         return;
@@ -272,7 +273,7 @@ pub(crate) fn render_setup(frame: &mut Frame<'_>, state: &TuiState, setup: &Setu
         return;
     }
 
-    frame.render_widget(Clear, panel);
+    frame.clear(panel);
     let Some(shell) = composer::render_connected_prompt_shell_without_bar(
         frame,
         panel,
@@ -355,7 +356,7 @@ pub(crate) fn render_setup(frame: &mut Frame<'_>, state: &TuiState, setup: &Setu
 }
 
 fn render_fields(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     state: &TuiState,
     setup: &SetupState,
@@ -452,7 +453,7 @@ fn render_value_line(
 }
 
 fn render_compact(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     state: &TuiState,
     setup: &SetupState,

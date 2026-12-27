@@ -1,10 +1,10 @@
+use crate::frontend::tui::Paint;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
-    Frame,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
 
 use crate::agent::{TodoItem, TodoStatus};
@@ -141,7 +141,7 @@ struct SidebarData<'a> {
     background_shells: &'a [BackgroundShellTask],
 }
 
-pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+pub fn render_sidebar(frame: &mut Paint<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
     let mut sidebar = std::mem::take(&mut state.skin.sidebar);
     let data = SidebarData {
         translator: state.translator(),
@@ -164,7 +164,7 @@ pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, t
 }
 
 fn draw_sidebar(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     sidebar: &mut Sidebar,
     data: &SidebarData<'_>,
     area: Rect,
@@ -176,7 +176,7 @@ fn draw_sidebar(
     }
 
     let style = surface::surface_style(theme, surface::SurfaceKind::Element);
-    frame.render_widget(Clear, area);
+    frame.clear(area);
     frame.render_widget(Block::new().style(style), area);
     sidebar.geometry.bounds = area;
 

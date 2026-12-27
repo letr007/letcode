@@ -1,7 +1,8 @@
 use std::time::{Duration, Instant};
 
+use crate::frontend::tui::Paint;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-use ratatui::{Frame, layout::Rect};
+use ratatui::layout::Rect;
 
 use crate::frontend::tui::{components::layout::SidebarSide, theme::Theme};
 
@@ -150,7 +151,7 @@ impl Panel {
         Some(Rect::new(x, area.y, 1, area.height))
     }
 
-    pub(super) fn draw_divider(&self, frame: &mut Frame<'_>, theme: Theme) {
+    pub(super) fn draw_divider(&self, frame: &mut Paint<'_>, theme: Theme) {
         let Some(divider) = self.divider() else {
             return;
         };

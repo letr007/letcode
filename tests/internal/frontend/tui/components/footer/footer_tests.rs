@@ -295,7 +295,9 @@ fn footer_view_shows_historian_failure_and_hides_help_under_slash_panel() {
     };
     let mut terminal = Terminal::new(TestBackend::new(40, 1)).expect("terminal");
     terminal
-        .draw(|frame| render_view(frame, &view, Rect::new(0, 0, 40, 1), Theme::dark()))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_view(frame, &view, Rect::new(0, 0, 40, 1), Theme::dark())
+        }))
         .expect("render view");
     let row = (0..40)
         .map(|x| terminal.backend().buffer().cell((x, 0)).unwrap().symbol())
@@ -314,14 +316,14 @@ fn narrow_footer_keeps_phase_indicator_visible() {
     let mut terminal = Terminal::new(backend).expect("terminal");
 
     terminal
-        .draw(|frame| {
+        .draw(crate::frontend::tui::paint_test(|frame| {
             render_footer(
                 frame,
                 &state,
                 Rect::new(0, 0, 12, 1),
                 crate::frontend::tui::Theme::dark(),
             )
-        })
+        }))
         .expect("render footer");
 
     let row = (0..12)

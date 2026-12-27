@@ -1,16 +1,17 @@
 use super::{Workspace, folio, style::Page};
+use crate::frontend::tui::Paint;
 use crate::frontend::tui::{
     components::{composer, dialog, footer, layout, sidebar, slash_panel, transcript},
     render::{render_dashboard, render_pending_question, render_transcript_toast, render_welcome},
     state::TuiState,
     theme::Theme,
 };
-use ratatui::{Frame, layout::Rect};
+use ratatui::layout::Rect;
 
 impl Workspace {
     pub(in crate::frontend::tui) fn render(
         self,
-        frame: &mut Frame<'_>,
+        frame: &mut Paint<'_>,
         state: &mut TuiState,
         area: Rect,
         theme: Theme,
@@ -20,7 +21,7 @@ impl Workspace {
 
     pub(super) fn render_at(
         self,
-        frame: &mut Frame<'_>,
+        frame: &mut Paint<'_>,
         state: &mut TuiState,
         area: Rect,
         theme: Theme,
@@ -52,12 +53,12 @@ impl Workspace {
 
     pub(super) fn render_page(
         self,
-        frame: &mut Frame<'_>,
+        frame: &mut Paint<'_>,
         state: &mut TuiState,
         area: Rect,
         theme: Theme,
         regions: layout::SidebarLayout,
-        render_status: impl FnOnce(&mut Frame<'_>, &TuiState, Rect, Theme),
+        render_status: impl FnOnce(&mut Paint<'_>, &TuiState, Rect, Theme),
     ) {
         let workspace = layout::workspace_area(regions.main);
         if workspace.height <= 1 {
@@ -98,7 +99,7 @@ impl Workspace {
 
     fn render_session(
         self,
-        frame: &mut Frame<'_>,
+        frame: &mut Paint<'_>,
         state: &mut TuiState,
         workspace: Rect,
         theme: Theme,

@@ -10,7 +10,9 @@ use crate::{
     agent::{TodoItem, TodoStatus},
     event_store::{TranscriptEvent, TranscriptRecord},
     frontend::tui::{
+        FrameComposition, Paint,
         measure::display_width,
+        paint_test,
         state::{ContextDetailTarget, TuiState},
         surface,
         theme::{Theme, ThemeName},
@@ -127,7 +129,11 @@ fn test_attachment(id: &str, label: &str) -> UserAttachment {
         id: id.into(),
         label: label.into(),
         mime: "image/png".into(),
-        data_url: "data:image/png;base64,AAAA".into(),
+        data_url: concat!(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC",
+            "AAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+        .into(),
     }
 }
 
@@ -1797,9 +1803,9 @@ fn panel_motion_clips_cached_history_and_reflows_once_at_the_reading_position() 
     for width in [81, 67, 48, 35] {
         let area = Rect::new(2, 0, width, 7);
         terminal
-            .draw(|frame| {
+            .draw(paint_test(|frame| {
                 super::render_transcript_with_motion(frame, &mut state, area, theme, true)
-            })
+            }))
             .unwrap();
         let buffer = terminal.backend().buffer();
         let bar = area.right() - 1;
@@ -1848,9 +1854,9 @@ fn panel_motion_follows_new_messages_at_the_bottom() {
         .push_restored_message(MessageRole::Assistant, "latest".into());
     let mut terminal = Terminal::new(TestBackend::new(74, 6)).unwrap();
     terminal
-        .draw(|frame| {
+        .draw(paint_test(|frame| {
             super::render_transcript_with_motion(frame, &mut state, frame.area(), theme, true)
-        })
+        }))
         .unwrap();
     assert_eq!(
         state.transcript_render_cache.assistant_markdown_chars,
@@ -2196,10 +2202,10 @@ fn user_card_bar_is_separated_from_card_background() {
     let backend = TestBackend::new(40, 8);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
-        .draw(|frame| {
+        .draw(paint_test(|frame| {
             let area = Rect::new(0, 0, 40, 8);
             render_transcript(frame, &mut state, area, Theme::dark());
-        })
+        }))
         .expect("draw");
 
     let buffer = terminal.backend().buffer();
@@ -2333,8 +2339,7 @@ fn user_message_renders_selected_skills_beneath_body() {
     );
 }
 
-#[test]
-fn user_message_renders_attachment_placeholders_beneath_body() {
+fn state_with_mixed_attachments() -> TuiState {
     let mut state = TuiState::default();
     state.apply_event(SessionEvent::UserMessage(
         UserMessageEvent::from_submission(UserMessageSubmission::new(
@@ -2349,7 +2354,136 @@ fn user_message_renders_attachment_placeholders_beneath_body() {
             ),
         )),
     ));
+    state
+}
 
+fn draw_thumbnails(
+    state: &mut TuiState,
+    theme: Theme,
+    area: Rect,
+    motion: bool,
+) -> FrameComposition {
+    let mut terminal = Terminal::new(TestBackend::new(area.right(), area.bottom())).unwrap();
+    let mut composition = FrameComposition::default();
+    terminal
+        .draw(|frame| {
+            let mut frame = Paint::new(frame, &mut composition);
+            super::render_transcript_with_motion(&mut frame, state, area, theme, motion);
+        })
+        .unwrap();
+    composition
+}
+
+#[test]
+fn thumbnails_follow_image_captions_without_changing_copied_text() {
+    use crate::frontend::tui::{
+        selection::extract_selected_text,
+        state::{SelectionAnchor, TextSelection},
+        theme::TranscriptStyle,
+    };
+
+    let copy_message = |state: &mut TuiState| {
+        let last = state.transcript_render_cache.row_counts[0] - 1;
+        state.text_selection = Some(TextSelection {
+            start: SelectionAnchor {
+                item_index: 0,
+                rendered_line_offset: 0,
+                char_offset: 0,
+            },
+            end: SelectionAnchor {
+                item_index: 0,
+                rendered_line_offset: last,
+                char_offset: usize::MAX,
+            },
+        });
+        extract_selected_text(state)
+    };
+    for (style, column) in [(TranscriptStyle::Classic, 3), (TranscriptStyle::Cards, 2)] {
+        let mut state = state_with_mixed_attachments();
+        let mut theme = Theme::dark();
+        theme.skin.transcript_style = style;
+        state.transcript_scrollbar_visible = false;
+        let area = Rect::new(4, 2, 80, 40);
+        let plain = draw_thumbnails(&mut state, theme, area, false);
+        assert!(plain.images.is_empty());
+        let rows = state.transcript_render_cache.total_rows.unwrap();
+        let copied = copy_message(&mut state);
+        assert!(copied.contains("spec.pdf"));
+
+        state.graphics_enabled = true;
+        let composition = draw_thumbnails(&mut state, theme, area, false);
+        assert!(state.text_selection.is_none());
+        let lines = transcript_lines(&state, theme, 80);
+        assert_eq!(lines.len(), rows + 20);
+        assert_eq!(state.transcript_render_cache.total_rows, Some(lines.len()));
+        assert_eq!(composition.images.len(), 2);
+        for (image, (id, label)) in composition
+            .images
+            .iter()
+            .zip([("img-1", "clipboard"), ("img-2", "diagram.png")])
+        {
+            assert_eq!(image.id, id);
+            let caption = lines
+                .iter()
+                .position(|line| line.to_string().contains(label))
+                .unwrap();
+            assert_eq!(
+                image.area,
+                Rect::new(area.x + column, area.y + caption as u16 + 1, 44, 10)
+            );
+            assert_eq!(image.size, (44, 10));
+            assert_eq!(image.offset, (0, 0));
+        }
+        assert_eq!(copy_message(&mut state), copied);
+
+        state.graphics_enabled = false;
+        assert!(
+            draw_thumbnails(&mut state, theme, area, false)
+                .images
+                .is_empty()
+        );
+        assert_eq!(state.transcript_render_cache.total_rows, Some(rows));
+    }
+}
+
+#[test]
+fn thumbnails_clip_to_scrolled_viewport_and_keep_layout_during_panel_motion() {
+    let mut state = state_with_mixed_attachments();
+    state.graphics_enabled = true;
+    state.transcript_scrollbar_visible = true;
+    let mut theme = Theme::dark();
+    theme.skin.transcript_style = crate::frontend::tui::theme::TranscriptStyle::Classic;
+    let area = Rect::new(4, 2, 81, 4);
+    draw_thumbnails(&mut state, theme, area, false);
+    let rebuilds = state.transcript_render_cache.row_count_rebuilds;
+    let caption = transcript_lines(&state, theme, 80)
+        .iter()
+        .position(|line| line.to_string().contains("clipboard"))
+        .unwrap();
+    state.scroll_transcript_to_top_row(caption);
+    let top = draw_thumbnails(&mut state, theme, area, false);
+    assert_eq!(top.images.len(), 1);
+    assert_eq!(top.images[0].area, Rect::new(7, 3, 44, 3));
+    assert_eq!(top.images[0].offset, (0, 0));
+    assert_eq!(top.images[0].size, (44, 10));
+
+    state.scroll_transcript_to_top_row(caption + 9);
+    let narrow = Rect::new(4, 2, 26, 4);
+    let bottom = draw_thumbnails(&mut state, theme, narrow, true);
+    assert_eq!(bottom.images.len(), 1);
+    assert_eq!(bottom.images[0].area, Rect::new(7, 2, 22, 2));
+    assert_eq!(bottom.images[0].offset, (0, 8));
+    assert_eq!(bottom.images[0].size, (44, 10));
+    assert_eq!(state.transcript_render_cache.row_count_rebuilds, rebuilds);
+
+    let settled = draw_thumbnails(&mut state, theme, narrow, false);
+    assert_eq!(settled.images[0].size, (20, 10));
+    assert_eq!(settled.images[0].area, Rect::new(7, 2, 20, 2));
+}
+
+#[test]
+fn user_message_renders_attachment_placeholders_beneath_body() {
+    let state = state_with_mixed_attachments();
     let lines = transcript_lines(&state, Theme::dark(), 60)
         .into_iter()
         .map(|line| line.to_string())
@@ -2763,7 +2897,9 @@ fn draw_transcript_for_test(state: &mut TuiState, theme: Theme, width: u16, heig
     let mut terminal = Terminal::new(backend).expect("test terminal");
     let area = Rect::new(0, 0, width, height);
     terminal
-        .draw(|frame| render_transcript(frame, state, area, theme))
+        .draw(paint_test(|frame| {
+            render_transcript(frame, state, area, theme)
+        }))
         .expect("draw transcript");
     let buffer = terminal.backend().buffer();
     let mut rows = Vec::with_capacity(usize::from(height));
@@ -3470,6 +3606,40 @@ fn transcript_cards_render_error_shell_compaction_and_degrade_at_narrow_width() 
         assert!(
             narrow_out.contains('!'),
             "shell command prefix should stay visible at width {narrow_width}: {narrow_out}"
+        );
+    }
+}
+
+#[test]
+fn finished_assistant_markdown_places_only_explicit_workspace_images() {
+    use crate::frontend::tui::theme::TranscriptStyle;
+    let text = "日落\n\n![像素风日落](artifacts/letcode-sunset-test.png)\n\n`![code](code.png)`\n\n![remote](https://example.org/s.png)\n\n![external](../photo.jpg)\n\n[普通链接](photo.png)";
+    for style in [TranscriptStyle::Classic, TranscriptStyle::Cards] {
+        let mut theme = Theme::dark();
+        theme.skin.transcript_style = style;
+        let mut state = TuiState::default();
+        let area = Rect::new(0, 0, 80, 32);
+        state.graphics_enabled = true;
+        state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(text)));
+        assert!(
+            draw_thumbnails(&mut state, theme, area, false)
+                .images
+                .is_empty()
+        );
+        state.apply_event(SessionEvent::AssistantDone { message_id: None });
+        let frame = draw_thumbnails(&mut state, theme, area, false);
+        assert_eq!(frame.images.len(), 1);
+        assert_eq!(
+            frame.images[0].id,
+            "workspace:artifacts/letcode-sunset-test.png"
+        );
+        assert_eq!(frame.images[0].area.height, 10);
+        assert_eq!(frame.images[0].area.x, state.last_transcript_area.x + 2);
+        state.graphics_enabled = false;
+        assert!(
+            draw_thumbnails(&mut state, theme, area, false)
+                .images
+                .is_empty()
         );
     }
 }

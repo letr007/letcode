@@ -16,6 +16,11 @@ pub(crate) mod assistant_fade;
 pub mod catalog;
 mod chatgpt;
 pub mod components;
+mod composition;
+#[cfg(test)]
+use composition::paint_test;
+mod graphics;
+pub use composition::{FrameComposition, Paint};
 pub mod help;
 pub mod i18n;
 pub mod input;
@@ -56,6 +61,7 @@ pub mod transcript_render;
 pub use input::{InputAction, apply_edit_action, map_key_event};
 #[allow(unused_imports)]
 pub use presentation::{PresentationPolicy, ToolPresentation};
+#[cfg(test)]
 #[allow(unused_imports)]
 pub use render::render;
 #[allow(unused_imports)]

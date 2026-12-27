@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 
+use crate::frontend::tui::Paint;
 use ratatui::{
-    Frame,
     layout::{Alignment, Margin, Rect},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
 
 use super::{
@@ -27,7 +27,7 @@ const DAILY_BAR_ROWS: u16 = 3;
 const EIGHTHS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 const RANKED_MAX_ROWS: u16 = 8;
 
-pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
+pub fn render_usage_stats(frame: &mut Paint<'_>, state: &TuiState, area: Rect, theme: Theme) {
     let Some(dialog) = state.dialog() else {
         return;
     };
@@ -40,7 +40,7 @@ pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
     };
 
     let panel = panel_area(area);
-    frame.render_widget(Clear, panel);
+    frame.clear(panel);
     frame.render_widget(Block::default().style(theme.elevated_style()), panel);
     let inner = panel.inner(if theme.skin.frame_style.is_framed() {
         Margin::new(2, 1)
@@ -246,7 +246,7 @@ fn heatmap_columns(state: &TuiState, width: u16) -> (u16, usize) {
 /// half and a blank column between weeks keep the squares apart. Weeks start
 /// on Monday.
 fn render_heatmap(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     state: &TuiState,
     stats: &UsageStats,
@@ -380,7 +380,7 @@ fn heat_colors(theme: Theme) -> [Color; 5] {
 /// grid width holds. Heights use eighth blocks and days without usage keep a
 /// dim baseline.
 fn render_daily_bars(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     state: &TuiState,
     stats: &UsageStats,
@@ -489,7 +489,7 @@ struct RankedRow {
 }
 
 fn render_rankings(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     state: &TuiState,
     stats: &UsageStats,
@@ -532,7 +532,7 @@ fn render_rankings(
 }
 
 fn render_ranked_column(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     title: &str,
     rows: &[RankedRow],
@@ -594,7 +594,7 @@ fn fit_width(text: &str, width: usize) -> String {
 }
 
 fn render_footer(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     state: &TuiState,
     scope: SessionPickerScope,

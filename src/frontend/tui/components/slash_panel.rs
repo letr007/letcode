@@ -1,9 +1,9 @@
+use crate::frontend::tui::Paint;
 use ratatui::{
-    Frame,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, Paragraph},
 };
 
 use crate::frontend::tui::{
@@ -30,7 +30,7 @@ pub fn slash_panel_reserved_height(state: &TuiState) -> u16 {
     slash_panel_row_count(state)
 }
 
-pub fn render_slash_panel(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
+pub fn render_slash_panel(frame: &mut Paint<'_>, state: &TuiState, area: Rect, theme: Theme) {
     if area.is_empty() || !state.slash_panel_is_open() {
         return;
     }
@@ -123,7 +123,7 @@ pub fn render_slash_panel(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
     }
 }
 
-fn render_accent_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
+fn render_accent_bar(frame: &mut Paint<'_>, area: Rect, theme: Theme) {
     if area.is_empty() {
         return;
     }
@@ -139,7 +139,7 @@ fn render_accent_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
         surface::SurfaceEmphasis::User,
         surface::SurfaceKind::Root,
     );
-    frame.render_widget(Clear, bar_area);
+    frame.clear(bar_area);
     let lines =
         vec![Line::from(Span::styled(surface::ACCENT_BAR_GLYPH, style)); area.height as usize];
     frame.render_widget(Paragraph::new(Text::from(lines)).style(style), bar_area);

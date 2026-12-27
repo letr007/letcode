@@ -1,14 +1,14 @@
 use ratatui::{
-    Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Clear, Paragraph, Wrap},
+    widgets::{Block, Paragraph, Wrap},
 };
 use serde_json::Value;
 
 use super::{choice, layout, picker};
 use crate::frontend::tui::{
+    Paint, graphics,
     i18n::Translator,
     measure::{display_width, wrap_text_to_width},
     presentation::provider_display_name,
@@ -21,6 +21,7 @@ use crate::frontend::tui::{
     theme::{ComposerLayout, Theme},
     timeline::PermissionView,
 };
+use crate::projection::user_content::UserAttachment;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ConnectedPromptShell {
@@ -46,6 +47,8 @@ struct ComposerCursorPulse {
     fg: Color,
 }
 
+const THUMBNAIL_WIDTH: u16 = 10;
+const THUMBNAIL_HEIGHT: u16 = 4;
 const CURSOR_FRAME_INTERVAL_MS: usize = 33;
 const CURSOR_CYCLE_DURATION_MS: usize = 1_000;
 
@@ -98,6 +101,7 @@ pub struct ComposerView<'a> {
     pub input_buffer: &'a str,
     pub input_cursor: usize,
     pub composer_tokens: &'a [ComposerToken],
+    pub graphics_enabled: bool,
     pub pending_queue: &'a str,
     pub pending_question: Option<&'a PendingQuestionState>,
     pub pending_permission: Option<(&'a PermissionView, usize)>,
@@ -141,6 +145,7 @@ impl<'a> From<&'a TuiState> for ComposerView<'a> {
             input_buffer: &state.input_buffer,
             input_cursor: state.input_cursor,
             composer_tokens: &state.composer_tokens,
+            graphics_enabled: state.graphics_enabled,
             pending_queue: &state.pending_queue,
             pending_question: state.pending_question.as_ref(),
             pending_permission: state
@@ -176,7 +181,7 @@ pub fn measure_dashboard(state: &TuiState, width: u16, height: u16, theme: Theme
     measure_dashboard_view(&ComposerView::from(state), width, height, theme)
 }
 
-pub fn render_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+pub fn render_composer(frame: &mut Paint<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
     if let Some(position) = render_view(frame, &ComposerView::from(&*state), area, theme) {
         state.composer_cursor_position = Some(position);
     }
@@ -202,13 +207,17 @@ pub fn measure_view(view: &ComposerView<'_>, workspace: Rect, theme: Theme) -> u
         return with_frame(read_only_height(height));
     }
 
+    let available = layout::workspace_content_height(height).saturating_sub(1);
+    if let Some(rows) = height_with_previews(view, workspace.width, available, theme) {
+        return rows;
+    }
     let layout = theme.skin.composer_layout;
     let mut base = input_height(view, workspace.width, height, layout);
     if layout == ComposerLayout::Standard {
         base = with_frame(base);
     }
     let queue = pending_queue_rows(view, workspace.width, layout);
-    let spare = layout::workspace_content_height(height).saturating_sub(base + 1);
+    let spare = available.saturating_sub(base);
     base + (queue.len() as u16).min(spare)
 }
 
@@ -218,6 +227,12 @@ pub fn measure_dashboard_view(
     height: u16,
     theme: Theme,
 ) -> u16 {
+    let logo = if width >= 52 && height >= 4 { 4 } else { 1 };
+    let gap = if height >= 12 { 2 } else { 1 };
+    if let Some(rows) = height_with_previews(view, width, height.saturating_sub(logo + gap), theme)
+    {
+        return rows;
+    }
     let layout = theme.skin.composer_layout;
     let framed = theme.skin.frame_style.is_framed() && layout == ComposerLayout::Standard;
     let queue = pending_queue_rows(view, width, layout);
@@ -225,24 +240,61 @@ pub fn measure_dashboard_view(
         .clamp(1, height)
 }
 
+fn preview_images<'a>(view: &ComposerView<'a>) -> impl Iterator<Item = &'a UserAttachment> {
+    view.composer_tokens.iter().filter_map(|token| match token {
+        ComposerToken::Attachment(attachment) if graphics::previewable(attachment) => {
+            Some(attachment)
+        }
+        _ => None,
+    })
+}
+
+fn height_with_previews(
+    view: &ComposerView<'_>,
+    width: u16,
+    available: u16,
+    theme: Theme,
+) -> Option<u16> {
+    if !view.graphics_enabled
+        || width < 16
+        || available <= THUMBNAIL_HEIGHT
+        || preview_images(view).next().is_none()
+    {
+        return None;
+    }
+    let layout = theme.skin.composer_layout;
+    let frame_rows =
+        u16::from(layout == ComposerLayout::Standard && theme.skin.frame_style.is_framed());
+    let input = full_input_height(view, width - frame_rows, layout) + frame_rows;
+    let queue = pending_queue_rows(view, width, layout);
+    let rows = input + queue.len() as u16 + THUMBNAIL_HEIGHT;
+    (rows <= available).then_some(rows)
+}
+
 fn input_height(view: &ComposerView<'_>, width: u16, height: u16, layout: ComposerLayout) -> u16 {
-    let chrome = match (layout, height) {
-        (_, 0..=2) => return 0,
-        (ComposerLayout::Standard, 3..=5) | (ComposerLayout::Compact, 3..=4) => return 1,
-        (ComposerLayout::Standard, 6..=8) => return 3,
-        (ComposerLayout::Compact, 5) => return 2,
-        (ComposerLayout::Standard, _) => {
+    match (layout, height) {
+        (_, 0..=2) => 0,
+        (ComposerLayout::Standard, 3..=5) | (ComposerLayout::Compact, 3..=4) => 1,
+        (ComposerLayout::Standard, 6..=8) => 3,
+        (ComposerLayout::Compact, 5) => 2,
+        _ => full_input_height(view, width, layout).min(height - 2),
+    }
+}
+
+fn full_input_height(view: &ComposerView<'_>, width: u16, layout: ComposerLayout) -> u16 {
+    let chrome = match layout {
+        ComposerLayout::Standard => {
             surface::PROMPT_INNER_PAD_TOP
                 + surface::PROMPT_METADATA_PAD_TOP
                 + 1
                 + surface::PROMPT_INNER_PAD_BOTTOM
         }
-        (ComposerLayout::Compact, _) => 2,
+        ComposerLayout::Compact => 2,
     };
     let width = composer_textarea_width_for(width, layout).max(1);
     let rows = input_rows(view, width) as u16;
     let rows = rows.clamp(surface::TEXTAREA_MIN_ROWS, surface::TEXTAREA_MAX_ROWS);
-    (chrome + rows).min(height - 2)
+    chrome + rows
 }
 
 fn input_rows(view: &ComposerView<'_>, width: usize) -> usize {
@@ -424,7 +476,7 @@ fn composer_scroll_row(metrics: ComposerMetrics, visible_rows: u16) -> usize {
 
 /// Returns the absolute terminal cursor position for IME pre-editing.
 pub fn render_view(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     view: &ComposerView<'_>,
     area: Rect,
     theme: Theme,
@@ -457,6 +509,24 @@ pub fn render_view(
         return None;
     }
 
+    let mut area = area;
+    if height_with_previews(view, area.width, area.height, theme).is_some() {
+        let inset = match theme.skin.composer_layout {
+            ComposerLayout::Compact => 2,
+            ComposerLayout::Standard => surface::ACCENT_BAR_WIDTH + surface::PROMPT_INNER_PAD_X,
+        };
+        let mut x = area.x + inset;
+        for attachment in preview_images(view) {
+            if area.right().saturating_sub(x) < THUMBNAIL_WIDTH {
+                break;
+            }
+            let target = Rect::new(x, area.y, THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT);
+            frame.image(attachment, target, (target.width, target.height), (0, 0));
+            x = target.right().saturating_add(1);
+        }
+        area.y += THUMBNAIL_HEIGHT;
+        area.height -= THUMBNAIL_HEIGHT;
+    }
     let mut theme = theme;
     theme.palette.user = theme.composer_accent.unwrap_or(theme.user);
     match theme.skin.composer_layout {
@@ -479,7 +549,7 @@ fn composer_prompt_emphasis(view: &ComposerView<'_>) -> surface::SurfaceEmphasis
 }
 
 fn render_compact_composer(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     view: &ComposerView<'_>,
     area: Rect,
     theme: Theme,
@@ -540,7 +610,7 @@ fn render_compact_composer(
 }
 
 fn render_composer_tiny(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     view: &ComposerView<'_>,
     area: Rect,
     theme: Theme,
@@ -609,7 +679,7 @@ fn pending_queue_rows(view: &ComposerView<'_>, width: u16, layout: ComposerLayou
 }
 
 fn render_composer_panel(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     view: &ComposerView<'_>,
     area: Rect,
     theme: Theme,
@@ -689,7 +759,7 @@ fn render_composer_panel(
 }
 
 pub(crate) fn render_connected_prompt_shell(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     emphasis: surface::SurfaceEmphasis,
@@ -699,7 +769,7 @@ pub(crate) fn render_connected_prompt_shell(
 }
 
 pub(crate) fn render_connected_prompt_shell_without_bar(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     emphasis: surface::SurfaceEmphasis,
@@ -709,7 +779,7 @@ pub(crate) fn render_connected_prompt_shell_without_bar(
 }
 
 fn render_connected_prompt_shell_with_bar(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     emphasis: surface::SurfaceEmphasis,
@@ -794,7 +864,7 @@ fn render_connected_prompt_shell_with_bar(
 }
 
 fn render_pending_approval_tiny(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     permission: &PermissionView,
     area: Rect,
     theme: Theme,
@@ -821,7 +891,7 @@ fn render_pending_approval_tiny(
 }
 
 fn render_pending_approval_panel(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     permission: &PermissionView,
     highlighted: usize,
     area: Rect,
@@ -873,7 +943,7 @@ fn render_pending_approval_panel(
 }
 
 fn render_child_read_only_tiny(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     child: Option<ComposerChild<'_>>,
     area: Rect,
     theme: Theme,
@@ -895,7 +965,7 @@ fn render_child_read_only_tiny(
 }
 
 fn render_child_read_only_panel(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     child: Option<ComposerChild<'_>>,
     area: Rect,
     theme: Theme,
@@ -972,7 +1042,7 @@ fn render_child_read_only_panel(
 }
 
 fn render_child_prompt_top_cap(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     emphasis: surface::SurfaceEmphasis,
@@ -1184,7 +1254,7 @@ fn tiny_composer_cursor_area(view: &ComposerView<'_>, area: Rect) -> Option<Rect
 }
 
 fn render_composer_cursor_block(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     view: &ComposerView<'_>,
     cursor_area: Option<Rect>,
     theme: Theme,
@@ -1377,7 +1447,7 @@ fn prompt_metadata_lines<'a>(
 }
 
 fn render_prompt_metadata(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     view: &ComposerView<'_>,
     area: Rect,
     theme: Theme,
@@ -1410,7 +1480,7 @@ fn render_prompt_metadata(
 }
 
 pub(crate) fn render_prompt_cap(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     emphasis: surface::SurfaceEmphasis,
@@ -1419,7 +1489,7 @@ pub(crate) fn render_prompt_cap(
 }
 
 fn render_prompt_cap_with_bar(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     theme: Theme,
     emphasis: surface::SurfaceEmphasis,
@@ -1462,7 +1532,7 @@ fn render_prompt_cap_with_bar(
     }
 }
 
-pub(crate) fn render_accent_bar(frame: &mut Frame<'_>, area: Rect, style: Style) {
+pub(crate) fn render_accent_bar(frame: &mut Paint<'_>, area: Rect, style: Style) {
     if area.is_empty() {
         return;
     }
@@ -1473,7 +1543,7 @@ pub(crate) fn render_accent_bar(frame: &mut Frame<'_>, area: Rect, style: Style)
         surface::ACCENT_BAR_WIDTH.min(area.width),
         area.height,
     );
-    frame.render_widget(Clear, bar_area);
+    frame.clear(bar_area);
     let lines =
         vec![Line::from(Span::styled(surface::ACCENT_BAR_GLYPH, style)); area.height as usize];
     frame.render_widget(Paragraph::new(Text::from(lines)).style(style), bar_area);
@@ -1585,7 +1655,7 @@ fn section_value(value: String, theme: Theme) -> Line<'static> {
 }
 
 fn render_pending_approval_footer(
-    frame: &mut Frame<'_>,
+    frame: &mut Paint<'_>,
     area: Rect,
     permission: &PermissionView,
     highlighted: usize,

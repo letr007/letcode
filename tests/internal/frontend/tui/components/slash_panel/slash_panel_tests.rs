@@ -6,9 +6,9 @@ fn draw_panel(state: &TuiState, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(backend).expect("terminal");
 
     terminal
-        .draw(|frame| {
+        .draw(crate::frontend::tui::paint_test(|frame| {
             render_slash_panel(frame, state, Rect::new(0, 0, width, height), Theme::dark())
-        })
+        }))
         .expect("draw");
 
     terminal

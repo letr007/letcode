@@ -23,7 +23,9 @@ fn draw_buffer(
 ) -> ratatui::buffer::Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
     terminal
-        .draw(|frame| render_help_reader(frame, state, frame.area(), theme))
+        .draw(crate::frontend::tui::paint_test(|frame| {
+            render_help_reader(frame, state, frame.area(), theme)
+        }))
         .expect("draw");
     terminal.backend().buffer().clone()
 }
@@ -110,7 +112,9 @@ fn contents_highlight_fills_the_focused_row_like_picker_items() {
         let mut terminal =
             Terminal::new(TestBackend::new(area.width, area.height)).expect("terminal");
         terminal
-            .draw(|frame| render_contents(frame, &help, area, theme))
+            .draw(crate::frontend::tui::paint_test(|frame| {
+                render_contents(frame, &help, area, theme)
+            }))
             .expect("draw");
         let buffer = terminal.backend().buffer();
         for column in area.x..area.right() {

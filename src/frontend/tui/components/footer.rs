@@ -1,5 +1,5 @@
+use crate::frontend::tui::Paint;
 use ratatui::{
-    Frame,
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -92,13 +92,13 @@ impl<'a> From<&'a TuiState> for FooterView<'a> {
     }
 }
 
-pub fn render_footer(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
+pub fn render_footer(frame: &mut Paint<'_>, state: &TuiState, area: Rect, theme: Theme) {
     if !area.is_empty() {
         render_view(frame, &FooterView::from(state), area, theme);
     }
 }
 
-pub fn render_view(frame: &mut Frame<'_>, view: &FooterView<'_>, area: Rect, theme: Theme) {
+pub fn render_view(frame: &mut Paint<'_>, view: &FooterView<'_>, area: Rect, theme: Theme) {
     if area.is_empty() {
         return;
     }
