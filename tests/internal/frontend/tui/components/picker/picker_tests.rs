@@ -17,8 +17,9 @@ fn mcp_tools_picker_hides_raw_offline_diagnostics() {
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("terminal");
 
+    state.open_dialog(dialog);
     terminal
-        .draw(|frame| render_picker(frame, &mut state, area, theme, &dialog))
+        .draw(|frame| render_picker(frame, &mut state, area, theme))
         .expect("draw");
 
     let rendered = terminal
@@ -54,8 +55,9 @@ fn fast_picker_marks_off_as_current_when_no_tier_is_selected() {
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("terminal");
 
+    state.open_dialog(dialog);
     terminal
-        .draw(|frame| render_picker(frame, &mut state, area, theme, &dialog))
+        .draw(|frame| render_picker(frame, &mut state, area, theme))
         .expect("draw");
 
     let rendered = terminal
@@ -107,8 +109,9 @@ fn agent_picker_wraps_long_model_lists_without_truncating() {
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("terminal");
 
+    state.open_dialog(dialog);
     terminal
-        .draw(|frame| render_picker(frame, &mut state, area, theme, &dialog))
+        .draw(|frame| render_picker(frame, &mut state, area, theme))
         .expect("draw");
 
     let rendered = terminal
@@ -141,10 +144,9 @@ fn config_state(field: ConfigFieldRef) -> TuiState {
 
 fn config_buffer(state: &mut TuiState, width: u16, height: u16) -> ratatui::buffer::Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
-    let dialog = state.dialog().expect("config dialog").clone();
     let theme = state.theme();
     terminal
-        .draw(|frame| render_picker(frame, state, frame.area(), theme, &dialog))
+        .draw(|frame| render_picker(frame, state, frame.area(), theme))
         .expect("draw");
     terminal.backend().buffer().clone()
 }
@@ -335,8 +337,9 @@ fn zh_cn_language_picker_marks_current_language() {
     let backend = TestBackend::new(area.width, area.height);
     let mut terminal = Terminal::new(backend).expect("terminal");
 
+    state.open_dialog(dialog);
     terminal
-        .draw(|frame| render_picker(frame, &mut state, area, theme, &dialog))
+        .draw(|frame| render_picker(frame, &mut state, area, theme))
         .expect("draw");
 
     let rendered = terminal

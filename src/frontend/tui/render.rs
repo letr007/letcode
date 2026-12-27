@@ -10,7 +10,7 @@ use ratatui::{
 
 use super::{
     assistant_fade,
-    components::{choice, composer, footer, layout, slash_panel},
+    components::{choice, composer, slash_panel},
     measure::{display_width, wrap_text_to_width, wrapped_row_count},
     state::{ToastKind, TuiState},
     surface,
@@ -97,6 +97,8 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
 pub fn render(frame: &mut Frame<'_>, state: &mut TuiState) {
     state.frame_hyperlink_cells.clear();
     state.skin.reset_geometry();
+    state.last_transcript_area = Rect::default();
+    state.last_scrollbar_area = Rect::default();
     state.composer_cursor_position = None;
     let theme = state.theme();
     let area = frame.area();
@@ -1016,29 +1018,16 @@ pub(super) fn render_transcript_toast(
 pub(super) fn render_dashboard(
     frame: &mut Frame<'_>,
     state: &mut TuiState,
-    area: Rect,
+    content_area: Rect,
     theme: Theme,
 ) {
-    let footer_area = Rect::new(
-        area.x,
-        area.y + area.height.saturating_sub(1),
-        area.width,
-        1,
-    );
-    let content_area = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1));
-
-    if content_area.height == 0 {
-        footer::render_footer(frame, state, footer_area, theme);
-        return;
-    }
-
     let prompt_width = content_area
         .width
         .clamp(1, surface::WELCOME_PROMPT_MAX_WIDTH);
     let prompt_height =
         composer::measure_dashboard(state, prompt_width, content_area.height, theme);
-    let slash_height =
-        layout::slash_panel_height(state).min(content_area.height.saturating_sub(prompt_height));
+    let slash_height = slash_panel::slash_panel_reserved_height(state)
+        .min(content_area.height.saturating_sub(prompt_height));
     let logo_height: u16 = if content_area.width >= 52 && content_area.height >= 4 {
         4
     } else {
@@ -1062,7 +1051,7 @@ pub(super) fn render_dashboard(
             .saturating_sub(stack_height)
             .saturating_div(2);
 
-    let logo_area = Rect::new(area.x, stack_y, area.width, logo_height);
+    let logo_area = Rect::new(content_area.x, stack_y, content_area.width, logo_height);
     render_welcome(frame, state, logo_area, theme);
 
     let prompt_y = stack_y.saturating_add(logo_height).saturating_add(logo_gap);
@@ -1099,8 +1088,6 @@ pub(super) fn render_dashboard(
             theme,
         );
     }
-
-    footer::render_footer(frame, state, footer_area, theme);
 }
 
 fn render_dashboard_hint(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {

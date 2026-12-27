@@ -1,11 +1,12 @@
 use super::{
-    TokenBudgetSegment, compaction_indicator_spans, footer_hint_spans, footer_scanner_cells,
-    footer_status_spans, output_rate_graph_glyph, output_token_rate_style, render_footer,
+    FooterActivity, FooterView, HistorianStatus, OutputRateGraph, TokenBudgetSegment,
+    compaction_indicator_spans, footer_hint_spans, footer_scanner_cells, footer_status_spans,
+    output_rate_graph_glyph, output_token_rate_style, render_footer, render_view,
     token_budget_bar_spans, token_budget_cache_hit_percent, token_budget_segment_units,
     token_budget_spans,
 };
 use crate::{
-    frontend::tui::{AppPhase, TuiState},
+    frontend::tui::{AppPhase, Theme, TuiState},
     session::RetryLifecycleEvent,
 };
 use ratatui::{Terminal, backend::TestBackend, layout::Rect};
@@ -16,7 +17,7 @@ fn footer_places_git_branch_before_context_branch() {
     state.set_git_branch(Some("feature/branch".into()));
     state.set_current_context_branch("context-2");
 
-    let rendered = footer_hint_spans(&state, crate::frontend::tui::Theme::dark(), 80)
+    let rendered = footer_hint_spans(&FooterView::from(&state), Theme::dark(), 80)
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
@@ -33,7 +34,7 @@ fn footer_preserves_context_when_long_git_branch_is_truncated() {
     state.set_git_branch(Some("feature/超长分支名称-for-footer-budget".into()));
     state.set_current_context_branch("root");
 
-    let spans = footer_hint_spans(&state, crate::frontend::tui::Theme::dark(), 18);
+    let spans = footer_hint_spans(&FooterView::from(&state), Theme::dark(), 18);
     let line = ratatui::text::Line::from(spans);
     let rendered = line.to_string();
 
@@ -62,7 +63,7 @@ fn footer_prioritizes_token_status_over_metadata_and_help() {
         crate::frontend::tui::Theme::dark(),
     );
     let status_width = ratatui::text::Line::from(status.clone()).width();
-    let rendered = footer_hint_spans(&state, crate::frontend::tui::Theme::dark(), status_width)
+    let rendered = footer_hint_spans(&FooterView::from(&state), Theme::dark(), status_width)
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
@@ -99,7 +100,7 @@ fn footer_keeps_last_cache_rate_until_provider_usage_arrives() {
         prompt_composition: Vec::new(),
     });
 
-    let pending = footer_hint_spans(&state, crate::frontend::tui::Theme::dark(), 80)
+    let pending = footer_hint_spans(&FooterView::from(&state), Theme::dark(), 80)
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
@@ -114,7 +115,7 @@ fn footer_keeps_last_cache_rate_until_provider_usage_arrives() {
         cache_report: None,
         prompt_composition: Vec::new(),
     });
-    let committed = footer_hint_spans(&state, crate::frontend::tui::Theme::dark(), 80)
+    let committed = footer_hint_spans(&FooterView::from(&state), Theme::dark(), 80)
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
@@ -136,7 +137,7 @@ fn footer_appends_output_token_rate_after_context_status() {
     });
     state.push_output_rate_graph_sample(Some(60));
 
-    let rendered = footer_hint_spans(&state, crate::frontend::tui::Theme::dark(), 80)
+    let rendered = footer_hint_spans(&FooterView::from(&state), Theme::dark(), 80)
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
@@ -149,7 +150,7 @@ fn footer_shows_output_token_rate_before_provider_usage_arrives() {
     let mut state = TuiState::default();
     state.push_output_rate_graph_sample(Some(60));
 
-    let rendered = footer_hint_spans(&state, crate::frontend::tui::Theme::dark(), 80)
+    let rendered = footer_hint_spans(&FooterView::from(&state), Theme::dark(), 80)
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
@@ -206,7 +207,7 @@ fn footer_uses_token_usage_from_active_child_view() {
         )),
     );
 
-    let rendered = footer_hint_spans(&state, crate::frontend::tui::Theme::dark(), 80)
+    let rendered = footer_hint_spans(&FooterView::from(&state), Theme::dark(), 80)
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
@@ -225,7 +226,7 @@ fn footer_truncates_long_metadata_without_exceeding_budget() {
     ));
     state.set_current_context_branch("context-with-a-long-name");
 
-    let spans = footer_hint_spans(&state, crate::frontend::tui::Theme::dark(), 24);
+    let spans = footer_hint_spans(&FooterView::from(&state), Theme::dark(), 24);
     let line = ratatui::text::Line::from(spans);
     let rendered = line.to_string();
 
@@ -248,7 +249,7 @@ fn footer_phase_indicator_tracks_the_visible_child_session() {
     );
     state.set_child_view_phase_for_test(AppPhase::WaitingForPermission);
 
-    let rendered = footer_status_spans(&state, crate::frontend::tui::Theme::dark())
+    let rendered = footer_status_spans(&FooterView::from(&state), Theme::dark())
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
@@ -276,6 +277,32 @@ fn footer_phase_indicator_returns_to_parent_session_state() {
     state.transcript_view = crate::frontend::tui::state::TranscriptViewState::Parent;
 
     assert_eq!(state.active_phase(), AppPhase::Running);
+}
+
+#[test]
+fn footer_view_shows_historian_failure_and_hides_help_under_slash_panel() {
+    let view = FooterView {
+        phase: AppPhase::WaitingForPermission,
+        animation_frame: 0,
+        git_branch: None,
+        context_branch: "root",
+        slash_panel_open: true,
+        activity: FooterActivity::Usage {
+            tokens: None,
+            graph: &OutputRateGraph::default(),
+            historian: Some(HistorianStatus::Failed),
+        },
+    };
+    let mut terminal = Terminal::new(TestBackend::new(40, 1)).expect("terminal");
+    terminal
+        .draw(|frame| render_view(frame, &view, Rect::new(0, 0, 40, 1), Theme::dark()))
+        .expect("render view");
+    let row = (0..40)
+        .map(|x| terminal.backend().buffer().cell((x, 0)).unwrap().symbol())
+        .collect::<String>();
+    assert!(row.contains('▲'), "{row}");
+    assert!(row.contains("󰙅 root · 󰁯!"), "{row}");
+    assert!(!row.contains("/help"), "{row}");
 }
 
 #[test]
@@ -316,7 +343,7 @@ fn footer_hides_git_branch_outside_a_repository() {
     state.set_git_branch(None);
     state.set_current_context_branch("root");
 
-    let rendered = footer_hint_spans(&state, crate::frontend::tui::Theme::dark(), 80)
+    let rendered = footer_hint_spans(&FooterView::from(&state), Theme::dark(), 80)
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();
@@ -512,7 +539,7 @@ fn hairline_meter_and_space_separator_render_without_middle_dots() {
         prompt_composition: Vec::new(),
     });
 
-    let rendered = super::footer_hint_spans(&state, theme, 120)
+    let rendered = footer_hint_spans(&FooterView::from(&state), theme, 120)
         .iter()
         .map(|span| span.content.as_ref())
         .collect::<String>();

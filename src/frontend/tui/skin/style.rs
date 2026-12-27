@@ -1,3 +1,5 @@
+use crate::frontend::tui::components::layout::{SidebarSide, StatusPosition};
+
 /// Box border style for framed cards, pickers, dialogs, and connected prompts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FrameStyle {
@@ -156,15 +158,17 @@ pub struct Skin {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Workspace {
-    #[default]
-    Standard,
-    LeftSidebar,
+pub struct Workspace {
+    pub sidebar: SidebarSide,
+    pub status: StatusPosition,
 }
 
 impl Skin {
     pub const DEFAULT: Self = Self {
-        workspace: Workspace::Standard,
+        workspace: Workspace {
+            sidebar: SidebarSide::Right,
+            status: StatusPosition::Bottom,
+        },
         frame_style: FrameStyle::None,
         transcript_style: TranscriptStyle::Classic,
         separator_style: SeparatorStyle::Dot,
@@ -194,7 +198,17 @@ impl Skin {
             "wireframe" => Some(Self::WIREFRAME),
             "tidy" => Some(Self::TIDY),
             "left-sidebar" => Some(Self {
-                workspace: Workspace::LeftSidebar,
+                workspace: Workspace {
+                    sidebar: SidebarSide::Left,
+                    ..Self::DEFAULT.workspace
+                },
+                ..Self::DEFAULT
+            }),
+            "top-status" => Some(Self {
+                workspace: Workspace {
+                    status: StatusPosition::Top,
+                    ..Self::DEFAULT.workspace
+                },
                 ..Self::DEFAULT
             }),
             _ => None,

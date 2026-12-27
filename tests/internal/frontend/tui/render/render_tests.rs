@@ -59,7 +59,7 @@ fn wordmark_shadow_ignores_the_background() {
 }
 
 use super::*;
-use crate::frontend::tui::surface;
+use crate::frontend::tui::{components::layout, surface};
 use crate::projection::context_tree::state::{ContextNodeId, ContextTreeOp, ContextTreeState};
 use crate::projection::context_view::{
     ContextBlock, ContextBlockId, ContextBlockKind, ContextBlockSource, ContextViewProjection,
@@ -163,9 +163,13 @@ fn sidebar_columns_do_not_render_workspace_content() {
 
     let (width, height) = (layout::SIDEBAR_MIN_TERMINAL_WIDTH, 30u16);
     let rows = draw_rows(&mut state, width, height);
-    let sidebar = layout::split_sidebar_layout(Rect::new(0, 0, width, height), true)
-        .sidebar
-        .expect("forced sidebar is rendered");
+    let sidebar = layout::split_sidebar_layout(
+        Rect::new(0, 0, width, height),
+        true,
+        layout::SidebarSide::Right,
+    )
+    .sidebar
+    .expect("forced sidebar is rendered");
     assert_eq!(state.skin.sidebar.bounds(), sidebar);
     assert_eq!(sidebar.right(), width);
 
@@ -207,9 +211,13 @@ fn sidebar_columns_do_not_expose_transcript_hits() {
 
     let (width, height) = (layout::SIDEBAR_MIN_TERMINAL_WIDTH, 30u16);
     draw_rows(&mut state, width, height);
-    let sidebar = layout::split_sidebar_layout(Rect::new(0, 0, width, height), true)
-        .sidebar
-        .expect("forced sidebar is rendered");
+    let sidebar = layout::split_sidebar_layout(
+        Rect::new(0, 0, width, height),
+        true,
+        layout::SidebarSide::Right,
+    )
+    .sidebar
+    .expect("forced sidebar is rendered");
     let transcript = state.last_transcript_area;
     assert_eq!(state.skin.sidebar.bounds(), sidebar);
     assert!(
@@ -260,7 +268,7 @@ fn child_read_only_status_centers_in_the_cap_excluded_surface() {
         0,
     );
     let [_transcript, _gap, _slash, composer, footer] =
-        layout::split_workspace_layout(workspace, metrics);
+        layout::split_workspace_layout(workspace, metrics, layout::StatusPosition::Bottom);
     let surface_center = composer.y + composer.height.saturating_sub(1) / 2;
     let cap_row = composer.bottom().saturating_sub(1);
 
@@ -1301,4 +1309,94 @@ fn moving_sidebar_moves_mouse_hits_and_keeps_composer_geometry_across_palettes()
         map_mouse_event(&state, wheel(10)),
         InputAction::MouseScrollDown
     );
+}
+
+#[test]
+fn top_status_moves_the_scrolled_view_and_cursor_with_their_content() {
+    use crate::frontend::tui::{
+        selection::extract_selected_text, skin::Skin, state::TextSelection, timeline::MessageRole,
+    };
+    let mut state = TuiState::default();
+    state.set_input("草稿");
+    state.set_sidebar_preference(false, true);
+    for index in 0..40 {
+        state
+            .timeline
+            .push_restored_message(MessageRole::Assistant, format!("entry-{index} 界"));
+    }
+    let mut theme = Theme::dark();
+    theme.skin.workspace.sidebar = layout::SidebarSide::Left;
+    state.set_active_theme("bottom".into(), Some(theme));
+    draw_rows(&mut state, 140, 28);
+    state.scroll_transcript_up(5);
+    let before = draw_rows(&mut state, 140, 28);
+    let (x, y) = state.composer_cursor_position.unwrap();
+    let area = state.last_transcript_area;
+    let scroll = state.last_transcript_scroll_top;
+    let row = (area.y..area.bottom())
+        .find(|&row| before[usize::from(row)].contains("entry-"))
+        .unwrap();
+    let mut source = (area.x..area.right()).filter_map(|col| {
+        state
+            .map_mouse_to_anchor(col, row)
+            .map(|anchor| (col, anchor))
+    });
+    let (col, anchor) = source.next().unwrap();
+    let (last_col, end) = source.next_back().unwrap();
+    state.text_selection = Some(TextSelection {
+        start: anchor.clone(),
+        end,
+    });
+    let copied = extract_selected_text(&state);
+    assert!(copied.contains("entry-"));
+
+    theme.skin.workspace.status = Skin::parse("top-status").unwrap().workspace.status;
+    state.set_active_theme("top".into(), Some(theme));
+    let after = draw_rows(&mut state, 140, 28);
+    assert_eq!(state.last_transcript_scroll_top, scroll);
+    assert_eq!(
+        state.last_transcript_area,
+        Rect {
+            y: area.y + 1,
+            ..area
+        }
+    );
+    assert_eq!(state.composer_cursor_position, Some((x, y + 1)));
+    let body = |line: &str| line.chars().skip(usize::from(area.x)).collect::<String>();
+    assert_eq!(
+        body(&after[usize::from(row + 1)]),
+        body(&before[usize::from(row)])
+    );
+    let sidebar = |line: &str| line.chars().take(usize::from(area.x)).collect::<String>();
+    assert_eq!(sidebar(&after[1]), sidebar(&before[1]));
+    assert!(state.map_mouse_to_anchor(col, 0).is_none());
+    let start = state.map_mouse_to_anchor(col, row + 1).unwrap();
+    assert_eq!(start, anchor);
+    let end = state.map_mouse_to_anchor(last_col, row + 1).unwrap();
+    state.text_selection = Some(TextSelection { start, end });
+    assert_eq!(extract_selected_text(&state), copied);
+
+    draw_rows(&mut state, 140, 2);
+    assert!(state.last_transcript_area.is_empty());
+    assert!(state.last_scrollbar_area.is_empty());
+    assert!(state.composer_cursor_position.is_none());
+}
+
+#[test]
+fn dashboard_and_session_share_the_status_edge() {
+    use crate::frontend::tui::skin::Skin;
+    for active in [false, true] {
+        let mut state = TuiState::default();
+        state.active_session = active;
+        let bottom = draw_rows(&mut state, 90, 24);
+        let (x, y) = state.composer_cursor_position.unwrap();
+        let mut theme = Theme::dark();
+        theme.skin = Skin::parse("top-status").unwrap();
+        state.set_active_theme("top".into(), Some(theme));
+        let top = draw_rows(&mut state, 90, 24);
+        let last = usize::from(layout::workspace_area(Rect::new(0, 0, 90, 24)).height - 1);
+        assert!(!bottom[last].trim().is_empty());
+        assert_eq!(top[0], bottom[last]);
+        assert_eq!(state.composer_cursor_position, Some((x, y + 1)));
+    }
 }

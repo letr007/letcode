@@ -7,8 +7,12 @@ use ratatui::{
 };
 
 use crate::frontend::tui::{
+    i18n::{Language, Translator, system_language},
     measure::display_width,
-    state::{AppPhase, CacheSample, OUTPUT_RATE_GRAPH_COLUMNS, OutputRateGraph, TuiState},
+    state::{
+        AppPhase, CacheSample, ModelTokenUsage, OUTPUT_RATE_GRAPH_COLUMNS, OutputRateGraph,
+        TuiState,
+    },
     surface,
     theme::{MeterStyle, SpinnerStyle, Theme},
 };
@@ -25,7 +29,76 @@ pub fn footer_spinner_cells(frame: usize, theme: Theme) -> Vec<(char, Color)> {
     }
 }
 
+pub struct FooterView<'a> {
+    pub phase: AppPhase,
+    pub animation_frame: usize,
+    pub git_branch: Option<&'a str>,
+    pub context_branch: &'a str,
+    pub slash_panel_open: bool,
+    pub activity: FooterActivity<'a>,
+}
+
+pub enum FooterActivity<'a> {
+    Compacting {
+        start_frame: usize,
+        language: Option<Language>,
+    },
+    Usage {
+        tokens: Option<(&'a ModelTokenUsage, Option<CacheSample>)>,
+        graph: &'a OutputRateGraph,
+        historian: Option<HistorianStatus>,
+    },
+}
+
+pub enum HistorianStatus {
+    Running,
+    Failed,
+}
+
+impl<'a> From<&'a TuiState> for FooterView<'a> {
+    fn from(state: &'a TuiState) -> Self {
+        let activity = if let Some(start_frame) = state.active_compaction_animation_start_frame() {
+            FooterActivity::Compacting {
+                start_frame,
+                language: state.language,
+            }
+        } else {
+            let historian = match &state.historian_status {
+                Some((id, running, failed)) if state.session_id.as_ref() == Some(id) => {
+                    if *failed {
+                        Some(HistorianStatus::Failed)
+                    } else {
+                        running.then_some(HistorianStatus::Running)
+                    }
+                }
+                _ => None,
+            };
+            FooterActivity::Usage {
+                tokens: state
+                    .active_model_token_usage()
+                    .map(|usage| (usage, state.active_cache_sample())),
+                graph: state.output_rate_graph(),
+                historian,
+            }
+        };
+        Self {
+            phase: state.active_phase(),
+            animation_frame: state.status_spinner_frame,
+            git_branch: state.git_branch.as_deref(),
+            context_branch: &state.current_context_branch,
+            slash_panel_open: state.slash_panel_is_open(),
+            activity,
+        }
+    }
+}
+
 pub fn render_footer(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
+    if !area.is_empty() {
+        render_view(frame, &FooterView::from(state), area, theme);
+    }
+}
+
+pub fn render_view(frame: &mut Frame<'_>, view: &FooterView<'_>, area: Rect, theme: Theme) {
     if area.is_empty() {
         return;
     }
@@ -33,7 +106,7 @@ pub fn render_footer(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme:
     // Root background.
     frame.render_widget(Block::new().style(theme.app_style()), area);
 
-    let left_line = Line::from(footer_status_spans(state, theme));
+    let left_line = Line::from(footer_status_spans(view, theme));
     let left_width = left_line.width().min(area.width as usize) as u16;
     let left_padding = u16::from(area.width > left_width);
     let gap_width =
@@ -43,7 +116,7 @@ pub fn render_footer(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme:
         .saturating_sub(left_padding)
         .saturating_sub(left_width)
         .saturating_sub(gap_width) as usize;
-    let right_line = Line::from(footer_hint_spans(state, theme, right_max_width));
+    let right_line = Line::from(footer_hint_spans(view, theme, right_max_width));
     let right_width = right_line.width() as u16;
 
     if right_width > 0 {
@@ -68,60 +141,61 @@ pub fn render_footer(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme:
     }
 }
 
-fn footer_hint_spans(state: &TuiState, theme: Theme, max_width: usize) -> Vec<Span<'static>> {
+fn footer_hint_spans<'a>(view: &FooterView<'a>, theme: Theme, max_width: usize) -> Vec<Span<'a>> {
     if max_width == 0 {
         return Vec::new();
     }
 
     let sep = theme.skin.separator_style.inline();
     let sep_width = display_width(sep);
-    let mut status = if let Some(start_frame) = state.active_compaction_animation_start_frame() {
-        // 压缩中：指示条转为开火车式往返扫描，隐藏过期的 token 数字。
-        let animation_frame = state.status_spinner_frame.wrapping_sub(start_frame);
-        let mut spans = compaction_indicator_spans(animation_frame, theme);
-        spans.push(Span::styled(
-            format!(" {}", state.t("runtime.compacting_context")),
-            footer_dim_style(theme),
-        ));
-        spans
-    } else {
-        let mut spans = state
-            .active_model_token_usage()
-            .map(|usage| {
-                token_budget_spans_with_cache_usage(usage, state.active_cache_sample(), theme)
-            })
-            .unwrap_or_default();
-        let graph = state.output_rate_graph();
-        if graph.has_rate() {
-            if !spans.is_empty() {
-                spans.push(Span::styled(sep, footer_dim_style(theme)));
-            }
-            spans.push(Span::styled("󰓅 ", footer_dim_style(theme)));
-            spans.extend(output_rate_graph_spans(graph, theme));
-            spans.push(Span::styled(" ", footer_dim_style(theme)));
-            let rate = graph.latest_sample().flatten().unwrap_or(0);
+    let status = match &view.activity {
+        FooterActivity::Compacting {
+            start_frame,
+            language,
+        } => {
+            let animation_frame = view.animation_frame.wrapping_sub(*start_frame);
+            let mut spans = compaction_indicator_spans(animation_frame, theme);
+            let translator = Translator::new(language.unwrap_or_else(system_language));
             spans.push(Span::styled(
-                format!("{rate}t/s"),
-                output_token_rate_style(rate, theme),
+                format!(" {}", translator.t("runtime.compacting_context")),
+                footer_dim_style(theme),
             ));
+            spans
         }
-        spans
+        FooterActivity::Usage {
+            tokens,
+            graph,
+            historian,
+        } => {
+            let mut spans = tokens
+                .map(|(usage, cache)| token_budget_spans_with_cache_usage(usage, cache, theme))
+                .unwrap_or_default();
+            if graph.has_rate() {
+                if !spans.is_empty() {
+                    spans.push(Span::styled(sep, footer_dim_style(theme)));
+                }
+                spans.push(Span::styled("󰓅 ", footer_dim_style(theme)));
+                spans.extend(output_rate_graph_spans(graph, theme));
+                spans.push(Span::styled(" ", footer_dim_style(theme)));
+                let rate = graph.latest_sample().flatten().unwrap_or(0);
+                spans.push(Span::styled(
+                    format!("{rate}t/s"),
+                    output_token_rate_style(rate, theme),
+                ));
+            }
+            if let Some(historian) = historian {
+                let (icon, color) = match historian {
+                    HistorianStatus::Running => ("󰁯 ", theme.accent),
+                    HistorianStatus::Failed => ("󰁯! ", theme.warning),
+                };
+                spans.insert(
+                    0,
+                    Span::styled(icon, Style::default().fg(color).bg(theme.root_bg)),
+                );
+            }
+            spans
+        }
     };
-    if state.active_compaction_animation_start_frame().is_none()
-        && let Some((session_id, running, failed)) = &state.historian_status
-        && state.session_id.as_ref() == Some(session_id)
-        && (*running || *failed)
-    {
-        status.insert(
-            0,
-            Span::styled(
-                if *failed { "󰁯! " } else { "󰁯 " },
-                Style::default()
-                    .fg(if *failed { theme.warning } else { theme.accent })
-                    .bg(theme.root_bg),
-            ),
-        );
-    }
     let status_width = spans_width(&status);
     if status_width > max_width {
         return truncate_spans_display_width(status, max_width);
@@ -133,7 +207,7 @@ fn footer_hint_spans(state: &TuiState, theme: Theme, max_width: usize) -> Vec<Sp
         } else {
             Default::default()
         }));
-    let metadata = footer_metadata_spans(state, theme, metadata_max_width);
+    let metadata = footer_metadata_spans(view, theme, metadata_max_width);
 
     let mut spans = metadata;
     if !status.is_empty() {
@@ -143,26 +217,28 @@ fn footer_hint_spans(state: &TuiState, theme: Theme, max_width: usize) -> Vec<Sp
         spans.extend(status);
     }
 
-    if !state.slash_panel_is_open() {
+    if !view.slash_panel_open {
         append_help_hint(&mut spans, theme, max_width);
     }
     spans
 }
 
-fn footer_metadata_spans(state: &TuiState, theme: Theme, max_width: usize) -> Vec<Span<'static>> {
+fn footer_metadata_spans<'a>(
+    view: &FooterView<'a>,
+    theme: Theme,
+    max_width: usize,
+) -> Vec<Span<'a>> {
     if max_width == 0 {
         return Vec::new();
     }
 
     let sep = theme.skin.separator_style.inline();
     let sep_width = display_width(sep);
-    let git = state
+    let git = view
         .git_branch
-        .as_deref()
-        .map(|branch| labeled_footer_value_spans(" ", branch, theme, usize::MAX));
-    let context = (!state.current_context_branch.is_empty()).then(|| {
-        labeled_footer_value_spans("󰙅 ", &state.current_context_branch, theme, usize::MAX)
-    });
+        .map(|branch| labeled_footer_value_spans(" ", branch, theme));
+    let context = (!view.context_branch.is_empty())
+        .then(|| labeled_footer_value_spans("󰙅 ", view.context_branch, theme));
 
     match (git, context) {
         (Some(git), Some(context)) => {
@@ -200,22 +276,18 @@ fn footer_metadata_spans(state: &TuiState, theme: Theme, max_width: usize) -> Ve
     }
 }
 
-fn labeled_footer_value_spans(
+fn labeled_footer_value_spans<'a>(
     label: &'static str,
-    value: &str,
+    value: &'a str,
     theme: Theme,
-    max_width: usize,
-) -> Vec<Span<'static>> {
-    truncate_spans_display_width(
-        vec![
-            Span::styled(label, footer_dim_style(theme)),
-            Span::styled(value.to_string(), footer_value_style(theme)),
-        ],
-        max_width,
-    )
+) -> Vec<Span<'a>> {
+    vec![
+        Span::styled(label, footer_dim_style(theme)),
+        Span::styled(value, footer_value_style(theme)),
+    ]
 }
 
-fn append_help_hint(spans: &mut Vec<Span<'static>>, theme: Theme, max_width: usize) {
+fn append_help_hint(spans: &mut Vec<Span<'_>>, theme: Theme, max_width: usize) {
     let sep = theme.skin.separator_style.inline();
     let current_width = spans_width(spans);
     let separator_width = usize::from(!spans.is_empty()) * display_width(sep);
@@ -241,11 +313,14 @@ fn append_help_hint(spans: &mut Vec<Span<'static>>, theme: Theme, max_width: usi
     spans.extend(help);
 }
 
-fn spans_width(spans: &[Span<'static>]) -> usize {
-    Line::from(spans.to_vec()).width()
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans
+        .iter()
+        .map(|span| display_width(span.content.as_ref()))
+        .sum()
 }
 
-fn truncate_spans_display_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
+fn truncate_spans_display_width(spans: Vec<Span<'_>>, max_width: usize) -> Vec<Span<'_>> {
     let mut remaining = max_width;
     let mut truncated = Vec::new();
 
@@ -273,15 +348,12 @@ fn truncate_spans_display_width(spans: Vec<Span<'static>>, max_width: usize) -> 
 }
 
 #[cfg(test)]
-fn token_budget_spans(
-    usage: &crate::frontend::tui::state::ModelTokenUsage,
-    theme: Theme,
-) -> Vec<Span<'static>> {
+fn token_budget_spans(usage: &ModelTokenUsage, theme: Theme) -> Vec<Span<'static>> {
     token_budget_spans_with_cache_usage(usage, usage.cache_sample(), theme)
 }
 
 fn token_budget_spans_with_cache_usage(
-    usage: &crate::frontend::tui::state::ModelTokenUsage,
+    usage: &ModelTokenUsage,
     cache_sample: Option<CacheSample>,
     theme: Theme,
 ) -> Vec<Span<'static>> {
@@ -939,10 +1011,10 @@ fn phase_style(phase: AppPhase, theme: Theme) -> Style {
     }
 }
 
-fn phase_indicator_spans(state: &TuiState, theme: Theme) -> Vec<Span<'static>> {
-    let phase = state.active_phase();
+fn footer_status_spans(view: &FooterView<'_>, theme: Theme) -> Vec<Span<'static>> {
+    let phase = view.phase;
     match phase {
-        AppPhase::Running => scanner_frame_spans(state.status_spinner_frame, theme),
+        AppPhase::Running => scanner_frame_spans(view.animation_frame, theme),
         AppPhase::Idle | AppPhase::Editing | AppPhase::Completed => {
             vec![Span::styled("◆", phase_style(phase, theme))]
         }
@@ -950,10 +1022,6 @@ fn phase_indicator_spans(state: &TuiState, theme: Theme) -> Vec<Span<'static>> {
         AppPhase::Error => vec![Span::styled("◆", phase_style(phase, theme))],
         AppPhase::Quitting => vec![Span::styled("◇", phase_style(phase, theme))],
     }
-}
-
-fn footer_status_spans(state: &TuiState, theme: Theme) -> Vec<Span<'static>> {
-    phase_indicator_spans(state, theme)
 }
 
 fn scanner_frame_spans(frame: usize, theme: Theme) -> Vec<Span<'static>> {

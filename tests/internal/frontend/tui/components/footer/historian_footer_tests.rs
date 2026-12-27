@@ -1,6 +1,6 @@
 use super::*;
 fn text(state: &TuiState) -> String {
-    footer_hint_spans(state, crate::frontend::tui::Theme::dark(), 80)
+    footer_hint_spans(&FooterView::from(state), Theme::dark(), 80)
         .iter()
         .map(|s| s.content.as_ref())
         .collect()

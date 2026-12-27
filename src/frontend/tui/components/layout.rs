@@ -1,8 +1,36 @@
 use ratatui::layout::Rect;
 
-use crate::frontend::tui::{state::TuiState, surface};
+use crate::frontend::tui::surface;
 
-use super::slash_panel;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarSide {
+    Left,
+    #[default]
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StatusPosition {
+    Top,
+    #[default]
+    Bottom,
+}
+
+impl StatusPosition {
+    pub fn split(self, area: Rect) -> (Rect, Rect) {
+        let mut body = area;
+        body.height = area.height.saturating_sub(1);
+        let mut status = Rect {
+            height: area.height.min(1),
+            ..area
+        };
+        match self {
+            Self::Top => body.y = status.bottom(),
+            Self::Bottom => status.y = body.bottom(),
+        }
+        (body, status)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WorkspaceLayoutMetrics {
@@ -21,7 +49,7 @@ pub struct SidebarLayout {
     pub overlay: bool,
 }
 
-pub fn split_sidebar_layout(area: Rect, visible: bool) -> SidebarLayout {
+pub fn split_sidebar_layout(area: Rect, visible: bool, side: SidebarSide) -> SidebarLayout {
     if !visible || area.width == 0 || area.height == 0 {
         return SidebarLayout {
             main: area,
@@ -30,29 +58,24 @@ pub fn split_sidebar_layout(area: Rect, visible: bool) -> SidebarLayout {
         };
     }
 
-    let sidebar_width = SIDEBAR_WIDTH.min(area.width);
-    if area.width > 120 {
-        SidebarLayout {
-            main: Rect::new(area.x, area.y, area.width - sidebar_width, area.height),
-            sidebar: Some(Rect::new(
-                area.right().saturating_sub(sidebar_width),
-                area.y,
-                sidebar_width,
-                area.height,
-            )),
-            overlay: false,
+    let width = SIDEBAR_WIDTH.min(area.width);
+    let x = match side {
+        SidebarSide::Left => area.x,
+        SidebarSide::Right => area.right().saturating_sub(width),
+    };
+    let sidebar = Rect { x, width, ..area };
+    let overlay = area.width <= 120;
+    let mut main = area;
+    if !overlay {
+        main.width -= width;
+        if side == SidebarSide::Left {
+            main.x = sidebar.right();
         }
-    } else {
-        SidebarLayout {
-            main: area,
-            sidebar: Some(Rect::new(
-                area.right().saturating_sub(sidebar_width),
-                area.y,
-                sidebar_width,
-                area.height,
-            )),
-            overlay: true,
-        }
+    }
+    SidebarLayout {
+        main,
+        sidebar: Some(sidebar),
+        overlay,
     }
 }
 
@@ -67,10 +90,6 @@ pub fn workspace_area(area: Rect) -> Rect {
         area.width.saturating_sub(surface::OUTER_PAD_X * 2),
         area.height.saturating_sub(surface::SESSION_PAD_BOTTOM),
     )
-}
-
-pub fn slash_panel_height(state: &TuiState) -> u16 {
-    slash_panel::slash_panel_reserved_height(state)
 }
 
 fn gap_height(height: u16) -> u16 {
@@ -96,8 +115,13 @@ pub fn workspace_metrics(
     }
 }
 
-pub fn split_workspace_layout(area: Rect, metrics: WorkspaceLayoutMetrics) -> [Rect; 5] {
-    let mut y = area.y;
+pub fn split_workspace_layout(
+    area: Rect,
+    metrics: WorkspaceLayoutMetrics,
+    position: StatusPosition,
+) -> [Rect; 5] {
+    let (body, status) = position.split(area);
+    let mut y = body.y;
     let mut next = |height: u16| {
         let rect = Rect::new(area.x, y, area.width, height);
         y = y.saturating_add(height);
@@ -108,7 +132,7 @@ pub fn split_workspace_layout(area: Rect, metrics: WorkspaceLayoutMetrics) -> [R
         next(gap_height(area.height)),
         next(metrics.slash_panel_height),
         next(metrics.composer_height),
-        next(u16::from(area.height > 0)),
+        status,
     ]
 }
 

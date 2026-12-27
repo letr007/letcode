@@ -296,7 +296,7 @@ letcode 把指令 markdown 载入 agent prompt：
 - 若不存在会写入捆绑主题：`tokyonight-night`、`matrix`、`tidy`、`github-dark`、`anthropic`、`github-light`、`gruvbox-light`、`catppuccin-latte`、`catppuccin-frappe`、`catppuccin-macchiato`、`catppuccin-mocha`、`tokyonight-storm`、`tokyonight-moon` 和 `tokyonight-day`（可修改，不会覆盖已有文件）。
 - TUI 用 `/theme` 选择，热重载会重新发现主题目录。
 
-`skin` 可选 `default`、`wireframe`、`tidy` 或 `left-sidebar`，默认 `default`。`palette` 引用内置主题或同目录主题的 id，默认 `dark`。只继承颜色，不继承布局。文件中的颜色和样式分别覆盖所选配色和骨架。引用不能成环。
+`skin` 默认 `default`。还可选 `wireframe`、`tidy`、`left-sidebar`（左侧栏）和 `top-status`（顶部状态栏）。`palette` 引用内置主题或同目录主题的 id，默认 `dark`。只继承颜色，不继承布局。文件中的颜色和样式分别覆盖所选配色和骨架。引用不能成环。
 
 例如，保存为 `themes/reading.toml`，用 `/theme reading` 选择。`[composer]` 和 `[sidebar]` 放在所有顶层字段之后。
 

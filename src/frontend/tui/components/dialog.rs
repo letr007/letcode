@@ -8,6 +8,7 @@ use ratatui::{
 
 use crate::frontend::tui::{
     components::{help_reader, picker, usage_stats},
+    i18n::Translator,
     measure::{display_width, wrapped_row_count},
     state::{DialogItem, DialogKind, DialogState, TuiState},
     theme::Theme,
@@ -21,55 +22,47 @@ pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, th
         picker::render_chatgpt(frame, state, area, theme);
         return;
     }
-    if state
-        .dialog()
-        .is_some_and(|dialog| dialog.kind == DialogKind::Help)
-    {
-        help_reader::render_help_reader(frame, state, area, theme);
-        return;
-    }
-    if state
-        .dialog()
-        .is_some_and(|dialog| dialog.kind == DialogKind::UsageStats)
-    {
-        usage_stats::render_usage_stats(frame, state, area, theme);
-        return;
-    }
-    let Some(dialog) = state.dialog().cloned() else {
+    let Some(dialog) = state.dialog() else {
         return;
     };
-
-    if dialog.kind == DialogKind::SessionRename {
-        render_rename_dialog(frame, state, area, theme, &dialog);
-        return;
-    }
-
-    if matches!(
-        dialog.kind,
+    match dialog.kind {
+        DialogKind::Help => help_reader::render_help_reader(frame, state, area, theme),
+        DialogKind::UsageStats => usage_stats::render_usage_stats(frame, state, area, theme),
+        DialogKind::SessionRename => {
+            render_rename_dialog(frame, &state.translator(), area, theme, dialog)
+        }
         DialogKind::ModelPicker
-            | DialogKind::AgentPicker
-            | DialogKind::ExpertModelPicker(_)
-            | DialogKind::SessionPicker
-            | DialogKind::ChildPicker
-            | DialogKind::HistoryTree
-            | DialogKind::ContextPicker
-            | DialogKind::PermissionPicker
-            | DialogKind::ReasoningPicker
-            | DialogKind::DisplayPicker
-            | DialogKind::ThemePicker
-            | DialogKind::FakePicker
-            | DialogKind::FastPicker
-            | DialogKind::McpPicker
-            | DialogKind::McpToolsPicker
-            | DialogKind::SkillPicker
-            | DialogKind::ConfigEditor
-            | DialogKind::LanguagePicker
-    ) {
-        picker::render_picker(frame, state, area, theme, &dialog);
-        return;
+        | DialogKind::AgentPicker
+        | DialogKind::ExpertModelPicker(_)
+        | DialogKind::SessionPicker
+        | DialogKind::ChildPicker
+        | DialogKind::HistoryTree
+        | DialogKind::ContextPicker
+        | DialogKind::PermissionPicker
+        | DialogKind::ReasoningPicker
+        | DialogKind::DisplayPicker
+        | DialogKind::ThemePicker
+        | DialogKind::FakePicker
+        | DialogKind::FastPicker
+        | DialogKind::McpPicker
+        | DialogKind::McpToolsPicker
+        | DialogKind::SkillPicker
+        | DialogKind::ConfigEditor
+        | DialogKind::LanguagePicker => picker::render_picker(frame, state, area, theme),
+        DialogKind::SessionDeleteConfirm => {
+            render_delete_confirmation(frame, &state.translator(), area, theme, dialog)
+        }
     }
+}
 
-    let dialog_area = centered_dialog_area(area, &dialog);
+fn render_delete_confirmation(
+    frame: &mut Frame<'_>,
+    translator: &Translator,
+    area: Rect,
+    theme: Theme,
+    dialog: &DialogState,
+) {
+    let dialog_area = centered_dialog_area(area, dialog);
     frame.render_widget(Clear, dialog_area);
     frame.render_widget(Block::default().style(theme.elevated_style()), dialog_area);
 
@@ -80,14 +73,14 @@ pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, th
 
     let mut lines = vec![
         Line::from(Span::styled(
-            dialog.title.clone(),
+            dialog.title.as_str(),
             dialog_title_style(theme),
         )),
         Line::default(),
     ];
     if let Some(description) = &dialog.description {
         lines.push(Line::from(Span::styled(
-            description.clone(),
+            description.as_str(),
             muted_style(theme),
         )));
         lines.push(Line::default());
@@ -102,26 +95,19 @@ pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, th
     }
 
     let sep = theme.skin.separator_style.bullet();
-    let footer = match &dialog.kind {
-        DialogKind::SessionDeleteConfirm => Line::from(vec![
-            Span::styled("Enter", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.confirm")), muted_style(theme)),
-            Span::styled(sep, muted_style(theme)),
-            Span::styled("Esc", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.cancel")), muted_style(theme)),
-        ]),
-        _ => Line::from(vec![
-            Span::styled("↑/↓", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.navigate")), muted_style(theme)),
-            Span::styled(sep, muted_style(theme)),
-            Span::styled("Enter", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.confirm")), muted_style(theme)),
-            Span::styled(sep, muted_style(theme)),
-            Span::styled("Esc", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.cancel")), muted_style(theme)),
-        ]),
-    };
-    lines.push(footer);
+    lines.push(Line::from(vec![
+        Span::styled("Enter", accent_style(theme)),
+        Span::styled(
+            format!(" {}", translator.t("ui.confirm")),
+            muted_style(theme),
+        ),
+        Span::styled(sep, muted_style(theme)),
+        Span::styled("Esc", accent_style(theme)),
+        Span::styled(
+            format!(" {}", translator.t("ui.cancel")),
+            muted_style(theme),
+        ),
+    ]));
 
     frame.render_widget(
         Paragraph::new(lines)
@@ -135,28 +121,28 @@ pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, th
 
 fn render_rename_dialog(
     frame: &mut Frame<'_>,
-    state: &TuiState,
+    translator: &Translator,
     area: Rect,
     theme: Theme,
     dialog: &DialogState,
 ) {
     let query = if dialog.query.is_empty() {
         Line::from(Span::styled(
-            state.t("dialog.rename_placeholder"),
+            translator.t("dialog.rename_placeholder"),
             muted_style(theme),
         ))
     } else {
         Line::from(vec![
-            Span::styled(dialog.query.clone(), item_style(theme)),
+            Span::styled(dialog.query.as_str(), item_style(theme)),
             Span::styled("▌", accent_style(theme)),
         ])
     };
-    render_name_dialog(frame, state, area, theme, &dialog.title, query, None);
+    render_name_dialog(frame, translator, area, theme, &dialog.title, query, None);
 }
 
 pub(super) fn render_name_dialog(
     frame: &mut Frame<'_>,
-    state: &TuiState,
+    translator: &Translator,
     area: Rect,
     theme: Theme,
     title: &str,
@@ -181,7 +167,7 @@ pub(super) fn render_name_dialog(
         return;
     }
 
-    let mut lines = vec![Line::styled(title.to_owned(), dialog_title_style(theme))];
+    let mut lines = vec![Line::styled(title, dialog_title_style(theme))];
     if inner.height >= 5 {
         lines.push(Line::default())
     }
@@ -202,10 +188,13 @@ pub(super) fn render_name_dialog(
     }
     let footer = Line::from(vec![
         Span::styled("Enter", accent_style(theme)),
-        Span::styled(format!(" {}", state.t(next)), muted_style(theme)),
+        Span::styled(format!(" {}", translator.t(next)), muted_style(theme)),
         Span::styled(theme.skin.separator_style.wide(), muted_style(theme)),
         Span::styled("Esc", accent_style(theme)),
-        Span::styled(format!(" {}", state.t("ui.cancel")), muted_style(theme)),
+        Span::styled(
+            format!(" {}", translator.t("ui.cancel")),
+            muted_style(theme),
+        ),
     ]);
     frame.render_widget(
         Paragraph::new(lines).wrap(Wrap { trim: false }),
@@ -231,12 +220,14 @@ fn centered_dialog_area(area: Rect, dialog: &DialogState) -> Rect {
         .items
         .iter()
         .map(|item| {
-            let text = item
+            let with_detail = item
                 .detail
                 .as_ref()
-                .map(|detail| format!("{} · {detail}", item.label))
-                .unwrap_or_else(|| item.label.clone());
-            text.lines()
+                .map(|detail| format!("{} · {detail}", item.label));
+            with_detail
+                .as_deref()
+                .unwrap_or(&item.label)
+                .lines()
                 .map(|line| wrapped_row_count(line, 68).max(1))
                 .sum::<usize>() as u16
         })
@@ -274,7 +265,7 @@ fn item_width(item: &DialogItem) -> usize {
             .unwrap_or(0)
 }
 
-fn render_item_line(item: &DialogItem, selected: bool, theme: Theme) -> Line<'static> {
+fn render_item_line(item: &DialogItem, selected: bool, theme: Theme) -> Line<'_> {
     let marker = if selected { "› " } else { "  " };
     let selected_style = theme.selection_style();
     let mut spans = vec![Span::styled(
@@ -287,7 +278,7 @@ fn render_item_line(item: &DialogItem, selected: bool, theme: Theme) -> Line<'st
     )];
 
     spans.push(Span::styled(
-        item.label.clone(),
+        item.label.as_str(),
         if selected {
             selected_item_style(theme)
         } else {
@@ -305,7 +296,7 @@ fn render_item_line(item: &DialogItem, selected: bool, theme: Theme) -> Line<'st
             theme.skin.separator_style.inline(),
             detail_style,
         ));
-        spans.push(Span::styled(detail.clone(), detail_style));
+        spans.push(Span::styled(detail.as_str(), detail_style));
     }
 
     Line::from(spans)
@@ -336,3 +327,7 @@ fn accent_style(theme: Theme) -> Style {
         .bg(theme.elevated_bg)
         .add_modifier(Modifier::BOLD)
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/internal/frontend/tui/components/dialog/dialog_tests.rs"]
+mod tests;

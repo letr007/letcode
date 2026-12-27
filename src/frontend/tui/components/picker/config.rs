@@ -3,14 +3,14 @@ use crate::frontend::tui::state::ConfigPanel;
 
 pub(super) fn render_provider_name(
     frame: &mut Frame<'_>,
-    state: &TuiState,
+    translator: &Translator,
     area: Rect,
     theme: Theme,
     dialog: &DialogState,
     edit: &ConfigEditState,
 ) {
     let query = if edit.buffer.is_empty() {
-        Line::styled(state.t("config.provider_example"), muted_style(theme))
+        Line::styled(translator.t("config.provider_example"), muted_style(theme))
     } else {
         Line::styled(
             config_edit_text(edit, area.width.saturating_sub(8).min(54) as usize),
@@ -18,15 +18,18 @@ pub(super) fn render_provider_name(
         )
     };
     let hint = match &dialog.config_error {
-        Some(error) => Line::styled(error.clone(), theme.error_style()),
-        None => Line::styled(state.t("config.provider_name_hint"), muted_style(theme)),
+        Some(error) => Line::styled(error.as_str(), theme.error_style()),
+        None => Line::styled(
+            translator.t("config.provider_name_hint"),
+            muted_style(theme),
+        ),
     };
     crate::frontend::tui::components::dialog::render_name_dialog(
         frame,
-        state,
+        translator,
         area,
         theme,
-        &state.t("config.add_provider"),
+        &translator.t("config.add_provider"),
         query,
         Some(hint),
     );

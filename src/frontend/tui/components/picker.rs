@@ -9,12 +9,14 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::frontend::tui::{
     components::tool_card::truncate_display_width,
+    i18n::Translator,
     measure::{display_width, wrap_text_to_width},
     state::{
         ConfigEditState, ConfigFieldRef, ConfigTab, DialogItem, DialogKind, DialogState,
         SessionPickerScope, TuiState,
     },
     theme::Theme,
+    timeline::ContextOpenDetailView,
 };
 
 const PICKER_MIN_WIDTH: u16 = 64;
@@ -39,6 +41,7 @@ pub(in crate::frontend::tui) fn render_chatgpt(
     theme: Theme,
 ) {
     let Some(view) = &state.chatgpt else { return };
+    let translator = state.translator();
     let panel = centered_picker_area(area);
     frame.render_widget(Clear, panel);
     frame.render_widget(Block::default().style(theme.elevated_style()), panel);
@@ -93,29 +96,30 @@ pub(in crate::frontend::tui) fn render_chatgpt(
     if !view.items.is_empty() {
         hints.extend([
             Span::styled("Enter", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.select")), muted_style(theme)),
+            Span::styled(
+                format!(" {}", translator.t("ui.select")),
+                muted_style(theme),
+            ),
             Span::styled(theme.skin.separator_style.wide(), muted_style(theme)),
         ]);
     }
     hints.extend([
         Span::styled("Esc", accent_style(theme)),
-        Span::styled(format!(" {}", state.t("ui.back")), muted_style(theme)),
+        Span::styled(format!(" {}", translator.t("ui.back")), muted_style(theme)),
     ]);
     frame.render_widget(Paragraph::new(Line::from(hints)), footer);
 }
 
-pub fn render_picker(
-    frame: &mut Frame<'_>,
-    state: &mut TuiState,
-    area: Rect,
-    theme: Theme,
-    dialog: &DialogState,
-) {
+pub(super) fn render_picker(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+    let Some(dialog) = state.dialog() else {
+        return;
+    };
+    let translator = state.translator();
     if dialog.kind == DialogKind::ConfigEditor
         && let Some(edit) = state.config_edit.as_ref()
         && matches!(&edit.field, ConfigFieldRef::NewEntry(table) if table == "providers")
     {
-        config::render_provider_name(frame, state, area, theme, dialog, edit);
+        config::render_provider_name(frame, &translator, area, theme, dialog, edit);
         return;
     }
     let picker_area = if dialog.kind == DialogKind::ConfigEditor {
@@ -169,21 +173,45 @@ pub fn render_picker(
             .saturating_sub(body.height as usize);
         let max_scroll = u16::try_from(max_scroll).unwrap_or(u16::MAX);
         let scroll = dialog.detail_scroll.min(max_scroll);
+        frame.render_widget(content.scroll((scroll, 0)), body);
         if let Some(active) = state.dialog_mut() {
             active.detail_scroll_max = max_scroll;
             active.detail_scroll = scroll;
         }
-        frame.render_widget(content.scroll((scroll, 0)), body);
         let hint = format!(
             "↑/↓ {}  ·  Esc {}",
-            state.t("ui.scroll"),
-            state.t("ui.back")
+            translator.t("ui.scroll"),
+            translator.t("ui.back")
         );
         frame.render_widget(Paragraph::new(hint).style(muted_style(theme)), footer);
         render_three_sided_frame(frame, picker_area, theme);
         return;
     }
 
+    if let Some(preview) = render_picker_list(frame, inner, theme, state, dialog, &translator) {
+        state.update_context_picker_detail_viewport(preview.width, preview.height);
+        if let Some(dialog) = state.dialog() {
+            render_context_preview(
+                frame,
+                preview,
+                theme,
+                &translator,
+                state.active_context_open_detail(),
+                dialog.detail_scroll,
+            );
+        }
+    }
+    render_three_sided_frame(frame, picker_area, theme);
+}
+
+fn render_picker_list(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    theme: Theme,
+    state: &TuiState,
+    dialog: &DialogState,
+    translator: &Translator,
+) -> Option<Rect> {
     render_header(
         frame,
         Rect::new(inner.x, inner.y, inner.width, 1),
@@ -211,8 +239,8 @@ pub fn render_picker(
                 frame,
                 Rect::new(inner.x, search_y, inner.width, 1),
                 theme,
-                state,
-                dialog,
+                translator,
+                &dialog.query,
             );
         }
 
@@ -224,8 +252,8 @@ pub fn render_picker(
                 frame,
                 Rect::new(inner.x, search_y, inner.width, 1),
                 theme,
-                state,
-                dialog,
+                translator,
+                &dialog.query,
             );
         }
 
@@ -248,9 +276,10 @@ pub fn render_picker(
 
     let body_height = footer_y.saturating_sub(body_y).saturating_sub(1);
     let body_area = Rect::new(inner.x, body_y, inner.width, body_height);
+    let mut preview = None;
     if body_height > 0 {
         if dialog.kind == DialogKind::ContextPicker {
-            render_context_picker_body(frame, body_area, theme, state, dialog);
+            preview = render_context_list(frame, body_area, theme, state, dialog);
         } else {
             render_picker_body(frame, body_area, theme, state, dialog);
         }
@@ -264,22 +293,22 @@ pub fn render_picker(
             dialog.kind,
             DialogKind::McpPicker | DialogKind::McpToolsPicker
         ) {
-            render_mcp_picker_footer(frame, footer_area, theme, state, dialog.kind.clone());
+            render_mcp_picker_footer(frame, footer_area, theme, translator, &dialog.kind);
         } else if matches!(dialog.kind, DialogKind::ExpertModelPicker(_)) {
-            render_expert_model_picker_footer(frame, footer_area, theme, state);
+            render_expert_model_picker_footer(frame, footer_area, theme, translator);
         } else if dialog.kind == DialogKind::SessionPicker {
-            render_session_picker_footer(frame, footer_area, theme, state, dialog);
+            render_session_picker_footer(frame, footer_area, theme, translator, dialog);
         } else if dialog.kind == DialogKind::HistoryTree {
             let mut hints = Vec::new();
             if let Some(item) = dialog.selected_item() {
                 if !item.detail_only {
-                    hints.push(format!("Enter {}", state.t("ui.navigate")));
+                    hints.push(format!("Enter {}", translator.t("ui.navigate")));
                 }
                 if item.history_detail.is_some() {
-                    hints.push(format!("→ {}", state.t("subagent.details")));
+                    hints.push(format!("→ {}", translator.t("subagent.details")));
                 }
             }
-            hints.push(format!("Esc {}", state.t("ui.close")));
+            hints.push(format!("Esc {}", translator.t("ui.close")));
             frame.render_widget(
                 Paragraph::new(hints.join("  ·  ")).style(muted_style(theme)),
                 footer_area,
@@ -289,7 +318,7 @@ pub fn render_picker(
         }
     }
 
-    render_three_sided_frame(frame, picker_area, theme);
+    preview
 }
 
 pub(super) fn render_three_sided_frame(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
@@ -351,7 +380,7 @@ fn picker_has_search(dialog: &DialogState) -> bool {
 
 fn render_description(frame: &mut Frame<'_>, area: Rect, theme: Theme, description: &str) {
     frame.render_widget(
-        Paragraph::new(description.to_string())
+        Paragraph::new(description)
             .style(theme.elevated_style())
             .wrap(Wrap { trim: true }),
         area,
@@ -361,7 +390,7 @@ fn render_description(frame: &mut Frame<'_>, area: Rect, theme: Theme, descripti
 pub(super) fn render_header(frame: &mut Frame<'_>, area: Rect, theme: Theme, title: &str) {
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            title.to_string(),
+            title,
             Style::default()
                 .fg(theme.text)
                 .bg(theme.elevated_bg)
@@ -389,13 +418,13 @@ fn render_search(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
-    state: &TuiState,
-    dialog: &DialogState,
+    translator: &Translator,
+    query: &str,
 ) {
-    let text = if dialog.query.is_empty() {
-        Span::styled(state.t("config.search_hint"), muted_style(theme))
+    let text = if query.is_empty() {
+        Span::styled(translator.t("config.search_hint"), muted_style(theme))
     } else {
-        Span::styled(dialog.query.clone(), item_style(theme))
+        Span::styled(query, item_style(theme))
     };
 
     frame.render_widget(
@@ -598,12 +627,12 @@ fn render_session_picker_footer(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
-    state: &TuiState,
+    translator: &Translator,
     dialog: &DialogState,
 ) {
     let target = match dialog.session_scope {
-        SessionPickerScope::Workspace => state.t("ui.session_scope_all"),
-        SessionPickerScope::All => state.t("ui.session_scope_this"),
+        SessionPickerScope::Workspace => translator.t("ui.session_scope_all"),
+        SessionPickerScope::All => translator.t("ui.session_scope_this"),
     };
     let sep = theme.skin.separator_style.wide();
     let spans = vec![
@@ -611,13 +640,19 @@ fn render_session_picker_footer(
         Span::styled(format!(" {target}"), muted_style(theme)),
         Span::styled(sep, muted_style(theme)),
         Span::styled("Enter", accent_style(theme)),
-        Span::styled(format!(" {}", state.t("ui.select")), muted_style(theme)),
+        Span::styled(
+            format!(" {}", translator.t("ui.select")),
+            muted_style(theme),
+        ),
         Span::styled(sep, muted_style(theme)),
         Span::styled("Ctrl-D", accent_style(theme)),
-        Span::styled(format!(" {}", state.t("ui.delete")), muted_style(theme)),
+        Span::styled(
+            format!(" {}", translator.t("ui.delete")),
+            muted_style(theme),
+        ),
         Span::styled(sep, muted_style(theme)),
         Span::styled("Esc", accent_style(theme)),
-        Span::styled(format!(" {}", state.t("ui.close")), muted_style(theme)),
+        Span::styled(format!(" {}", translator.t("ui.close")), muted_style(theme)),
     ];
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(theme.elevated_style()),
@@ -629,18 +664,24 @@ fn render_expert_model_picker_footer(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
-    state: &TuiState,
+    translator: &Translator,
 ) {
     let sep = theme.skin.separator_style.wide();
     let spans = vec![
         Span::styled("Space", accent_style(theme)),
-        Span::styled(format!(" {}", state.t("ui.toggle")), muted_style(theme)),
+        Span::styled(
+            format!(" {}", translator.t("ui.toggle")),
+            muted_style(theme),
+        ),
         Span::styled(sep, muted_style(theme)),
         Span::styled("Enter", accent_style(theme)),
-        Span::styled(format!(" {}", state.t("ui.confirm")), muted_style(theme)),
+        Span::styled(
+            format!(" {}", translator.t("ui.confirm")),
+            muted_style(theme),
+        ),
         Span::styled(sep, muted_style(theme)),
         Span::styled("Esc", accent_style(theme)),
-        Span::styled(format!(" {}", state.t("ui.back")), muted_style(theme)),
+        Span::styled(format!(" {}", translator.t("ui.back")), muted_style(theme)),
     ];
     frame.render_widget(
         Paragraph::new(Line::from(spans)).style(theme.elevated_style()),
@@ -652,24 +693,27 @@ fn render_mcp_picker_footer(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
-    state: &TuiState,
-    kind: DialogKind,
+    translator: &Translator,
+    kind: &DialogKind,
 ) {
     let sep = theme.skin.separator_style.wide();
     let spans = match kind {
         DialogKind::McpPicker => vec![
             Span::styled("Space", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.toggle")), muted_style(theme)),
+            Span::styled(
+                format!(" {}", translator.t("ui.toggle")),
+                muted_style(theme),
+            ),
             Span::styled(sep, muted_style(theme)),
             Span::styled("Enter", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.tools")), muted_style(theme)),
+            Span::styled(format!(" {}", translator.t("ui.tools")), muted_style(theme)),
             Span::styled(sep, muted_style(theme)),
             Span::styled("Esc", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.close")), muted_style(theme)),
+            Span::styled(format!(" {}", translator.t("ui.close")), muted_style(theme)),
         ],
         DialogKind::McpToolsPicker => vec![
             Span::styled("Esc", accent_style(theme)),
-            Span::styled(format!(" {}", state.t("ui.back")), muted_style(theme)),
+            Span::styled(format!(" {}", translator.t("ui.back")), muted_style(theme)),
         ],
         _ => unreachable!("MCP picker footer only renders MCP picker kinds"),
     };
@@ -679,17 +723,13 @@ fn render_mcp_picker_footer(
     );
 }
 
-fn render_context_picker_body(
+fn render_context_list(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
-    state: &mut TuiState,
+    state: &TuiState,
     dialog: &DialogState,
-) {
-    if area.is_empty() {
-        return;
-    }
-
+) -> Option<Rect> {
     let [list_area, gap_area, preview_area] = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -726,29 +766,19 @@ fn render_context_picker_body(
         );
     }
 
-    render_context_preview(frame, preview_area, theme, state, dialog);
+    (!preview_area.is_empty()).then_some(preview_area)
 }
 
 fn render_context_preview(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
-    state: &mut TuiState,
-    dialog: &DialogState,
+    translator: &Translator,
+    detail: Option<ContextOpenDetailView>,
+    detail_scroll: u16,
 ) {
-    if area.is_empty() {
-        return;
-    }
-
-    state.update_context_picker_detail_viewport(area.width, area.height);
-    let detail_scroll = state
-        .dialog()
-        .filter(|dialog| dialog.kind == DialogKind::ContextPicker)
-        .map(|dialog| dialog.detail_scroll.min(dialog.detail_scroll_max))
-        .unwrap_or_else(|| dialog.detail_scroll.min(dialog.detail_scroll_max));
-
     let mut lines = Vec::new();
-    if let Some(detail) = state.active_context_open_detail() {
+    if let Some(detail) = detail {
         lines.push(Line::from(Span::styled(
             detail.title,
             Style::default()
@@ -773,7 +803,7 @@ fn render_context_preview(
         }
     } else {
         lines.push(Line::from(Span::styled(
-            state.t("ui.no_detail"),
+            translator.t("ui.no_detail"),
             muted_style(theme),
         )));
     }
@@ -1029,12 +1059,12 @@ fn render_model_row(
         "  "
     };
     let mut spans = vec![Span::styled(marker, row_style)];
-    spans.push(Span::styled(item.label.clone(), row_style));
+    spans.push(Span::styled(item.label.as_str(), row_style));
 
     if let Some(detail) = &item.detail {
         spans.push(Span::styled(" ", row_style));
         spans.push(Span::styled(
-            detail.clone(),
+            detail.as_str(),
             if selected {
                 selected_muted_style(theme)
             } else {
@@ -1099,7 +1129,7 @@ fn render_agent_row(
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(marker, row_style),
-            Span::styled(item.label.clone(), row_style),
+            Span::styled(item.label.as_str(), row_style),
         ]))
         .style(row_style),
         Rect::new(content.x, content.y, content.width, 1),
@@ -1208,7 +1238,7 @@ fn render_session_row(
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(marker, row_style),
-            Span::styled(item.label.clone(), row_style),
+            Span::styled(item.label.as_str(), row_style),
         ]))
         .style(row_style),
         left_area,
