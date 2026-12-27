@@ -9,7 +9,7 @@ use super::prepare::ToolTarget;
 use super::{
     PreparedToolCall, ToolExecutionContext, ToolHandler, ToolOutputEmitter, ToolOutputStream,
     ToolParallelism, ToolPermissionClass, ToolResult, ToolScope, ToolSubagentCall, apply_patch,
-    classify_tool, code_analysis, command, config_validate, context_history, echo, fs, git,
+    classify_tool, clock, code_analysis, command, config_validate, context_history, echo, fs, git,
     question, search, tool_class, web_fetch, workflow,
 };
 use super::{ToolOrigin, ToolSpec};
@@ -70,6 +70,7 @@ impl ToolRegistry {
     pub(crate) fn for_workspace(workspace: Arc<Workspace>) -> Self {
         let mut registry = Self::empty(workspace);
         echo::register(&mut registry);
+        clock::register(&mut registry);
         question::register(&mut registry);
         workflow::register(&mut registry);
         context_history::register(&mut registry);

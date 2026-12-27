@@ -1,4 +1,5 @@
 use super::{Runtime, forward_title};
+use crate::configuration::SubmitWhileRunning;
 use crate::projection::user_content::UserMessageSubmission;
 use crate::session::engine::control::{
     ActiveSessionOperation, SessionEngineCommand, forward_queued_runner_events, rename_during_turn,
@@ -99,6 +100,8 @@ impl Runtime {
         let turn_updates = Mutex::new(TurnUpdates::default());
         let (boundaries, mut boundary_rx) = TurnBoundaries::channel(self.deliveries.has_pending());
         let interruptible = boundaries.clone();
+        let (sleep_wake, wake_rx) = tokio::sync::watch::channel(false);
+        self.agent.sleep_wake = Some(wake_rx);
         let (runner_event_tx, mut runner_event_rx) = SessionTransportEventSender::channel();
         let completion_events = Arc::new(Mutex::new(runner_event_tx.clone()));
         let runner = self
@@ -155,10 +158,6 @@ impl Runtime {
                     {
                         ActiveSessionOperation::Interrupted
                     }
-                    ActiveSessionOperation::Command(SessionEngineCommand::CancelPrompt(id)) => {
-                        self.commands.cancel_prompt(id, &self.events);
-                        continue;
-                    }
                     operation => operation,
                 };
                 match operation {
@@ -195,9 +194,10 @@ impl Runtime {
 
                         break Ok(End::Interrupted { request, shutdown });
                     }
-                    ActiveSessionOperation::RunnerEvent(SessionTransportEvent::Done) => {}
+                    ActiveSessionOperation::RunnerEvent(SessionTransportEvent::Done) => continue,
                     ActiveSessionOperation::RunnerEvent(event) => {
                         let _ = self.events.send(event);
+                        continue;
                     }
                     ActiveSessionOperation::Completed(Step::Boundary(request)) => {
                         request.respond(
@@ -219,6 +219,9 @@ impl Runtime {
                         break Ok(End::Finished(result.map(|_| ())));
                     }
                     ActiveSessionOperation::Command(command) => match command {
+                        SessionEngineCommand::CancelPrompt(id) => {
+                            self.commands.cancel_prompt(id, &self.events);
+                        }
                         SessionEngineCommand::RunShell { id, command, reply } => {
                             self.user_shells.accept(
                                 id,
@@ -297,8 +300,16 @@ impl Runtime {
                         command => self.commands.handle_active(command, &self.events),
                     },
                 }
+                // A completion or insert can arrive before the tool subscribes.
+                let pending = self.deliveries.has_pending()
+                    || (self.config.submit_while_running == SubmitWhileRunning::Insert
+                        && self.commands.input_waiting());
+                if *sleep_wake.borrow() != pending {
+                    sleep_wake.send_replace(pending);
+                }
             }
         };
+        self.agent.sleep_wake = None;
         {
             let mut events = completion_events
                 .lock()

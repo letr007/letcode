@@ -520,10 +520,14 @@ async fn serve_responses_stub(listener: tokio::net::TcpListener) {
 }
 
 fn stub_tool_call_sse() -> String {
+    stub_call_sse("test__hold", "{}")
+}
+
+fn stub_call_sse(name: &str, arguments: &str) -> String {
     [
-        json!({"type":"response.output_item.added","item":{"type":"function_call","id":"item-1","call_id":"call-1","name":"test__hold"}}),
-        json!({"type":"response.function_call_arguments.done","item_id":"item-1","arguments":"{}"}),
-        json!({"type":"response.output_item.done","item":{"type":"function_call","id":"item-1","call_id":"call-1","name":"test__hold","arguments":"{}"}}),
+        json!({"type":"response.output_item.added","item":{"type":"function_call","id":"item-1","call_id":"call-1","name":name}}),
+        json!({"type":"response.function_call_arguments.done","item_id":"item-1","arguments":arguments}),
+        json!({"type":"response.output_item.done","item":{"type":"function_call","id":"item-1","call_id":"call-1","name":name,"arguments":arguments}}),
         json!({"type":"response.completed","response":{"id":"resp-1","status":"completed","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}),
     ]
     .iter()
@@ -3442,7 +3446,7 @@ max_output_tokens = 4096
         .expect("background completion during an active turn timed out");
     }
 
-    fn finish_background_shell(ingress: &SessionEngineIngress) {
+    pub(super) fn finish_background_shell(ingress: &SessionEngineIngress) {
         use crate::tool::background::{ShellTerminal, ToolShellTasks};
         let tasks = ingress.handle().shell_tasks();
         let launch = tasks.reserve("sleep 1", None).unwrap();

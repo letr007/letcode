@@ -1158,6 +1158,20 @@ async fn attachments_prompt_dedup_and_settings_dispatch() {
             crate::session::SessionCommand::SetFastMode(Some(FastModeTier::Fast))
         ))
     ));
+    let patch = client
+        .patch(harness.instance_url("/v1/settings?session_id=sess-test-1"))
+        .bearer_auth(&harness.token)
+        .json(&json!({"reasoning_effort": "persistent"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch.status(), StatusCode::ACCEPTED);
+    assert!(matches!(
+        harness.engine.recv_control().await.unwrap(),
+        SessionEngineControl::Command(SessionEngineCommand::Request(
+            crate::session::SessionCommand::SetReasoningEffort(level)
+        )) if level.as_str() == "persistent"
+    ));
 }
 
 #[tokio::test]

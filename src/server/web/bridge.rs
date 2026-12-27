@@ -2636,6 +2636,7 @@ fn parse_reasoning_effort(raw: &str) -> Option<ModelReasoningEffort> {
         "high" => Some(ModelReasoningEffort::High),
         "xhigh" => Some(ModelReasoningEffort::Xhigh),
         "max" => Some(ModelReasoningEffort::Max),
+        "persistent" => Some(ModelReasoningEffort::Custom("persistent".into())),
         _ => None,
     }
 }

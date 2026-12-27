@@ -152,6 +152,18 @@ impl ResolvedProvider {
                     reason: error.to_string(),
                 })?;
             let generation = binding.generation_support().clone();
+            let persistent = model.generation.reasoning_effort.as_deref() == Some("persistent")
+                || model
+                    .generation
+                    .reasoning_efforts
+                    .iter()
+                    .any(|value| value == "persistent");
+            if persistent && binding.persistent_reasoning().is_none() {
+                return Err(RuntimeConfigError::InvalidValue {
+                    field: format!("providers.{name}.models.{model_name}.generation"),
+                    reason: "persistent reasoning is not supported by this protocol binding".into(),
+                });
+            }
             for (field, requested, supported) in [
                 (
                     "temperature",

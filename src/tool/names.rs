@@ -1,4 +1,5 @@
 pub const TOOL_UTIL_ECHO: &str = "util__echo";
+pub const TOOL_CLOCK_CURR_TIME: &str = "clock__curr_time";
 pub const TOOL_QUESTION: &str = "question";
 pub const TOOL_SKILL: &str = "skill";
 pub const TOOL_SKILL_RESOURCE_LIST: &str = "skill__resource_list";
@@ -19,6 +20,7 @@ pub const TOOL_SHELL_OUTPUT: &str = "shell__output";
 pub const TOOL_SHELL_WAIT: &str = "shell__wait";
 pub const TOOL_SHELL_CANCEL: &str = "shell__cancel";
 pub const TOOL_WORKFLOW_TODOS: &str = "workflow__todos";
+pub const TOOL_WORKFLOW_SLEEP: &str = "workflow__sleep";
 pub const TOOL_MEMORY_EDIT: &str = "memory__edit";
 pub const TOOL_MEMORY_READ: &str = "memory__read";
 pub const TOOL_CONTEXT_SEARCH: &str = "context__search";

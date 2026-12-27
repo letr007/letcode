@@ -875,10 +875,15 @@ fn resolve_model(
     };
     let model_effort = explicit_effort(&raw.generation);
     let provider_effort = explicit_effort(&defaults.generation);
-    let capabilities = raw
-        .capabilities
-        .overlay(defaults.capabilities.clone())
-        .resolve(metadata);
+    let declared = raw.capabilities.overlay(defaults.capabilities.clone());
+    let infer_reasoning =
+        !explicit_bool(declared.reasoning) && metadata.and_then(|m| m.reasoning).is_none();
+    let mut capabilities = declared.resolve(metadata);
+    let astra =
+        protocol == "responses" && matches!(lookup_key, "gpt-6.3-astra" | "openai/gpt-6.3-astra");
+    if astra && infer_reasoning {
+        capabilities.reasoning = true;
+    }
     let generation = raw.generation.overlay(defaults.generation.clone());
     let cache = raw.cache.overlay(defaults.cache.clone()).resolve();
     let (protocol_settings, async_tools) = raw
@@ -926,6 +931,14 @@ fn resolve_model(
             .filter(|_| automatic_effort)
             .map(|meta| meta.reasoning_efforts.clone())
             .unwrap_or_default();
+        if astra && automatic_effort {
+            if choices.is_empty() {
+                choices.extend(["low", "medium", "high", "xhigh", "max"].map(String::from));
+            }
+            if !choices.iter().any(|value| value == "persistent") {
+                choices.push("persistent".into());
+            }
+        }
         if !choices.is_empty()
             && let Some(effort) = &reasoning_effort
             && !choices.contains(effort)

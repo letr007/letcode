@@ -1367,6 +1367,7 @@ fn reasoning_effort_style(effort: &str, theme: Theme, bg: Color) -> Style {
         "high" => (theme.warning, false),
         "xhigh" => (mix_color(theme.warning, theme.error, 50), false),
         "max" | "ultra" => (theme.error, true),
+        "persistent" => (theme.accent, true),
         _ => (theme.muted_text, false),
     };
     let style = Style::default().fg(fg).bg(bg);

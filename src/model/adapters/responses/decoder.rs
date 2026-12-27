@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Deserialize, Serialize, Default)]
+#[derive(Debug, Deserialize, Default)]
 pub(super) struct ResponsesStreamEvent {
     #[serde(rename = "type", default)]
     pub(super) event_type: String,
@@ -26,15 +26,13 @@ pub(super) struct ResponsesStreamEvent {
     #[serde(default)]
     pub(super) summary_index: Option<u64>,
     #[serde(default)]
-    pub(super) item: Option<ResponsesStreamItem>,
+    item: Option<OutputItem>,
     #[serde(default)]
     pub(super) response: Option<ResponsesStreamResponse>,
     #[serde(default)]
     pub(super) arguments: Option<String>,
     #[serde(default)]
     pub(super) name: Option<String>,
-    #[serde(rename = "async", default)]
-    pub(super) async_call: Option<bool>,
     #[serde(default)]
     pub(super) error: Option<ResponsesError>,
     #[serde(default)]
@@ -73,6 +71,33 @@ pub(super) struct ResponsesStreamItem {
     pub(super) content: Vec<ResponsesSummaryBlock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) encrypted_content: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "Value")]
+struct OutputItem {
+    parsed: ResponsesStreamItem,
+    raw: Value,
+}
+
+impl TryFrom<Value> for OutputItem {
+    type Error = serde_json::Error;
+
+    fn try_from(raw: Value) -> Result<Self, Self::Error> {
+        let parsed = ResponsesStreamItem::deserialize(&raw)?;
+        Ok(Self { parsed, raw })
+    }
+}
+
+pub(super) fn is_timing_item(kind: &str) -> bool {
+    matches!(
+        kind,
+        "reasoning_deadline"
+            | "current_time_reminder"
+            | "clock_call"
+            | "clock_call_output"
+            | "configuration_update"
+    )
 }
 
 pub(super) struct ToolState {
@@ -230,7 +255,7 @@ impl ResponsesDecoder {
         }
         match event.event_type.as_str() {
             "response.output_item.added" => {
-                if let Some(item) = event.item {
+                if let Some(OutputItem { parsed: item, .. }) = event.item {
                     match item.item_type.as_str() {
                         "message" => {
                             if let Some(item_id) = item.id.or(event.item_id) {
@@ -239,6 +264,14 @@ impl ResponsesDecoder {
                                     item_id,
                                     phase: item.phase,
                                 });
+                            }
+                        }
+                        kind if self.flavor == ResponsesFlavor::Standard
+                            && is_timing_item(kind) =>
+                        {
+                            if let Some(item_id) = item.id.or(event.item_id) {
+                                self.reasoning.entry(item_id.clone()).or_default();
+                                output.push(ModelEvent::ReasoningStarted { item_id });
                             }
                         }
                         "reasoning" => {
@@ -392,10 +425,21 @@ impl ResponsesDecoder {
                 self.finalize_arguments(&id, event.name.as_deref(), arguments, output)?;
             }
             "response.output_item.done" => {
-                let item = event
+                let OutputItem { parsed: item, raw } = event
                     .item
                     .ok_or_else(|| decode_invalid("output item is required"))?;
                 match item.item_type.as_str() {
+                    kind if self.flavor == ResponsesFlavor::Standard && is_timing_item(kind) => {
+                        let id = item.id.or(event.item_id).unwrap_or_else(|| {
+                            format!(
+                                "{kind}:{}",
+                                event
+                                    .output_index
+                                    .unwrap_or(self.reasoning_done.len() as u64)
+                            )
+                        });
+                        self.finish_reasoning(id, String::new(), raw, output);
+                    }
                     "message" => {
                         if let Some(item_id) = item.id.or(event.item_id)
                             && self.messages.contains(&item_id)
@@ -450,7 +494,7 @@ impl ResponsesDecoder {
                             .id
                             .clone()
                             .ok_or_else(|| decode_invalid("reasoning item id is required"))?;
-                        self.emit_reasoning_done(id, item.text.clone(), Some(item), output)?;
+                        self.emit_reasoning_done(id, item, raw, output)?;
                     }
                     _ => {}
                 }
@@ -501,6 +545,18 @@ impl ResponsesDecoder {
                     .as_ref()
                     .and_then(|details| details.reason.as_deref())
                 {
+                    Some("reasoning_deadline_exceeded")
+                        if self.flavor == ResponsesFlavor::Standard =>
+                    {
+                        output.push(ModelEvent::Failure(
+                            ModelFailure::new(FailurePhase::Decode, FailureKind::Timeout)
+                                .with_code("reasoning_deadline_exceeded")
+                                .with_detail("Persistent reasoning deadline exceeded")
+                                .with_retry_hint(RetryHint::Never),
+                        ));
+                        self.terminal = true;
+                        return Ok(());
+                    }
                     Some("max_output_tokens") => TerminalStatus::Length,
                     Some("content_filter") => TerminalStatus::ContentFilter,
                     _ => TerminalStatus::Incomplete,
@@ -560,26 +616,18 @@ impl ResponsesDecoder {
     pub(super) fn emit_reasoning_done(
         &mut self,
         id: String,
-        delta: Option<String>,
-        item: Option<ResponsesStreamItem>,
+        item: ResponsesStreamItem,
+        mut payload: Value,
         output: &mut Vec<ModelEvent>,
     ) -> Result<(), ModelFailure> {
-        if self.reasoning_done.contains(&id) {
-            return Ok(());
-        }
-        if item.is_none() {
-            return Ok(());
-        }
-        self.reasoning_done.insert(id.clone());
-        let authoritative_text = item.as_ref().map(|item| {
-            item.summary
-                .iter()
-                .chain(item.content.iter())
-                .filter_map(|block| block.text.as_deref())
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        });
+        let authoritative_text = item
+            .summary
+            .iter()
+            .chain(item.content.iter())
+            .filter_map(|block| block.text.as_deref())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let component_text = self
             .reasoning_components
             .iter()
@@ -588,22 +636,32 @@ impl ResponsesDecoder {
             .filter(|text| !text.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
-        let text = authoritative_text
-            .filter(|text| !text.is_empty())
-            .or(delta.filter(|text| !text.is_empty()))
+        let text = (!authoritative_text.is_empty())
+            .then_some(authoritative_text)
+            .or_else(|| item.text.clone().filter(|text| !text.is_empty()))
             .or_else(|| (!component_text.is_empty()).then_some(component_text))
             .or_else(|| self.reasoning.remove(&id))
             .unwrap_or_default();
-        let payload = item
-            .as_ref()
-            .map(|value| serde_json::to_value(value).unwrap_or(Value::Null))
-            .unwrap_or_else(|| {
-                serde_json::json!({
-                    "type": "reasoning",
-                    "id": id,
-                    "content": [{"type": "reasoning_text", "text": text}]
-                })
-            });
+        if self.flavor == ResponsesFlavor::DeepSeek {
+            payload =
+                serde_json::to_value(item).map_err(|_| decode_invalid("invalid reasoning item"))?;
+        } else if payload.get("summary").is_none() {
+            payload["summary"] = Value::Array(Vec::new());
+        }
+        self.finish_reasoning(id, text, payload, output);
+        Ok(())
+    }
+
+    fn finish_reasoning(
+        &mut self,
+        id: String,
+        text: String,
+        payload: Value,
+        output: &mut Vec<ModelEvent>,
+    ) {
+        if !self.reasoning_done.insert(id.clone()) {
+            return;
+        }
         output.push(ModelEvent::ReasoningDone {
             item_id: id,
             text,
@@ -615,7 +673,6 @@ impl ResponsesDecoder {
             )),
             progress_update: false,
         });
-        Ok(())
     }
 
     pub(super) fn consume_json_response(
@@ -800,20 +857,21 @@ impl ResponsesDecoder {
 }
 
 fn json_output_item_events(item: &Value) -> Result<Vec<ResponsesStreamEvent>, ModelFailure> {
-    let item: ResponsesStreamItem = serde_json::from_value(item.clone()).map_err(|error| {
+    let item = OutputItem::try_from(item.clone()).map_err(|error| {
         ModelFailure::new(FailurePhase::Decode, FailureKind::MalformedResponse)
             .with_code("malformed_json_response")
             .with_detail(error.to_string())
     })?;
-    match item.item_type.as_str() {
+    match item.parsed.item_type.as_str() {
         "reasoning" | "function_call" | "web_search_call" => {}
+        kind if is_timing_item(kind) => {}
         "message" => {
             let mut events = vec![ResponsesStreamEvent {
                 event_type: "response.output_item.added".into(),
                 item: Some(item.clone()),
                 ..Default::default()
             }];
-            events.extend(item.content.iter().filter_map(|block| {
+            events.extend(item.parsed.content.iter().filter_map(|block| {
                 let (event_type, text) = match block.block_type.as_str() {
                     "output_text" => ("response.output_text.delta", block.text.as_ref()),
                     "refusal" => ("response.refusal.delta", block.refusal.as_ref()),
@@ -863,13 +921,9 @@ impl ModelStreamDecoder for ResponsesWebSocketDecoder {
         if event.event_type.is_empty() {
             return Err(decode_invalid("websocket event type is required"));
         }
-        let data = serde_json::to_string(&event).map_err(|error| {
-            ModelFailure::new(FailurePhase::Decode, FailureKind::Internal)
-                .with_code("websocket_event_serialization")
-                .with_detail(error.to_string())
-        })?;
-        let framed = format!("event: {}\ndata: {}\n\n", event.event_type, data);
-        self.inner.push(framed.as_bytes())
+        let mut output = Vec::new();
+        self.inner.consume_event(event, &mut output)?;
+        Ok(output)
     }
 
     fn finish(&mut self) -> Result<Vec<ModelEvent>, ModelFailure> {

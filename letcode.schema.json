@@ -699,7 +699,7 @@
         },
         "reasoning_effort": {
           "type": "string",
-          "description": "Reasoning level, auto, or omit. Auto inherits the provider setting, then uses the official model default when allowed by reasoning_efforts. Omit leaves the level unset."
+          "description": "Reasoning level, auto, or omit. Use persistent for native persistent reasoning on supported Responses models, including gpt-6.3-astra. Auto inherits the provider setting, then uses the official model default when allowed by reasoning_efforts. Omit leaves the level unset."
         },
         "reasoning_efforts": {
           "type": "array",

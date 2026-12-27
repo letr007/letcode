@@ -1,16 +1,97 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::time::Duration;
+use tokio::time::{Instant, sleep};
 
-use super::{ToolHandler, ToolRegistry};
+use super::{ToolExecutionContext, ToolHandler, ToolRegistry, args::required_string, names};
 
 const MAX_WORKFLOW_TODOS: usize = 100;
 const MAX_WORKFLOW_TODO_FIELD_CHARS: usize = 1_000;
+const MAX_SLEEP_SECONDS: u64 = 3600;
+const MAX_REASON_CHARS: usize = 200;
+
 struct WorkflowTodosTool;
+struct WorkflowSleepTool;
 
 pub(super) fn register(registry: &mut ToolRegistry) {
     registry.register(WorkflowTodosTool);
+    registry.register(WorkflowSleepTool);
+}
+
+#[async_trait]
+impl ToolHandler for WorkflowSleepTool {
+    fn name(&self) -> &'static str {
+        names::TOOL_WORKFLOW_SLEEP
+    }
+
+    fn description(&self) -> &'static str {
+        "Wait for a bounded time without polling. Pending user input or a background event can wake the wait early. Use shell__wait or agent__wait for a specific task."
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "seconds": {"type": "integer", "minimum": 1, "maximum": MAX_SLEEP_SECONDS},
+                "reason": {
+                    "type": "string", "minLength": 1, "maxLength": MAX_REASON_CHARS,
+                    "description": "Briefly explain what you are waiting for."
+                }
+            },
+            "required": ["seconds", "reason"],
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value) -> Result<Value> {
+        self.execute_with_context(args, ToolExecutionContext::default())
+            .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        args: Value,
+        context: ToolExecutionContext,
+    ) -> Result<Value> {
+        let seconds = args["seconds"]
+            .as_u64()
+            .context("seconds must be a positive integer")?;
+        ensure!(
+            (1..=MAX_SLEEP_SECONDS).contains(&seconds),
+            "seconds must be between 1 and {MAX_SLEEP_SECONDS}"
+        );
+        let reason = required_string(&args, "reason")?;
+        ensure!(
+            !reason.trim().is_empty() && reason.chars().count() <= MAX_REASON_CHARS,
+            "reason must be nonblank and at most {MAX_REASON_CHARS} characters"
+        );
+        ensure!(
+            args.as_object().is_some_and(|fields| fields.len() == 2),
+            "workflow__sleep accepts only seconds and reason"
+        );
+
+        let started = Instant::now();
+        let delay = sleep(Duration::from_secs(seconds));
+        let woken_early = if let Some(mut wake) = context.sleep_wake {
+            tokio::select! {
+                _ = delay => false,
+                signal = wake.wait_for(|&pending| pending) => {
+                    *signal.context("sleep wake channel closed")?
+                }
+            }
+        } else {
+            delay.await;
+            false
+        };
+        Ok(json!({
+            "seconds": seconds,
+            "reason": reason.trim(),
+            "woken_early": woken_early,
+            "elapsed_ms": started.elapsed().as_millis(),
+        }))
+    }
 }
 
 #[async_trait]

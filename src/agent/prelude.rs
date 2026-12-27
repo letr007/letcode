@@ -60,6 +60,18 @@ pub(super) fn runtime_context_message(
     }
 }
 
+pub(super) fn persistent_message(start: SystemTime) -> PromptMessage {
+    let deadline = start + std::time::Duration::from_secs(24 * 3600);
+    PromptMessage::developer_with_origin(
+        format!(
+            "<persistent_mode>\n持续推进用户授权的任务，直到完成并验证验收条件。结束前想一想，如果用户说“继续”，还有什么值得做？在范围内完成有实质价值的下一步，然后重新评估。不要为了耗尽时间增加无关工作。\n有进展时可以先汇报，再继续调用工具。跟进已启动的任务，优先等完成通知。只有等待外部事件且没有其他工作时才使用 workflow__sleep。可用 clock__curr_time 查看当前时间。需要用户决定、用户取消或工作完成时停止。原有权限和用户时限不变。\n工作窗口从 {} 开始，截止于 {}。满 12 小时后，下一次请求会刷新窗口。\n</persistent_mode>",
+            httpdate::fmt_http_date(start),
+            httpdate::fmt_http_date(deadline)
+        ),
+        PromptMessageOrigin::RuntimeClock,
+    )
+}
+
 fn runtime_context_message_from_parts(date: &str, timezone: &str) -> PromptMessage {
     PromptMessage::developer_with_origin(
         format!("运行时上下文：\n- 当前日期：{date}\n- 时区：{timezone}"),

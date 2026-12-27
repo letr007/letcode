@@ -2167,12 +2167,46 @@ fn error_and_process_issue_messages_follow_the_active_language() {
 }
 
 #[test]
+fn persistent_toggles_back_to_the_previous_confirmed_effort() {
+    let mut runtime = runtime();
+    let persistent = ModelReasoningEffort::Custom("persistent".into());
+    runtime.available_models[0]
+        .reasoning_efforts
+        .push(persistent.clone());
+
+    for (command, effort, label) in [
+        ("/reasoning high", ModelReasoningEffort::High, "high"),
+        ("/persistent", persistent.clone(), "persistent"),
+        ("/persistent", ModelReasoningEffort::High, "high"),
+        ("/think none", ModelReasoningEffort::None, "off"),
+        ("/persistent", persistent, "persistent"),
+        ("/persistent", ModelReasoningEffort::None, "off"),
+    ] {
+        let before = runtime.state().reasoning_effort_label.clone();
+        runtime.state_mut().set_input(command);
+        assert_eq!(
+            runtime.handle_input_action(InputAction::Submit).unwrap(),
+            Some(SessionCommand::SetReasoningEffort(effort.clone()))
+        );
+        assert_eq!(runtime.state().reasoning_effort_label, before);
+        runtime.apply_session_transport_event(SessionTransportEvent::ReasoningEffortChanged {
+            effort,
+        });
+        assert_eq!(
+            runtime.state().reasoning_effort_label.as_deref(),
+            Some(label)
+        );
+    }
+}
+
+#[test]
 fn invalid_settings_show_localized_choices_and_keep_the_session_open() {
     let mut runtime = runtime();
     runtime.state_mut().set_language(Some(Language::ZhCn));
     for (command, expected) in [
         ("/lang fr", "请输入 /lang zh-CN 或 /lang en"),
         ("/reasoning max", "模型 gpt-5.5 不支持推理强度 max"),
+        ("/persistent", "模型 gpt-5.5 不支持推理强度 persistent"),
     ] {
         runtime.state_mut().set_input(command);
         assert_eq!(

@@ -1911,6 +1911,9 @@ fn parse_repl_command(input: &str) -> ReplCommand {
         CommandIntent::ModelShow => ReplCommand::ModelShow,
         CommandIntent::AgentsShow => ReplCommand::AgentsShow,
         CommandIntent::ReasoningShow => ReplCommand::ReasoningShow,
+        CommandIntent::TogglePersistent => {
+            ReplCommand::Unsupported("cli.unsupported_command".into())
+        }
         CommandIntent::DisplayShow | CommandIntent::DisplaySet(_) => {
             ReplCommand::Unsupported("cli.unsupported_display".into())
         }
@@ -2171,7 +2174,7 @@ fn print_repl_help(t: &Translator) {
     println!("{}", t.t("cli.commands"));
     for command in command_metadata()
         .iter()
-        .filter(|command| command.visible_in_help)
+        .filter(|command| command.visible_in_help && command.name != "/persistent")
     {
         println!("  {:<24} {}", command.usage, t.t(command.description_key));
     }

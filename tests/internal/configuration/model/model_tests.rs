@@ -230,3 +230,76 @@ fn explicit_effort_choices_bound_the_automatic_default() {
     assert_eq!(route.generation_defaults.reasoning_effort, None);
     assert_eq!(route.generation_defaults.reasoning_efforts, ["low", "high"]);
 }
+
+#[test]
+fn persistent_reasoning_is_selected_by_model_and_protocol() {
+    let config = |model: &str, extra: &str| {
+        AppConfig::load_from_str_at_path(
+            Path::new("letcode.toml"),
+            &format!(
+                r#"
+config_version = 1
+[providers.gateway]
+base_url = "https://example.com/v1"
+api_key = "test-key"
+protocol = "responses"
+model = "{model}"
+{extra}
+"#
+            ),
+        )
+        .unwrap()
+    };
+    let astra = "gpt-6.3-astra";
+    for (name, settings, active) in [
+        (astra, "", true),
+        ("gpt-6-astra", "", false),
+        (astra, "generation.reasoning_efforts = [\"high\"]", false),
+        (astra, "capabilities.reasoning = false", false),
+    ] {
+        let loaded = config(name, settings);
+        let model = crate::agent::request_builder::ModelRequestMetadata::from(
+            &loaded.providers["gateway"].models[name],
+        );
+        assert_eq!(
+            model
+                .selectable_reasoning_efforts()
+                .iter()
+                .any(|v| v.as_str() == "persistent"),
+            active,
+            "{name} {settings}"
+        );
+        assert!(model.reasoning_effort.is_none());
+    }
+    let enabled = config(astra, "generation.reasoning_effort = \"persistent\"");
+    let route = enabled.runtime_catalog.route("gateway", astra).unwrap();
+    let model = crate::agent::request_builder::ModelRequestMetadata::from(
+        &enabled.providers["gateway"].models[astra],
+    );
+    let build = build_test_request(TestRequestBuilderInput {
+        model_id: astra,
+        model: model.clone(),
+        prelude: &[PromptMessage::system("Help")],
+        history: &[HistoryItem::UserMessage {
+            content: UserMessageContent::new("Hi", vec![]),
+        }],
+        tools: &[],
+        protected_start_index: 0,
+    })
+    .unwrap();
+    let request = model_request_from_prompt_plan(route, &model, &build.prompt_plan, &[]).unwrap();
+    let body: serde_json::Value =
+        serde_json::from_slice(&route.binding.prepare_request(&request).unwrap().body).unwrap();
+    assert_eq!(
+        body["reasoning"]["experimental"]["persistent"]["deadline"],
+        "24h"
+    );
+    assert!(body["reasoning"].get("effort").is_none());
+    assert!(
+        body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["type"] == "clock")
+    );
+}

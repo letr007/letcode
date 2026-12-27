@@ -79,6 +79,22 @@ fn fast_command_selects_a_service_tier() {
 }
 
 #[test]
+fn reasoning_commands_select_persistent_explicitly() {
+    for command in ["/reasoning persistent", "/think persistent"] {
+        assert_eq!(
+            parse_command(command),
+            Ok(CommandIntent::ReasoningSet(ModelReasoningEffort::Custom(
+                "persistent".into()
+            )))
+        );
+    }
+    assert_eq!(
+        parse_command("/persistent on"),
+        Err(CommandParseError::usage("/persistent"))
+    );
+}
+
+#[test]
 fn toggles_request_redaction() {
     assert_eq!(parse_command("/redact"), Ok(CommandIntent::ToggleRedact));
     assert_eq!(

@@ -468,6 +468,8 @@ fn is_internal_tool(tool: &str) -> bool {
             | names::TOOL_SKILL_RESOURCE_LIST
             | names::TOOL_SKILL_RESOURCE_READ
             | names::TOOL_MEMORY_READ
+            | names::TOOL_CLOCK_CURR_TIME
+            | names::TOOL_WORKFLOW_SLEEP
             | names::TOOL_WORKFLOW_TODOS
             | names::TOOL_AGENT_JOBS
             | names::TOOL_AGENT_STATUS

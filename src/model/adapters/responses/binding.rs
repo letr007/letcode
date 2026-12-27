@@ -148,6 +148,15 @@ impl ProtocolBinding for ResponsesBinding {
         ReplayScope::Profile
     }
 
+    fn persistent_reasoning(&self) -> Option<crate::model::PersistentReasoning> {
+        use crate::model::PersistentReasoning;
+        match self.profile {
+            ResponsesFlavor::Standard => Some(PersistentReasoning::Hosted),
+            ResponsesFlavor::ChatGpt => Some(PersistentReasoning::ClientClock),
+            ResponsesFlavor::DeepSeek => None,
+        }
+    }
+
     fn generation_support(&self) -> &GenerationSupport {
         &self.generation_support
     }

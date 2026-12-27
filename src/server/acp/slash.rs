@@ -29,7 +29,7 @@ const COMMANDS: [SlashCommand; 9] = [
     SlashCommand {
         name: "reasoning",
         description: "Set the reasoning effort of the model the session runs with",
-        hint: Some("off|none|minimal|low|medium|high|xhigh"),
+        hint: Some("off|none|minimal|low|medium|high|xhigh|max|persistent"),
     },
     SlashCommand {
         name: "compact",
@@ -112,7 +112,7 @@ pub(super) fn request(text: &str) -> SlashRequest {
             PermissionMode::parse(mode).map(SessionCommand::SetPermissionMode)
         }
         ("reasoning", Some(value), None) => match parse_reasoning_effort(value) {
-            ModelReasoningEffort::Custom(_) => None,
+            ModelReasoningEffort::Custom(ref name) if name != "persistent" => None,
             effort => Some(SessionCommand::SetReasoningEffort(effort)),
         },
         ("fast", Some(tier), None) if tier.eq_ignore_ascii_case("off") => {

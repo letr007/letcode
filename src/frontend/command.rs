@@ -182,6 +182,7 @@ pub enum CommandIntent {
     FastSet(Option<FastModeTier>),
     ReasoningShow,
     ReasoningSet(ModelReasoningEffort),
+    TogglePersistent,
     DisplayShow,
     DisplaySet(DisplayMode),
     ToolsShow,
@@ -247,6 +248,7 @@ impl CommandIntent {
             | Self::AgentsShow
             | Self::FastShow
             | Self::ReasoningShow
+            | Self::TogglePersistent
             | Self::DisplayShow
             | Self::DisplaySet(_)
             | Self::ToolsShow
@@ -427,10 +429,19 @@ const COMMANDS: &[CommandMetadata] = &[
         visible_in_summary: true,
     },
     CommandMetadata {
+        name: "/persistent",
+        insert_text: "/persistent",
+        description_key: "command.persistent",
+        usage: "/persistent",
+        visible_in_slash: true,
+        visible_in_help: true,
+        visible_in_summary: false,
+    },
+    CommandMetadata {
         name: "/reasoning",
         insert_text: "/reasoning ",
         description_key: "command.reasoning",
-        usage: "/reasoning <off|none|minimal|low|medium|high|xhigh>",
+        usage: "/reasoning <off|none|minimal|low|medium|high|xhigh|max|persistent>",
         visible_in_slash: true,
         visible_in_help: true,
         visible_in_summary: true,
@@ -439,7 +450,7 @@ const COMMANDS: &[CommandMetadata] = &[
         name: "/think",
         insert_text: "/think ",
         description_key: "command.reasoning",
-        usage: "/think <off|none|minimal|low|medium|high|xhigh>",
+        usage: "/think <off|none|minimal|low|medium|high|xhigh|max|persistent>",
         visible_in_slash: false,
         visible_in_help: true,
         visible_in_summary: false,
@@ -676,6 +687,9 @@ pub fn parse_command(input: &str) -> Result<CommandIntent, CommandParseError> {
         "/model" => parse_model(&parts),
         "/agents" => expect_no_extra_args(&parts, "/agents", CommandIntent::AgentsShow),
         "/fast" => parse_fast(&parts),
+        "/persistent" => {
+            expect_no_extra_args(&parts, "/persistent", CommandIntent::TogglePersistent)
+        }
         "/reasoning" | "/think" => parse_reasoning(&parts),
         "/display" => parse_display(&parts),
         "/tools" | "/tool-output" => parse_tools(&parts),
@@ -784,10 +798,10 @@ fn parse_reasoning(parts: &[&str]) -> Result<CommandIntent, CommandParseError> {
             )),
         },
         ["/reasoning", ..] => Err(CommandParseError::new(
-            "Usage: /reasoning <off|none|minimal|low|medium|high|xhigh|max>",
+            "Usage: /reasoning <off|none|minimal|low|medium|high|xhigh|max|persistent>",
         )),
         ["/think", ..] => Err(CommandParseError::new(
-            "Usage: /think <off|none|minimal|low|medium|high|xhigh|max>",
+            "Usage: /think <off|none|minimal|low|medium|high|xhigh|max|persistent>",
         )),
         _ => unreachable!(),
     }
@@ -957,6 +971,7 @@ pub fn parse_reasoning_effort(value: &str) -> Option<ModelReasoningEffort> {
         "high" => Some(ModelReasoningEffort::High),
         "xhigh" | "x-high" | "extra-high" => Some(ModelReasoningEffort::Xhigh),
         "max" => Some(ModelReasoningEffort::Max),
+        "persistent" => Some(ModelReasoningEffort::Custom("persistent".into())),
         _ => None,
     }
 }

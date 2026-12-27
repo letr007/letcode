@@ -10,12 +10,14 @@ use crate::projection::runtime_context::FrameVisibility;
 use crate::projection::user_content::UserMessageContent;
 use crate::tool::ToolSpec;
 use anyhow::{Result, ensure};
+use std::time::{Duration, SystemTime};
 
 #[cfg_attr(test, derive(Default))]
 pub(crate) struct AgentTurnContext {
     pub(super) prelude: Vec<PromptMessage>,
     pub(super) protected_start_index: usize,
     pub(super) active_epoch: Option<ActiveEpoch>,
+    pub(super) persistent_window: Option<SystemTime>,
 }
 
 impl AgentTurnContext {
@@ -35,7 +37,26 @@ impl AgentTurnContext {
             prelude: turn_prelude,
             protected_start_index,
             active_epoch: None,
+            persistent_window: None,
         })
+    }
+
+    pub(super) fn update_persistent_window(&mut self, client_clock: bool, now: SystemTime) {
+        const REFRESH: Duration = Duration::from_secs(12 * 3600);
+        if let Some(start) = self.persistent_window {
+            if client_clock && now.duration_since(start).unwrap_or_default() < REFRESH {
+                return;
+            }
+            self.prelude.pop();
+            self.persistent_window = None;
+        } else if !client_clock {
+            return;
+        }
+        if client_clock {
+            self.prelude.push(super::prelude::persistent_message(now));
+            self.persistent_window = Some(now);
+        }
+        self.active_epoch = None;
     }
 
     pub(super) fn preview(

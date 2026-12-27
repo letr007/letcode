@@ -883,6 +883,13 @@ where
     ) -> std::result::Result<ModelPreparedRequest<'route>, ModelFailure> {
         self.settled_tool_ids.clear();
         let route = &self.route;
+        let client_clock = route.binding.persistent_reasoning()
+            == Some(crate::model::PersistentReasoning::ClientClock)
+            && self
+                .agent
+                .reasoning_effort()
+                .is_some_and(|effort| effort.as_str() == "persistent");
+        turn.update_persistent_window(client_clock, std::time::SystemTime::now());
         let tools = self.agent.tool_definitions();
         let prepared =
             prepare_protocol_stream_request(self.agent, self.protocol, turn, &tools, self.on_event)

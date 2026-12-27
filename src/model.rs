@@ -45,8 +45,8 @@ pub use failure::{
 pub use fingerprint::*;
 pub use metadata::*;
 pub use protocol::{
-    GenerationSupport, ModelStreamDecoder, ProfileSettings, ProtocolAdapter, ProtocolBindInput,
-    ProtocolBinding, ProtocolSettings, RouteCapabilities,
+    GenerationSupport, ModelStreamDecoder, PersistentReasoning, ProfileSettings, ProtocolAdapter,
+    ProtocolBindInput, ProtocolBinding, ProtocolSettings, RouteCapabilities,
 };
 pub use registry::*;
 pub use request::*;

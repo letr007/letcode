@@ -9,7 +9,9 @@ use crate::model::{
     TerminalStatus, ToolDefinition, Verbosity,
 };
 use crate::model::{ControlSegmentKind, ModelMessage, ReplayProducer};
+use crate::model::{PersistentReasoning, ReasoningEffort};
 use serde_json::Value;
+use serde_json::json;
 
 #[test]
 fn responses_websocket_frame_uses_response_create_and_previous_response_id() {
@@ -891,4 +893,193 @@ fn responses_json_response_emits_output_items_in_order() {
             status: TerminalStatus::Completed
         })
     ));
+}
+
+fn persistent_request() -> ModelRequestInput {
+    let mut input = ModelRequestInput::new("gpt-responses", Vec::new());
+    input.generation.reasoning.effort = Some(ReasoningEffort::Custom("persistent".into()));
+    input.generation.summary = Some(ReasoningSummary::Auto);
+    input
+}
+
+#[test]
+fn persistent_requests_use_the_bound_clock_and_preserve_other_tools() {
+    let mut input = persistent_request();
+    let (capabilities, generation) = all_support();
+    let standard = binding("standard", capabilities, generation);
+    assert_eq!(
+        standard.persistent_reasoning(),
+        Some(PersistentReasoning::Hosted)
+    );
+    let request = standard.prepare_request(&input).unwrap();
+    let body: Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(
+        body["reasoning"],
+        json!({"summary":"auto", "experimental":{"persistent":{"deadline":"24h"}}})
+    );
+    assert_eq!(body["tools"], json!([{"type":"clock"}]));
+    assert_eq!(body["store"], false);
+    assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+
+    input.tools.push(ToolDefinition::new(
+        "lookup",
+        "lookup",
+        json!({"type":"object"}),
+    ));
+    let request = standard.prepare_request(&input).unwrap();
+    let frame: Value = serde_json::from_slice(
+        &standard
+            .websocket_frame(&request, Some("r1"), None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(frame["reasoning"], body["reasoning"]);
+    assert_eq!(frame["tools"][0]["name"], "lookup");
+    assert_eq!(frame["tools"][1], json!({"type":"clock"}));
+
+    let (capabilities, generation) = all_support();
+    let plan = binding("chatgpt", capabilities, generation);
+    assert_eq!(
+        plan.persistent_reasoning(),
+        Some(PersistentReasoning::ClientClock)
+    );
+    let body: Value = serde_json::from_slice(&plan.prepare_request(&input).unwrap().body).unwrap();
+    assert_eq!(
+        body["reasoning"],
+        json!({"summary":"auto", "effort":"disabled"})
+    );
+    assert_eq!(body["tools"][0]["tools"][0]["name"], "lookup");
+    assert!(
+        !body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["type"] == "clock")
+    );
+}
+
+#[test]
+fn persistent_timing_and_encrypted_reasoning_round_trip_in_output_order() {
+    let (capabilities, generation) = all_support();
+    let standard = binding("standard", capabilities, generation);
+    let items = json!([
+        {"type":"reasoning_deadline","id":"rd_1","deadline":"2026-12-08T14:00:00Z","reason":"activated"},
+        {"type":"current_time_reminder","id":"ctr_1","current_time":"2026-12-07T14:00:00Z"},
+        {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc","status":"completed","content":[]},
+        {"type":"clock_call","id":"cc_1","call_id":"same"},
+        {"type":"clock_call_output","id":"cco_1","call_id":"same","output":"2026-12-07T14:20:00Z"},
+        {"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}
+    ]);
+    for mode in [
+        ResponseMode::Json,
+        ResponseMode::Sse,
+        ResponseMode::WebSocket,
+    ] {
+        let mut decoder = standard.new_decoder(mode);
+        let mut events = Vec::new();
+        let response = json!({"status":"completed", "output":items});
+        if mode == ResponseMode::Json {
+            events.extend(decoder.push(response.to_string().as_bytes()).unwrap());
+        } else {
+            let mut push = |kind: &str, mut data: Value| {
+                data["type"] = json!(kind);
+                let bytes = if mode == ResponseMode::Sse {
+                    sse(kind, &data.to_string())
+                } else {
+                    data.to_string().into_bytes()
+                };
+                events.extend(decoder.push(&bytes).unwrap());
+            };
+            for (index, item) in items.as_array().unwrap().iter().enumerate() {
+                let data = json!({"output_index":index, "item":item});
+                push("response.output_item.added", data.clone());
+                push("response.output_item.done", data);
+            }
+            push("response.completed", json!({"response":response}));
+        }
+        events.extend(decoder.finish().unwrap());
+        let mut content = Vec::new();
+        for event in events {
+            match event {
+                ModelEvent::ReasoningDone {
+                    item_id,
+                    text,
+                    replay,
+                    progress_update,
+                } => {
+                    assert!(text.is_empty());
+                    content.push(ContentPart::Reasoning {
+                        item_id,
+                        text,
+                        replay,
+                        progress_update,
+                    });
+                }
+                ModelEvent::ToolStarted { .. }
+                | ModelEvent::ToolDone { .. }
+                | ModelEvent::HostedToolDone(_) => panic!("clock is server-owned"),
+                _ => {}
+            }
+        }
+        content.push(ContentPart::MessageBoundary {
+            item_id: "m1".into(),
+            phase: Some("final_answer".into()),
+        });
+        content.push(ContentPart::Text("finished".into()));
+        let mut input = persistent_request();
+        input.messages.push(ModelMessage {
+            role: MessageRole::Assistant,
+            content,
+        });
+        input
+            .messages
+            .push(ModelMessage::text(MessageRole::User, "next"));
+        input.message_origins = vec!["assistant".into(), "user".into()];
+        let request = standard.prepare_request(&input).unwrap();
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        let history = body["input"].as_array().unwrap();
+        let n = items.as_array().unwrap().len();
+        assert_eq!(history.len(), n + 2);
+        assert_eq!(history[..n], *items.as_array().unwrap());
+        assert_eq!(history[n]["phase"], "final_answer");
+        assert_eq!(history[n + 1]["role"], "user");
+        assert_eq!(request.prompt_unit_origins.len(), history.len());
+        input.generation.reasoning.effort = Some(ReasoningEffort::High);
+        let normal = standard.prepare_request(&input).unwrap();
+        let body: Value = serde_json::from_slice(&normal.body).unwrap();
+        assert_eq!(body["input"][0], items[2]);
+        assert_eq!(body["input"].as_array().unwrap().len(), 3);
+        assert_eq!(normal.prompt_unit_origins.len(), 3);
+    }
+}
+
+#[test]
+fn persistent_deadline_expiration_is_not_retryable() {
+    let (capabilities, generation) = all_support();
+    let standard = binding("standard", capabilities, generation);
+    let reason = "reasoning_deadline_exceeded";
+    let response = json!({"status":"incomplete","incomplete_details":{"reason":reason},"usage":{"output_tokens":7}});
+    let mut decoder = standard.new_decoder(ResponseMode::Sse);
+    let events = decoder
+        .push(&sse(
+            "response.incomplete",
+            &json!({"response":response}).to_string(),
+        ))
+        .unwrap();
+    decoder.finish().unwrap();
+    assert!(
+        matches!(events.first(), Some(ModelEvent::Usage(usage)) if usage.output_tokens == Some(7))
+    );
+    assert!(
+        matches!(events.last(), Some(ModelEvent::Failure(failure)) if failure.code.as_deref() == Some(reason) && failure.retry_hint == RetryHint::Never)
+    );
+    let error = standard
+        .decode_http_error(
+            400,
+            json!({"error":{"code":reason}}).to_string().as_bytes(),
+            RetryHint::Retryable,
+        )
+        .unwrap();
+    assert_eq!(error.code.as_deref(), Some(reason));
+    assert_eq!(error.retry_hint, RetryHint::Never);
 }

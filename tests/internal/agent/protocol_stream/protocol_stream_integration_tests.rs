@@ -1011,26 +1011,33 @@ async fn responses_message_phases_survive_history_replay() {
         let address = listener.local_addr().unwrap();
         let mut route = (*recovery_route()).clone();
         route.endpoint = format!("http://{address}/v1/responses");
+        route.capabilities.reasoning = true;
+        route.generation.reasoning = true;
         route.binding = ProtocolRegistry::builtins()
             .lookup_str("responses")
             .unwrap()
             .bind(route.bind_input().unwrap())
             .unwrap();
+        let deadline = json!({"type":"reasoning_deadline","id":"rd_1","deadline":"2026-12-08T14:00:00Z","reason":"activated"});
+        let clock = json!({"type":"current_time_reminder","id":"ct_1","current_time":"2026-12-07T14:20:00Z"});
         let first = json!({"type":"message","id":"m1","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Working."}]});
         let second = json!({"type":"message","id":"m2","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Done."}]});
         let body =
             if streaming {
                 [
+                json!({"type":"response.output_item.done","item":deadline}),
                 json!({"type":"response.output_item.added","item":{"type":"message","id":"m1"}}),
                 json!({"type":"response.output_text.delta","item_id":"m1","delta":"Working."}),
                 json!({"type":"response.output_item.done","item":first}),
+                json!({"type":"response.output_item.done","item":clock}),
                 json!({"type":"response.output_item.added","item":second}),
                 json!({"type":"response.output_text.delta","item_id":"m2","delta":"Done."}),
                 json!({"type":"response.output_item.done","item":second}),
                 json!({"type":"response.completed","response":{"status":"completed"}}),
             ].iter().map(|event| format!("data: {event}\n\n")).collect::<String>()
             } else {
-                json!({"id":"resp1","status":"completed","output":[first,second]}).to_string()
+                json!({"id":"resp1","status":"completed","output":[deadline,first,clock,second]})
+                    .to_string()
             };
         let server = tokio::spawn(async move {
             let app = axum::Router::new().route(
@@ -1069,13 +1076,18 @@ async fn responses_message_phases_survive_history_replay() {
         let item = HistoryItem::AssistantTurn { parts };
         let restored: HistoryItem =
             serde_json::from_slice(&serde_json::to_vec(&item).unwrap()).unwrap();
-        assert_eq!(restored.assistant_parts().len(), 4);
+        assert_eq!(restored.assistant_parts().len(), 6);
         let history = vec![
             HistoryItem::user("hello"),
             restored,
             HistoryItem::user("next"),
         ];
-        let metadata = ModelRequestMetadata::default();
+        let metadata = ModelRequestMetadata {
+            reasoning_effort: Some(crate::model::ModelReasoningEffort::Custom(
+                "persistent".into(),
+            )),
+            ..Default::default()
+        };
         let build = build_test_request(TestRequestBuilderInput {
             model_id: "model",
             model: metadata.clone(),
@@ -1098,6 +1110,8 @@ async fn responses_message_phases_survive_history_replay() {
             body["input"].as_array().unwrap().len()
                 + usize::from(body.get("instructions").is_some())
         );
+        assert_eq!(body["input"][1], deadline);
+        assert_eq!(body["input"][3], clock);
         let messages: Vec<_> = body["input"]
             .as_array()
             .unwrap()

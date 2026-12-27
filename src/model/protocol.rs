@@ -102,12 +102,21 @@ pub trait ProtocolAdapter: Send + Sync {
     fn bind(&self, input: ProtocolBindInput) -> Result<Arc<dyn ProtocolBinding>, ModelFailure>;
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersistentReasoning {
+    Hosted,
+    ClientClock,
+}
+
 /// Protocol-owned binding. Semantic requests are prepared at call time and are
 /// not stored in this route-bound object.
 pub trait ProtocolBinding: Send + Sync {
     fn binding_identity(&self) -> &BindingIdentity;
     fn replay_scope(&self) -> ReplayScope;
     fn generation_support(&self) -> &GenerationSupport;
+    fn persistent_reasoning(&self) -> Option<PersistentReasoning> {
+        None
+    }
     fn default_reasoning_efforts(&self, _model: &str) -> &'static [&'static str] {
         &["none", "minimal", "low", "medium", "high", "xhigh", "max"]
     }

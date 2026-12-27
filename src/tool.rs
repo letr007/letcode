@@ -3,6 +3,7 @@ mod args;
 pub(crate) mod background;
 mod bound_path;
 mod classification;
+mod clock;
 mod code_analysis;
 pub(crate) mod command;
 mod config_validate;

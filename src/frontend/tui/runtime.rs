@@ -241,6 +241,7 @@ pub struct TuiRuntime {
     current_turn_output_tokens: u64,
     output_rate_samples: Vec<OutputRateSample>,
     available_models: Vec<AvailableModel>,
+    effort_before_persistent: HashMap<String, ModelReasoningEffort>,
     available_experts: Vec<AvailableExpert>,
     branch_poller: BranchPoller,
     workspace_key: Option<String>,
@@ -302,6 +303,7 @@ impl TuiRuntime {
             current_turn_output_tokens: 0,
             output_rate_samples: Vec::new(),
             available_models,
+            effort_before_persistent: HashMap::new(),
             available_experts,
             branch_poller: BranchPoller::new(),
             workspace_key: None,
@@ -2630,6 +2632,7 @@ impl TuiRuntime {
                 | CommandIntent::FastShow
                 | CommandIntent::AgentsShow
                 | CommandIntent::ReasoningShow
+                | CommandIntent::TogglePersistent
                 | CommandIntent::DisplayShow
                 | CommandIntent::DisplaySet(_)
                 | CommandIntent::ToolsShow
@@ -2695,6 +2698,7 @@ impl TuiRuntime {
         if self.state.session_id.as_deref() == Some(id) {
             return;
         }
+        self.effort_before_persistent.clear();
         let input = self.state.take_composer();
         let history = std::mem::take(&mut self.input_history);
         if let Some(previous) = self.state.session_id.replace(id.to_owned()) {
@@ -2972,6 +2976,7 @@ impl TuiRuntime {
             }
             CommandIntent::AgentsShow => self.show_agents_dialog(),
             CommandIntent::ReasoningShow => self.show_reasoning_dialog(),
+            CommandIntent::TogglePersistent => Ok(Some(self.toggle_persistent_command())),
             CommandIntent::DisplayShow => self.show_display_dialog(),
             CommandIntent::DisplaySet(mode) => self.handle_display_command(mode),
             CommandIntent::ToolsShow | CommandIntent::ToolsSet(_) => {
@@ -3739,8 +3744,7 @@ impl TuiRuntime {
             }
             DialogKind::ReasoningPicker => {
                 self.state.close_dialog();
-                let effort = parse_reasoning_effort(&selected.id)
-                    .expect("reasoning picker items should use valid effort ids");
+                let effort = model_catalog::parse_catalog_reasoning_effort(&selected.id);
                 match self.set_reasoning_effort_command(effort) {
                     SubmittedCommand::LocalOnly => Ok(None),
                     SubmittedCommand::Runtime(command) => Ok(Some(command)),
@@ -3911,13 +3915,40 @@ impl TuiRuntime {
         SubmittedCommand::Runtime(SessionCommand::SetPermissionMode(mode))
     }
 
+    fn toggle_persistent_command(&mut self) -> SubmittedCommand {
+        let efforts = self.active_reasoning_efforts();
+        let persistent = ModelReasoningEffort::Custom("persistent".into());
+        let enabled = self
+            .current_reasoning_effort()
+            .is_some_and(|effort| effort.as_str() == persistent.as_str());
+        if !enabled || !efforts.iter().any(|e| e.as_str() == persistent.as_str()) {
+            return self.set_reasoning_effort_command(persistent);
+        }
+        let previous = self.effort_before_persistent.get(self.selected_model_id());
+        let Some(effort) = previous
+            .filter(|old| efforts.iter().any(|effort| effort.as_str() == old.as_str()))
+            .or_else(|| {
+                efforts
+                    .iter()
+                    .find(|effort| effort.as_str() != "persistent")
+            })
+        else {
+            self.push_command_notice(self.state.t("runtime.no_configurable_reasoning"));
+            return SubmittedCommand::LocalOnly;
+        };
+        SubmittedCommand::Runtime(SessionCommand::SetReasoningEffort(effort.clone()))
+    }
+
     fn set_reasoning_effort_command(&mut self, effort: ModelReasoningEffort) -> SubmittedCommand {
         let efforts = self.active_reasoning_efforts();
         if efforts.is_empty() {
             self.push_command_notice(self.state.t("runtime.no_configurable_reasoning"));
             return SubmittedCommand::LocalOnly;
         }
-        if !efforts.contains(&effort) {
+        if !efforts
+            .iter()
+            .any(|supported| supported.as_str() == effort.as_str())
+        {
             self.push_command_notice(self.state.t_fmt(
                 "runtime.reasoning_unsupported",
                 &[
@@ -3927,7 +3958,20 @@ impl TuiRuntime {
             ));
             return SubmittedCommand::LocalOnly;
         }
-        SubmittedCommand::Runtime(SessionCommand::SetReasoningEffort(effort))
+        SubmittedCommand::Runtime(self.reasoning_effort_command(effort))
+    }
+
+    fn reasoning_effort_command(&mut self, effort: ModelReasoningEffort) -> SessionCommand {
+        if effort.as_str() == "persistent" {
+            let current = self
+                .current_reasoning_effort()
+                .unwrap_or(ModelReasoningEffort::None);
+            if current.as_str() != "persistent" {
+                self.effort_before_persistent
+                    .insert(self.selected_model_id().to_owned(), current);
+            }
+        }
+        SessionCommand::SetReasoningEffort(effort)
     }
 
     fn cycle_reasoning_effort_command(&mut self) -> Option<SessionCommand> {
@@ -3936,7 +3980,7 @@ impl TuiRuntime {
             self.push_command_notice(self.state.t("runtime.no_configurable_reasoning"));
             return None;
         };
-        Some(SessionCommand::SetReasoningEffort(next))
+        Some(self.reasoning_effort_command(next))
     }
 
     fn active_reasoning_efforts(&self) -> Vec<ModelReasoningEffort> {
@@ -3954,12 +3998,11 @@ impl TuiRuntime {
             _ => None,
         });
         match pending.or_else(|| {
-            parse_reasoning_effort(
-                self.state
-                    .reasoning_effort_label
-                    .as_deref()
-                    .unwrap_or("off"),
-            )
+            self.state
+                .reasoning_effort_label
+                .as_deref()
+                .filter(|label| *label != "off")
+                .map(model_catalog::parse_catalog_reasoning_effort)
         }) {
             Some(ModelReasoningEffort::None) | None => None,
             Some(effort) => Some(effort),
@@ -4384,10 +4427,6 @@ fn composer_draft_for_submission(state: &TuiState, submission_id: Option<String>
     }
 }
 
-fn parse_reasoning_effort(value: &str) -> Option<ModelReasoningEffort> {
-    crate::frontend::command::parse_reasoning_effort(value)
-}
-
 fn reasoning_effort_config_label(effort: &ModelReasoningEffort) -> &str {
     effort.as_str()
 }
@@ -4428,6 +4467,9 @@ fn reasoning_dialog_items(efforts: &[ModelReasoningEffort]) -> Vec<DialogItem> {
                 ModelReasoningEffort::High => ("High", "Deeper reasoning budget"),
                 ModelReasoningEffort::Xhigh => ("XHigh", "Very deep reasoning budget"),
                 ModelReasoningEffort::Max => ("Max", "Provider-specific maximum reasoning budget"),
+                _ if effort.as_str() == "persistent" => {
+                    ("Persistent", "Keep working on long-running tasks")
+                }
                 ModelReasoningEffort::Custom(_) => {
                     (effort.as_str(), "Provider-specific reasoning budget")
                 }

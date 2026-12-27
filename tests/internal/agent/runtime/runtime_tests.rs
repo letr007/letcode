@@ -6011,3 +6011,29 @@ fn tool_execution_context_enables_tool_result_images_from_active_model_capabilit
     let disabled_ctx = agent.tool_execution_context_for("fs__read", false).unwrap();
     assert!(!disabled_ctx.allow_tool_result_images);
 }
+
+#[test]
+fn persistent_window_renews_on_demand_and_leaves_the_base_prelude_intact() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let start = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let mut turn = crate::agent::turn_context::AgentTurnContext::default();
+    turn.prelude
+        .push(crate::agent::request_builder::PromptMessage::system("base"));
+    let base = turn.prelude.clone();
+    turn.update_persistent_window(false, start);
+    assert_eq!(turn.prelude, base);
+    turn.update_persistent_window(true, start);
+    let initial = turn.prelude.clone();
+    assert!(initial[1].text.contains("Wed, 15 Nov 2023 22:13:20 GMT"));
+    turn.update_persistent_window(true, start + Duration::from_secs(43_199));
+    assert_eq!(turn.prelude, initial);
+    turn.update_persistent_window(true, start + Duration::from_secs(43_200));
+    assert_eq!(turn.prelude.len(), 2);
+    assert!(
+        turn.prelude[1]
+            .text
+            .contains("Thu, 16 Nov 2023 10:13:20 GMT")
+    );
+    turn.update_persistent_window(false, start + Duration::from_secs(43_201));
+    assert_eq!(turn.prelude, base);
+}

@@ -104,6 +104,7 @@ pub(crate) fn tool_class(name: &str) -> Option<ToolClass> {
     let spec = match name {
         // Read-only results that the read-only explorer may run.
         names::TOOL_SKILL
+        | names::TOOL_CLOCK_CURR_TIME
         | names::TOOL_FS_LIST
         | names::TOOL_FS_READ
         | names::TOOL_SEARCH_RG
@@ -153,7 +154,7 @@ pub(crate) fn tool_class(name: &str) -> Option<ToolClass> {
             explorer_allowed: false,
             effect: Effect::Read,
         },
-        names::TOOL_WORKFLOW_TODOS => ToolClass {
+        names::TOOL_WORKFLOW_TODOS | names::TOOL_WORKFLOW_SLEEP => ToolClass {
             permission: Permission::Preview,
             explorer_allowed: false,
             effect: Effect::WorkflowControl,

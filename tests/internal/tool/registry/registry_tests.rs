@@ -120,3 +120,21 @@ async fn scoped_tools_use_their_managers_history_and_artifacts() {
     assert!(parent.is_trusted_artifact_path(retained));
     assert!(!other.is_trusted_artifact_path(retained));
 }
+
+#[tokio::test]
+async fn clock_reports_the_same_utc_instant_in_both_formats() {
+    let tools = ToolRegistry::default_tools();
+    let result = tools.call("clock__curr_time", json!({})).await;
+    let data = result.data.unwrap();
+    let utc = httpdate::parse_http_date(data["utc"].as_str().unwrap()).unwrap();
+    let seconds = utc.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    assert_eq!(seconds, data["unix_ms"].as_u64().unwrap() / 1000);
+    assert_eq!(
+        tools.parallelism("clock__curr_time"),
+        ToolParallelism::Parallel
+    );
+    assert_eq!(
+        tools.parallelism("workflow__sleep"),
+        ToolParallelism::Exclusive
+    );
+}

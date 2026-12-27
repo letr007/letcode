@@ -87,6 +87,7 @@ pub struct Agent {
     subagent_path_scope: Option<Arc<SubagentPathScope>>,
     // Only the main session engine delivers background shell completions.
     pub(crate) shell_tasks: Option<Arc<dyn crate::tool::background::ToolShellTasks>>,
+    pub(crate) sleep_wake: Option<tokio::sync::watch::Receiver<bool>>,
     compaction_config: CompactionConfig,
     pub(crate) historian_fallback_to_main: bool,
     main_route: MainRoute,
@@ -227,6 +228,7 @@ impl AgentFactory {
             retry_config,
             tool_timeout_secs: parent.tool_timeout_secs,
             shell_tasks: None,
+            sleep_wake: None,
             turn: TurnRuntimeState::default(),
             redaction_enabled: parent.redaction_enabled,
             next_turn_id: 0,
@@ -446,6 +448,7 @@ impl Agent {
             retry_config: RetryConfig::default(),
             tool_timeout_secs: Some(60),
             shell_tasks: None,
+            sleep_wake: None,
             fake_client: None,
             fake_installation_id: crate::model::fake::synthetic_installation_id(),
             fake_config: crate::configuration::FakeConfig::default(),
@@ -1119,6 +1122,7 @@ impl Agent {
         context.allow_tool_result_images = active_meta.supports_input_images;
         context.allow_tool_result_pdf = active_meta.supports_input_pdf;
         context.shell_tasks = self.shell_tasks.clone();
+        context.sleep_wake = self.sleep_wake.clone();
         context.session_id = self.runtime_snapshot.session_id.clone();
         context.history_cursor = self.runtime_snapshot.session_id.as_ref().map(|session_id| {
             crate::projection::context_history::HistoryCursor {
@@ -1167,6 +1171,7 @@ impl Agent {
             retry_config: self.retry_config.clone(),
             tool_timeout_secs: self.tool_timeout_secs,
             shell_tasks: None,
+            sleep_wake: None,
             turn: TurnRuntimeState::default(),
             redaction_enabled: self.redaction_enabled,
             next_turn_id: 0,

@@ -1,6 +1,6 @@
 use crate::model::{
     ContentPart, ControlSegmentKind, FailureKind, FailurePhase, MessageRole, ModelFailure,
-    ModelMessage, ModelRequestInput,
+    ModelMessage, ModelRequestInput, PersistentReasoning, ProtocolBinding, ReasoningEffort,
 };
 
 use super::super::encoding::{base64_encode, omitted_file_notice, omitted_image_notice};
@@ -111,6 +111,10 @@ pub(super) enum ResponsesFunctionCallOutputContent {
 #[serde(untagged)]
 pub(super) enum ToolDefinition {
     Function(ResponsesTool),
+    Clock {
+        #[serde(rename = "type")]
+        kind: &'static str,
+    },
     WebSearch {
         #[serde(rename = "type")]
         kind: &'static str,
@@ -165,6 +169,8 @@ pub(super) struct ResponsesReasoning {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    experimental: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) summary: Option<&'static str>,
 }
 
@@ -172,6 +178,10 @@ pub(super) struct ResponsesReasoning {
 pub(super) struct ResponsesTextOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) verbosity: Option<&'static str>,
+}
+
+fn persistent_requested(input: &ModelRequestInput) -> bool {
+    matches!(&input.generation.reasoning.effort, Some(ReasoningEffort::Custom(value)) if value == "persistent")
 }
 
 impl ResponsesRequest {
@@ -199,8 +209,15 @@ impl ResponsesRequest {
                 }));
             }
         }
+        let persistent = if persistent_requested(input) {
+            Some(binding.persistent_reasoning().ok_or_else(|| {
+                unsupported("reasoning_effort", "persistent reasoning is unavailable")
+            })?)
+        } else {
+            None
+        };
         for message in &input.messages {
-            append_message(binding, message, &mut items)?;
+            append_message(binding, message, &mut items, persistent.is_some())?;
         }
 
         if !input.tools.is_empty() && !binding.capabilities.tools {
@@ -223,7 +240,7 @@ impl ResponsesRequest {
             .collect();
 
         let plan = binding.profile == ResponsesFlavor::ChatGpt;
-        let tools = if plan && !tools.is_empty() {
+        let mut tools = if plan && !tools.is_empty() {
             vec![
                 ToolDefinition::Namespace {
                     kind: "namespace",
@@ -298,8 +315,21 @@ impl ResponsesRequest {
         }
 
         let reasoning = if reasoning_requested {
+            let effort = generation.reasoning.effort.as_ref();
+            let (effort, experimental) = match persistent {
+                Some(PersistentReasoning::Hosted) => {
+                    tools.push(ToolDefinition::Clock { kind: "clock" });
+                    (
+                        None,
+                        Some(serde_json::json!({"persistent": {"deadline": "24h"}})),
+                    )
+                }
+                Some(PersistentReasoning::ClientClock) => (Some("disabled".into()), None),
+                None => (effort.map(reasoning_effort), None),
+            };
             Some(ResponsesReasoning {
-                effort: generation.reasoning.effort.as_ref().map(reasoning_effort),
+                effort,
+                experimental,
                 summary: generation.summary.map(reasoning_summary),
             })
         } else {
@@ -373,12 +403,13 @@ pub(super) fn responses_prompt_unit_origins(
             }),
     );
     for (message, origin) in input.messages.iter().zip(input.message_origins.iter()) {
-        let count = message_pieces(binding, message).map_or(0, |pieces| {
-            pieces
-                .iter()
-                .filter(|piece| !matches!(piece, MessagePiece::Boundary(_)))
-                .count()
-        });
+        let count =
+            message_pieces(binding, message, persistent_requested(input)).map_or(0, |pieces| {
+                pieces
+                    .iter()
+                    .filter(|piece| !matches!(piece, MessagePiece::Boundary(_)))
+                    .count()
+            });
         origins.extend(std::iter::repeat_n(vec![origin.clone()], count));
     }
     origins
@@ -388,6 +419,7 @@ pub(super) fn append_message(
     binding: &ResponsesBinding,
     message: &ModelMessage,
     items: &mut Vec<ResponsesInputItem>,
+    persistent: bool,
 ) -> Result<(), ModelFailure> {
     let role = match message.role {
         MessageRole::User => "user",
@@ -395,7 +427,7 @@ pub(super) fn append_message(
         MessageRole::Tool => "user",
     };
     let mut phase = None;
-    for piece in message_pieces(binding, message)? {
+    for piece in message_pieces(binding, message, persistent)? {
         match piece {
             MessagePiece::Boundary(value) => {
                 phase = if message.role == MessageRole::Assistant {
@@ -479,6 +511,7 @@ enum MessagePiece {
 fn message_pieces(
     binding: &ResponsesBinding,
     message: &ModelMessage,
+    persistent: bool,
 ) -> Result<Vec<MessagePiece>, ModelFailure> {
     let mut pieces = Vec::new();
     let mut visible = Vec::new();
@@ -550,7 +583,13 @@ fn message_pieces(
                     .as_ref()
                     .filter(|replay| binding.accepts_replay(replay))
                 {
-                    pieces.push(MessagePiece::Replay(replay.payload.clone()));
+                    if persistent
+                        || !replay.payload["type"]
+                            .as_str()
+                            .is_some_and(super::decoder::is_timing_item)
+                    {
+                        pieces.push(MessagePiece::Replay(replay.payload.clone()));
+                    }
                 } else if binding.profile == ResponsesFlavor::DeepSeek && !text.is_empty() {
                     pieces.push(MessagePiece::Reasoning {
                         item_id: item_id.clone(),

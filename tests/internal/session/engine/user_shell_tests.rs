@@ -298,6 +298,105 @@ max_output_tokens = 4096
 }
 
 #[tokio::test]
+async fn workflow_sleep_wakes_for_pending_work_but_interrupt_cancels_the_turn() {
+    use SessionTransportEvent as Event;
+
+    #[derive(Debug)]
+    enum Signal {
+        Insert,
+        Shell,
+        Child,
+        Interrupt,
+    }
+
+    for signal in [
+        Signal::Insert,
+        Signal::Shell,
+        Signal::Child,
+        Signal::Interrupt,
+    ] {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let arrived = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let mut h = harness(
+                FirstResponse::Held {
+                    body: Some(stub_call_sse(
+                        "workflow__sleep",
+                        r#"{"seconds":60,"reason":"waiting for work"}"#,
+                    )),
+                    arrived: arrived.clone(),
+                    release: release.clone(),
+                },
+                None,
+            )
+            .await;
+            h.ingress
+                .submit(SessionCommand::SubmitPrompt("wait".into()))
+                .unwrap();
+            arrived.notified().await;
+            if matches!(signal, Signal::Insert) {
+                h.ingress
+                    .submit(SessionCommand::SubmitPrompt("next".into()))
+                    .unwrap();
+            }
+            release.notify_one();
+            let outcome = loop {
+                match h.events.recv().await.unwrap() {
+                    Event::ToolStarted(tool) if tool.name == "workflow__sleep" => match signal {
+                        Signal::Insert => {}
+                        Signal::Shell => integration_tests::finish_background_shell(&h.ingress),
+                        Signal::Child => {
+                            let parent_session_id =
+                                h.transcript.lock().unwrap().session_id().to_owned();
+                            submit_background_completion(
+                                &h.ingress,
+                                SessionEngineCommand::BackgroundSubagentCompleted {
+                                    generation: None,
+                                    launch_revision: 0,
+                                    parent_session_id,
+                                    result: Ok(run_summary(
+                                        "run",
+                                        "child",
+                                        "explorer",
+                                        SubagentStatus::Completed,
+                                    )),
+                                },
+                            );
+                        }
+                        Signal::Interrupt => h.ingress.request_interrupt().unwrap(),
+                    },
+                    Event::TurnFinished { outcome } => break outcome,
+                    Event::Error(error) => panic!("{}", observed_error(&error)),
+                    _ => {}
+                }
+            };
+            h.ingress.shutdown().unwrap();
+            h.engine.join().await.unwrap();
+            h.stub.abort();
+            let recorder = h.transcript.lock().unwrap();
+            let mut events = recorder.records().iter().map(|record| &record.event);
+            if matches!(signal, Signal::Interrupt) {
+                assert_eq!(outcome, TurnOutcome::Interrupted);
+                assert!(
+                    events.any(|event| matches!(event, TranscriptEvent::ToolCallCancelled { .. }))
+                );
+            } else {
+                assert_eq!(outcome, TurnOutcome::Completed);
+                assert!(
+                    events.any(|event| matches!(event,
+                        TranscriptEvent::ToolCallFinished { ok: true, output, .. }
+                            if output.data.as_ref().unwrap()["woken_early"] == true
+                    )),
+                    "{signal:?}"
+                );
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("sleep did not respond to {signal:?}"));
+    }
+}
+
+#[tokio::test]
 async fn a_timed_out_tool_has_one_result_after_resume() {
     let mut h = configured_harness(
         FirstResponse::ToolCall,
