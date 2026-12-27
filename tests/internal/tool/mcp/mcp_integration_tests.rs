@@ -528,6 +528,36 @@ async fn remote_http_negotiates_protocol_before_sending_version_header() {
 }
 
 #[tokio::test]
+async fn remote_http_returns_matching_response_while_sse_stream_stays_open() {
+    use axum::response::sse::{Event, Sse};
+    use axum::{Json, Router, routing::post};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = McpRemoteServerConfig {
+        url: format!("http://{}/mcp", listener.local_addr().unwrap()),
+        headers: IndexMap::new(),
+        oauth: false,
+    };
+    let app = Router::new().route(
+        "/mcp",
+        post(|Json(request): Json<Value>| async move {
+            let messages = [
+                json!({"jsonrpc": "2.0", "id": 999, "result": {}}),
+                json!({"jsonrpc": "2.0", "id": request["id"], "method": "ping"}),
+                json!({"jsonrpc": "2.0", "id": request["id"], "result": {"tools": []}}),
+            ];
+            let events = stream::iter(messages).map(|msg| Event::default().json_data(msg));
+            Sse::new(events.chain(stream::pending()))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut session = RemoteMcpSession::new(&config, 5_000).unwrap();
+    let result = session.request("tools/list", json!({})).await;
+    server.abort();
+    assert_eq!(result.unwrap(), json!({"tools": []}));
+}
+
+#[tokio::test]
 #[ignore = "requires an explicitly supplied MCP_TEST_URL; only discovers tools"]
 async fn remote_http_live_tool_discovery() {
     let url = std::env::var("MCP_TEST_URL").expect("set MCP_TEST_URL to the test server");

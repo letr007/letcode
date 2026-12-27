@@ -19,6 +19,7 @@ pub(crate) use anthropic::AnthropicAdapter;
 pub(crate) use completions::CompletionsAdapter;
 pub(crate) use google::GoogleAdapter;
 pub(crate) use responses::ResponsesAdapter;
+pub(crate) use sse::IncrementalSseFramer;
 #[cfg(test)]
 pub(crate) use validation::PlaceholderAdapter;
 
