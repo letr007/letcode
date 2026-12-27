@@ -7,6 +7,30 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-27
+
+### Added
+
+- TUI 和 Web 支持登录 ChatGPT 账号并导入模型。登录后，模型可使用 OpenAI 联网搜索。
+- 在 TUI 和 Web 的 `/agents` 中可让专家跟随主代理模型。开启后，新建的专家会话都使用根会话当前的模型，已有会话保持原模型。
+- TUI 新增 Folio 手记主题，输入 `/theme folio` 即可切换。点击左栏标题可在任务摘要和会话详情之间切换。
+- TUI 侧栏开合时平滑过渡。拖动分隔线可调整宽度，松手后自动保存。拖到边缘可收起，从边缘拖回可展开，双击分隔线恢复默认宽度。
+
+### Changed
+
+- TUI 和 Web 的 `/display result` 在运行时展开文件差异，合并显示会话间的通信调用。回合成功后只显示本轮最后一条回答，失败、中断或没有回答时保留精简进度。
+- TUI 的 `/config` 支持分组浏览和添加服务商。按 `Ctrl+D` 预览配置差异，按 `Ctrl+S` 保存。
+- TUI 主题可用 `skin` 和 `palette` 分别指定布局和配色。新安装只随附 Folio 和 Tidy 两个主题文件，升级保留本地主题。
+- 模型请求失败时，界面会用当前语言说明原因并给出处理建议。
+
+### Fixed
+
+- 修复使用 ChatGPT 账号时，同一会话的多次请求难以复用提示缓存的问题。
+- TUI 在工具执行期间保留上次报告的缓存命中率，零命中时显示 `0.00%`。
+- 修复 TUI 空闲时切换推理强度导致输入框跳动的问题。
+- 修复窄终端下复杂 Mermaid 流程图退化为纯文本的问题。
+- 写入会话记录时，仍可及时取消后台 Shell 任务。
+
 ## [1.0.0] - 2026-12-26
 
 ### Breaking
@@ -992,7 +1016,8 @@
 - 运行时配置热重载；可选 Langfuse / OpenTelemetry 追踪
 - TUI 主题、工具输出展开、滚动条与 `/` 本地命令补全
 
-[Unreleased]: https://github.com/letr007/letcode/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/letr007/letcode/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/letr007/letcode/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/letr007/letcode/compare/v0.38.0...v1.0.0
 [0.38.0]: https://github.com/letr007/letcode/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/letr007/letcode/compare/v0.36.0...v0.37.0
