@@ -7,11 +7,12 @@ use ratatui::{
 };
 use serde_json::Value;
 
-use super::super::state::{ComposerTokenLabeler, PermissionChoice, TuiState};
-use super::{choice, picker};
+use super::{choice, layout, picker};
 use crate::frontend::tui::{
     measure::{display_width, wrap_text_to_width},
     presentation::provider_display_name,
+    render::question_full_row_count,
+    state::{COMPOSER_ATTACHMENT_MARKER, ComposerTokenLabeler, PermissionChoice, TuiState},
     surface,
     theme::{ComposerLayout, Theme},
     timeline::PermissionView,
@@ -78,6 +79,122 @@ pub(crate) fn composer_metrics(
     let row_count = composer_row_count(input, width).max(cursor.row.saturating_add(1));
 
     ComposerMetrics { row_count, cursor }
+}
+
+pub fn measure(state: &TuiState, workspace: Rect, theme: Theme) -> u16 {
+    let height = workspace.height;
+    let framed = theme.skin.frame_style.is_framed();
+    if let Some(question) = &state.pending_question {
+        let width = composer_textarea_width(workspace.width)
+            .saturating_sub(usize::from(framed))
+            .max(1);
+        let rows = question_full_row_count(question, width, &state.t("question.confirm"));
+        return question_height(height, rows, framed);
+    }
+
+    let with_frame =
+        |base: u16| (base + u16::from(framed && base > 0)).min(height.saturating_sub(1));
+    if state.pending_permission.is_some() {
+        return with_frame(approval_height(height));
+    }
+    if state.is_read_only_child_view() && state.input_buffer.is_empty() {
+        return with_frame(read_only_height(height));
+    }
+
+    let layout = theme.skin.composer_layout;
+    let mut base = input_height(state, workspace.width, height, layout);
+    if layout == ComposerLayout::Standard {
+        base = with_frame(base);
+    }
+    let queue = pending_queue_rows(state, workspace.width, layout);
+    let spare = layout::workspace_content_height(height).saturating_sub(base + 1);
+    base + (queue.len() as u16).min(spare)
+}
+
+pub fn measure_dashboard(state: &TuiState, width: u16, height: u16, theme: Theme) -> u16 {
+    let layout = theme.skin.composer_layout;
+    let framed = theme.skin.frame_style.is_framed() && layout == ComposerLayout::Standard;
+    let queue = pending_queue_rows(state, width, layout);
+    (input_height(state, width, height, layout) + u16::from(framed) + queue.len() as u16)
+        .clamp(1, height)
+}
+
+fn input_height(state: &TuiState, width: u16, height: u16, layout: ComposerLayout) -> u16 {
+    let chrome = match (layout, height) {
+        (_, 0..=2) => return 0,
+        (ComposerLayout::Standard, 3..=5) | (ComposerLayout::Compact, 3..=4) => return 1,
+        (ComposerLayout::Standard, 6..=8) => return 3,
+        (ComposerLayout::Compact, 5) => return 2,
+        (ComposerLayout::Standard, _) => {
+            surface::PROMPT_INNER_PAD_TOP
+                + surface::PROMPT_METADATA_PAD_TOP
+                + 1
+                + surface::PROMPT_INNER_PAD_BOTTOM
+        }
+        (ComposerLayout::Compact, _) => 2,
+    };
+    let width = composer_textarea_width_for(width, layout).max(1);
+    let rows = input_rows(state, width) as u16;
+    let rows = rows.clamp(surface::TEXTAREA_MIN_ROWS, surface::TEXTAREA_MAX_ROWS);
+    (chrome + rows).min(height - 2)
+}
+
+fn input_rows(state: &TuiState, width: usize) -> usize {
+    state.assert_composer_token_invariant();
+    let mut tokens = state.composer_tokens.iter();
+    let mut labeler = ComposerTokenLabeler::default();
+    let mut rows = 1;
+    let mut column = 0;
+    for ch in state.input_buffer.chars() {
+        let cell_width = match ch {
+            '\n' => {
+                rows += 1;
+                column = 0;
+                continue;
+            }
+            COMPOSER_ATTACHMENT_MARKER => {
+                let token = tokens.next().expect("composer marker has matching token");
+                display_width(&labeler.label(token))
+            }
+            _ => display_width(&ch.to_string()),
+        };
+        if cell_width > 0 && column > 0 && column + cell_width > width {
+            rows += 1;
+            column = 0;
+        }
+        column += cell_width;
+    }
+    rows + usize::from(column >= width)
+}
+
+fn read_only_height(height: u16) -> u16 {
+    match height {
+        0..=2 => 0,
+        3..=6 => 1,
+        7 => 4,
+        _ => 5,
+    }
+}
+
+fn approval_height(height: u16) -> u16 {
+    match height {
+        0..=2 => 0,
+        3..=6 => 2,
+        7..=10 => 5,
+        11..=16 => 7,
+        _ => 9,
+    }
+}
+
+fn question_height(height: u16, content_rows: usize, framed: bool) -> u16 {
+    const SHELL_ROWS: u16 = 4;
+    const MIN_ROWS: u16 = 6;
+    u16::try_from(content_rows)
+        .unwrap_or(u16::MAX)
+        .saturating_add(SHELL_ROWS)
+        .max(MIN_ROWS)
+        .saturating_add(u16::from(framed))
+        .min(layout::workspace_content_height(height))
 }
 
 pub(crate) fn composer_textarea_width(area_width: u16) -> usize {
@@ -153,7 +270,7 @@ fn composer_metrics_with_attachments(state: &TuiState, width: usize) -> Composer
             cursor = Some(ComposerCursor { row, column: col });
         }
 
-        if ch == crate::frontend::tui::state::COMPOSER_ATTACHMENT_MARKER {
+        if ch == COMPOSER_ATTACHMENT_MARKER {
             let token = tokens.next().expect("composer marker has matching token");
             let token_width = display_width(&labeler.label(token));
             if col > 0 && col + token_width > width {
@@ -227,7 +344,9 @@ pub fn render_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, 
         return;
     }
 
-    match theme.composer_layout {
+    let mut theme = theme;
+    theme.palette.user = theme.composer_accent.unwrap_or(theme.user);
+    match theme.skin.composer_layout {
         ComposerLayout::Compact => {
             if area.height < 2 || area.width < 16 {
                 render_composer_tiny(frame, state, area, theme);
@@ -254,7 +373,7 @@ fn composer_prompt_emphasis(state: &TuiState) -> surface::SurfaceEmphasis {
 }
 
 fn render_compact_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
-    let mut pending = pending_queue_rows(state, area.width, theme.composer_layout);
+    let mut pending = pending_queue_rows(state, area.width, theme.skin.composer_layout);
     pending.truncate(area.height.saturating_sub(3) as usize);
     let geometry = compact_composer_geometry(
         Rect {
@@ -313,7 +432,7 @@ fn render_compact_composer(frame: &mut Frame<'_>, state: &mut TuiState, area: Re
 }
 
 fn render_composer_tiny(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
-    let compact = theme.composer_layout == ComposerLayout::Compact;
+    let compact = theme.skin.composer_layout == ComposerLayout::Compact;
     let surface_kind = if compact {
         surface::SurfaceKind::Root
     } else {
@@ -360,11 +479,7 @@ fn render_composer_tiny(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect,
     }
 }
 
-pub(crate) fn pending_queue_rows(
-    state: &TuiState,
-    width: u16,
-    layout: ComposerLayout,
-) -> Vec<String> {
+fn pending_queue_rows(state: &TuiState, width: u16, layout: ComposerLayout) -> Vec<String> {
     if state.pending_queue.is_empty()
         || state.slash_panel_is_open()
         || state.is_read_only_child_view()
@@ -380,7 +495,7 @@ pub(crate) fn pending_queue_rows(
 }
 
 fn render_composer_panel(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
-    let framed = theme.frame_style.is_framed() && area.width >= 3 && area.height >= 3;
+    let framed = theme.skin.frame_style.is_framed() && area.width >= 3 && area.height >= 3;
     let top_pad = surface::PROMPT_INNER_PAD_TOP;
 
     // Accent bar at the left edge.
@@ -406,7 +521,7 @@ fn render_composer_panel(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect
     );
     frame.render_widget(Block::new().style(element_style), surface_area);
 
-    let mut pending = pending_queue_rows(state, area.width, theme.composer_layout);
+    let mut pending = pending_queue_rows(state, area.width, theme.skin.composer_layout);
     pending.truncate(area.height.saturating_sub(5 + u16::from(framed)) as usize);
 
     // Textarea area inside the element surface.
@@ -485,7 +600,7 @@ fn render_connected_prompt_shell_with_bar(
         return None;
     }
 
-    let framed = theme.frame_style.is_framed() && area.width >= 3 && area.height >= 3;
+    let framed = theme.skin.frame_style.is_framed() && area.width >= 3 && area.height >= 3;
     let top_pad = surface::PROMPT_INNER_PAD_TOP;
     let bar_width = if show_accent_bar {
         surface::ACCENT_BAR_WIDTH
@@ -764,7 +879,7 @@ fn child_read_only_lines(state: &TuiState, theme: Theme, _width: usize) -> Vec<L
         return vec![Line::from(Span::raw("Child transcript"))];
     };
 
-    let sep = theme.separator_style.inline();
+    let sep = theme.skin.separator_style.inline();
     let mut top = vec![
         Span::styled(child.agent_name.clone(), muted_pending(theme)),
         Span::styled(sep, muted_pending(theme)),
@@ -854,7 +969,7 @@ fn composer_inline_lines_on(
     };
 
     for ch in state.input_buffer.chars() {
-        if ch == crate::frontend::tui::state::COMPOSER_ATTACHMENT_MARKER {
+        if ch == COMPOSER_ATTACHMENT_MARKER {
             flush_text(&mut lines, &mut text);
             let token = tokens.next().expect("composer marker has matching token");
             let token_text = labeler.label(token);
@@ -1136,7 +1251,7 @@ fn prompt_metadata_lines(
     let accent = surface::accent_style(theme, surface::SurfaceEmphasis::User, surface_kind)
         .add_modifier(Modifier::BOLD);
     let dim = surface::muted_style(theme, surface_kind);
-    let sep = theme.separator_style.inline();
+    let sep = theme.skin.separator_style.inline();
 
     let mode = if state.pending_permission.is_some() {
         state.t("permission.pending")
@@ -1324,7 +1439,7 @@ fn approval_primary_line(
 
     Line::from(vec![
         Span::styled(label, theme.approval_style()),
-        Span::styled(theme.separator_style.inline(), muted_pending(theme)),
+        Span::styled(theme.skin.separator_style.inline(), muted_pending(theme)),
         Span::styled(subject, inline_pending(theme)),
     ])
 }

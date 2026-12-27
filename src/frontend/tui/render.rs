@@ -10,7 +10,7 @@ use ratatui::{
 
 use super::{
     assistant_fade,
-    components::{choice, composer, dialog, footer, layout, sidebar, slash_panel, transcript},
+    components::{choice, composer, footer, layout, slash_panel},
     measure::{display_width, wrap_text_to_width, wrapped_row_count},
     state::{ToastKind, TuiState},
     surface,
@@ -96,12 +96,7 @@ fn truncate_chars(value: &str, max_chars: usize) -> String {
 /// persists transcripts, or mutates runtime/business state.
 pub fn render(frame: &mut Frame<'_>, state: &mut TuiState) {
     state.frame_hyperlink_cells.clear();
-    state.last_sidebar_area = Rect::default();
-    state.last_welcome_logo = Rect::default();
-    state.last_sidebar_bounds = Rect::default();
-    state.last_sidebar_context_header = Rect::default();
-    state.last_sidebar_mcp_header = Rect::default();
-    state.last_sidebar_todos_header = Rect::default();
+    state.skin.reset_geometry();
     state.composer_cursor_position = None;
     let theme = state.theme();
     let area = frame.area();
@@ -114,97 +109,15 @@ pub fn render(frame: &mut Frame<'_>, state: &mut TuiState) {
     // Root background.
     frame.render_widget(Block::new().style(theme.app_style()), area);
 
-    let sidebar_allowed = state.pending_permission.is_none()
-        && state.pending_question.is_none()
-        && !state.dialog_is_open();
-    let sidebar_layout =
-        layout::split_sidebar_layout(area, sidebar_allowed && state.sidebar_visible(area.width));
-    let workspace = layout::workspace_area(sidebar_layout.main);
-    if workspace.height == 0 {
-        // If bottom padding collapses the workspace, still render a 1-row footer.
-        footer::render_footer(frame, state, area, theme);
-        return;
-    }
-    if workspace.height == 1 {
-        footer::render_footer(frame, state, workspace, theme);
-        return;
-    }
-
-    if state.show_dashboard() {
-        render_dashboard(frame, state, workspace, theme);
-        render_transcript_toast(frame, state, workspace, theme);
-        if let Some(sidebar_area) = sidebar_layout.sidebar {
-            sidebar::render_sidebar(frame, state, sidebar_area, theme);
-        }
-        dialog::render_dialog(frame, state, area, theme);
-        render_pending_question(frame, state, area, theme);
-        return;
-    }
-
-    let mut metrics = layout::workspace_metrics(
-        workspace,
-        &state.input_buffer,
-        &state.composer_tokens,
-        state.pending_permission.is_some(),
-        state.pending_question.is_some(),
-        state.is_read_only_child_view(),
-        layout::slash_panel_height(state),
-        theme.frame_style,
-        theme.composer_layout,
-    );
-    if let Some(question) = state.pending_question.as_ref() {
-        let confirm_label = state.t("question.confirm");
-        metrics.composer_height = question_composer_height(
-            question,
-            workspace,
-            theme.frame_style.is_framed(),
-            &confirm_label,
-        );
-        metrics.transcript_viewport_height = workspace
-            .height
-            .saturating_sub(metrics.composer_height)
-            .saturating_sub(if workspace.height >= 7 {
-                surface::CONTENT_GAP
-            } else {
-                0
-            })
-            .saturating_sub(1);
-    } else if state.pending_permission.is_none() {
-        let extra = (composer::pending_queue_rows(state, workspace.width, theme.composer_layout)
-            .len() as u16)
-            .min(metrics.transcript_viewport_height.saturating_sub(1));
-        metrics.composer_height += extra;
-        metrics.transcript_viewport_height -= extra;
-    }
-    let [
-        transcript_area,
-        _gap_area,
-        slash_panel_area,
-        composer_area,
-        footer_area,
-    ] = layout::split_workspace_layout(workspace, metrics);
-
-    if state.active_timeline().items().is_empty() {
-        render_welcome(frame, state, transcript_area, theme);
-    } else {
-        transcript::render_transcript(frame, state, transcript_area, state.transcript_theme());
-    }
-    render_transcript_toast(frame, state, transcript_area, theme);
-
-    slash_panel::render_slash_panel(frame, state, slash_panel_area, theme);
-    if state.pending_question.is_some() {
-        render_pending_question(frame, state, composer_area, theme);
-    } else {
-        composer::render_composer(frame, state, composer_area, theme);
-    }
-    footer::render_footer(frame, state, footer_area, theme);
-    if let Some(sidebar_area) = sidebar_layout.sidebar {
-        sidebar::render_sidebar(frame, state, sidebar_area, theme);
-    }
-    dialog::render_dialog(frame, state, area, theme);
+    theme.skin.workspace.render(frame, state, area, theme);
 }
 
-fn render_pending_question(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+pub(super) fn render_pending_question(
+    frame: &mut Frame<'_>,
+    state: &mut TuiState,
+    area: Rect,
+    theme: Theme,
+) {
     let Some(question) = state.pending_question.as_ref().cloned() else {
         return;
     };
@@ -627,32 +540,6 @@ fn confirm_body_row_count(
     rows
 }
 
-fn question_content_width(area_width: u16, framed: bool) -> usize {
-    area_width
-        .saturating_sub(surface::ACCENT_BAR_WIDTH)
-        .saturating_sub(surface::PROMPT_INNER_PAD_X)
-        .saturating_sub(surface::CARD_PAD_RIGHT)
-        .saturating_sub(u16::from(framed))
-        .max(1) as usize
-}
-
-fn question_composer_height(
-    question: &crate::frontend::tui::state::PendingQuestionState,
-    workspace: Rect,
-    framed: bool,
-    confirm_label: &str,
-) -> u16 {
-    layout::question_composer_height_for_content(
-        workspace.height,
-        question_full_row_count(
-            question,
-            question_content_width(workspace.width, framed),
-            confirm_label,
-        ),
-        framed,
-    )
-}
-
 fn question_enter_detail(
     question: &crate::frontend::tui::state::PendingQuestionState,
 ) -> &'static str {
@@ -719,7 +606,7 @@ fn translate_question_detail(state: &TuiState, detail: &str) -> String {
     state.t(key)
 }
 
-fn question_full_row_count(
+pub(super) fn question_full_row_count(
     question: &crate::frontend::tui::state::PendingQuestionState,
     width: usize,
     confirm_label: &str,
@@ -1041,7 +928,12 @@ fn notice_message_lines(
         .collect()
 }
 
-fn render_transcript_toast(frame: &mut Frame<'_>, state: &TuiState, area: Rect, theme: Theme) {
+pub(super) fn render_transcript_toast(
+    frame: &mut Frame<'_>,
+    state: &TuiState,
+    area: Rect,
+    theme: Theme,
+) {
     let Some(toast) = state.toast() else {
         return;
     };
@@ -1121,7 +1013,12 @@ fn render_transcript_toast(frame: &mut Frame<'_>, state: &TuiState, area: Rect, 
     frame.render_widget(paragraph, message_area);
 }
 
-fn render_dashboard(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+pub(super) fn render_dashboard(
+    frame: &mut Frame<'_>,
+    state: &mut TuiState,
+    area: Rect,
+    theme: Theme,
+) {
     let footer_area = Rect::new(
         area.x,
         area.y + area.height.saturating_sub(1),
@@ -1138,21 +1035,8 @@ fn render_dashboard(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, the
     let prompt_width = content_area
         .width
         .clamp(1, surface::WELCOME_PROMPT_MAX_WIDTH);
-    let prompt_height = layout::composer_height_for_layout(
-        content_area.height,
-        &state.input_buffer,
-        &state.composer_tokens,
-        prompt_width as usize,
-        theme.composer_layout,
-    )
-    .saturating_add(u16::from(
-        theme.frame_style.is_framed()
-            && theme.composer_layout == crate::frontend::tui::theme::ComposerLayout::Standard,
-    ))
-    .saturating_add(
-        composer::pending_queue_rows(state, prompt_width, theme.composer_layout).len() as u16,
-    )
-    .clamp(1, content_area.height);
+    let prompt_height =
+        composer::measure_dashboard(state, prompt_width, content_area.height, theme);
     let slash_height =
         layout::slash_panel_height(state).min(content_area.height.saturating_sub(prompt_height));
     let logo_height: u16 = if content_area.width >= 52 && content_area.height >= 4 {
@@ -1269,6 +1153,7 @@ fn welcome_mark(state: &mut TuiState, celebrate: bool) -> WelcomeMark {
         return wordmark;
     }
     let started = *state
+        .skin
         .welcome_intro_started_at
         .get_or_insert_with(Instant::now);
     let elapsed = started.elapsed();
@@ -1358,7 +1243,12 @@ fn local_tm(_seconds: libc::time_t) -> Option<libc::tm> {
     None
 }
 
-fn render_welcome(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+pub(super) fn render_welcome(
+    frame: &mut Frame<'_>,
+    state: &mut TuiState,
+    area: Rect,
+    theme: Theme,
+) {
     if area.is_empty() {
         return;
     }
@@ -1401,7 +1291,7 @@ fn render_welcome(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme
         if celebrate {
             let logo_width = display_width(mark.left[0]) + 1 + display_width(mark.right[0]);
             let logo_x = area.x + area.width.saturating_sub(logo_width as u16) / 2;
-            state.last_welcome_logo = Rect::new(logo_x, title_y, logo_width as u16, lines_height);
+            state.skin.welcome_logo = Rect::new(logo_x, title_y, logo_width as u16, lines_height);
         }
         frame.render_widget(
             Paragraph::new(lines)

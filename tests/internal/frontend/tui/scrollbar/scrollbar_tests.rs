@@ -122,8 +122,8 @@ fn every_cell_of_a_tall_track_stays_within_the_thumb_bounds() {
 #[test]
 fn hairline_meter_renders_full_block_thumb_and_dim_track() {
     let mut theme = Theme::dark();
-    theme.root_bg = Color::Reset;
-    theme.meter_style = MeterStyle::Hairline;
+    theme.palette.root_bg = Color::Reset;
+    theme.skin.meter_style = MeterStyle::Hairline;
 
     let top = geometry(0);
     let (thumb_sym, thumb_style) = top.cell(0, theme, backdrop(), false);

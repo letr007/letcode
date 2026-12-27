@@ -1,4 +1,5 @@
 use super::*;
+use ratatui::style::Color;
 
 #[test]
 fn rainbow_cycles_accent_without_changing_error_semantics() {
@@ -94,8 +95,8 @@ fn glass_theme_leaves_every_surface_to_the_terminal() {
     ] {
         assert_eq!(surface, Color::Reset);
     }
-    assert_eq!(glass.frame_style, FrameStyle::None);
-    assert!(!glass.frame_style.is_framed());
+    assert_eq!(glass.skin.frame_style, FrameStyle::None);
+    assert!(!glass.skin.frame_style.is_framed());
     assert!(!glass.paints_panels());
     assert!(Theme::plain_for(None).paints_panels());
 }
@@ -104,14 +105,14 @@ fn glass_theme_leaves_every_surface_to_the_terminal() {
 fn wireframe_theme_keeps_transparent_surfaces_and_enables_card_frames() {
     let wireframe = Theme::for_name(ThemeName::Wireframe, 0, None);
 
-    assert_eq!(wireframe.frame_style, FrameStyle::Square);
-    assert!(wireframe.frame_style.is_framed());
-    assert_eq!(wireframe.frame_style.corners(), ("┌", "┐", "└", "┘"));
-    assert_eq!(wireframe.transcript_style, TranscriptStyle::Classic);
-    assert_eq!(wireframe.separator_style, SeparatorStyle::Dot);
-    assert_eq!(wireframe.meter_style, MeterStyle::Block);
-    assert_eq!(wireframe.composer_layout, ComposerLayout::Standard);
-    assert_eq!(wireframe.spinner_style, SpinnerStyle::Scanner);
+    assert_eq!(wireframe.skin.frame_style, FrameStyle::Square);
+    assert!(wireframe.skin.frame_style.is_framed());
+    assert_eq!(wireframe.skin.frame_style.corners(), ("┌", "┐", "└", "┘"));
+    assert_eq!(wireframe.skin.transcript_style, TranscriptStyle::Classic);
+    assert_eq!(wireframe.skin.separator_style, SeparatorStyle::Dot);
+    assert_eq!(wireframe.skin.meter_style, MeterStyle::Block);
+    assert_eq!(wireframe.skin.composer_layout, ComposerLayout::Standard);
+    assert_eq!(wireframe.skin.spinner_style, SpinnerStyle::Scanner);
     assert_eq!(wireframe.root_bg, Color::Reset);
     assert_eq!(wireframe.element_bg, Color::Reset);
     assert_eq!(wireframe.border, Color::Rgb(0x70, 0x80, 0x9a));

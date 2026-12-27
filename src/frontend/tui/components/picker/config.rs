@@ -426,7 +426,7 @@ pub(super) fn render_config_footer(
             hints.push(("←", state.t("ui.collapse")));
         }
     }
-    let separator = theme.separator_style.wide();
+    let separator = theme.skin.separator_style.wide();
     let mut spans = Vec::new();
     let mut width = 0;
     for (index, (key, label)) in hints.into_iter().enumerate() {

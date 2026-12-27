@@ -496,8 +496,8 @@ fn projected_token_usage_marks_percent_as_estimated() {
 #[test]
 fn hairline_meter_and_space_separator_render_without_middle_dots() {
     let mut theme = crate::frontend::tui::Theme::dark();
-    theme.meter_style = crate::frontend::tui::theme::MeterStyle::Hairline;
-    theme.separator_style = crate::frontend::tui::theme::SeparatorStyle::Space;
+    theme.skin.meter_style = crate::frontend::tui::theme::MeterStyle::Hairline;
+    theme.skin.separator_style = crate::frontend::tui::theme::SeparatorStyle::Space;
 
     let mut state = TuiState::default();
     state.set_git_branch(Some("main".into()));
@@ -540,7 +540,7 @@ fn hairline_meter_and_space_separator_render_without_middle_dots() {
 #[test]
 fn ripple_spinner_is_symmetric_and_driven_solely_by_frame() {
     let mut theme = crate::frontend::tui::Theme::glass();
-    theme.spinner_style = crate::frontend::tui::theme::SpinnerStyle::Ripple;
+    theme.skin.spinner_style = crate::frontend::tui::theme::SpinnerStyle::Ripple;
 
     let frame0 = super::footer_spinner_cells(0, theme);
     let frame4 = super::footer_spinner_cells(4, theme);

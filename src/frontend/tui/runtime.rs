@@ -1821,32 +1821,14 @@ impl TuiRuntime {
                 self.state.scroll_transcript_down(1);
                 Ok(None)
             }
-            InputAction::SidebarScrollUp => {
-                self.state.scroll_sidebar_up(1);
-                Ok(None)
-            }
-            InputAction::SidebarScrollDown => {
-                self.state.scroll_sidebar_down(1);
-                Ok(None)
-            }
-            InputAction::ReplayWelcomeIntro => {
-                self.state.replay_welcome_intro();
-                Ok(None)
-            }
-            InputAction::ToggleSidebarContext => {
-                self.state.toggle_sidebar_context();
-                Ok(None)
-            }
-            InputAction::ToggleSidebarMcp => {
-                self.state.toggle_sidebar_mcp();
-                Ok(None)
-            }
-            InputAction::CopySessionId => {
-                self.handle_copy_session_id();
-                Ok(None)
-            }
-            InputAction::ToggleSidebarTodos => {
-                self.state.toggle_sidebar_todos();
+            InputAction::Skin(action) => {
+                if let Some((text, copied_key)) = self
+                    .state
+                    .skin
+                    .apply(action, self.state.session_id.as_deref())
+                {
+                    self.copy_to_clipboard(text, copied_key);
+                }
                 Ok(None)
             }
             InputAction::ToggleSidebar => {
@@ -4179,13 +4161,6 @@ impl TuiRuntime {
             self.copy_to_clipboard(text, "runtime.copied_clipboard");
         }
         Ok(())
-    }
-
-    fn handle_copy_session_id(&mut self) {
-        let Some(session_id) = self.state.session_id.clone() else {
-            return;
-        };
-        self.copy_to_clipboard(session_id, "runtime.copied_session_id");
     }
 
     fn copy_to_clipboard(&mut self, text: String, copied_key: &str) {

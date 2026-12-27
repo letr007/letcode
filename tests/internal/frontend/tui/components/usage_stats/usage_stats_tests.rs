@@ -18,8 +18,8 @@ fn usage_stats_respects_frame_style_and_separator_style() {
     state.open_dialog(dialog);
 
     let mut theme = Theme::wireframe();
-    theme.frame_style = FrameStyle::Rounded;
-    theme.separator_style = SeparatorStyle::Space;
+    theme.skin.frame_style = FrameStyle::Rounded;
+    theme.skin.separator_style = SeparatorStyle::Space;
 
     let area = Rect::new(0, 0, 100, 28);
     let mut terminal = Terminal::new(TestBackend::new(area.width, area.height)).expect("term");

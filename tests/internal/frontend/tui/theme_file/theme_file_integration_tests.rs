@@ -118,12 +118,12 @@ fn ensure_bundled_themes_seeds_missing_only() {
     assert!(!tidy.paints_panels());
     assert_eq!(tidy.root_bg, Color::Reset);
     assert_eq!(tidy.accent, Color::Rgb(0x4f, 0xd6, 0xbe));
-    assert_eq!(tidy.frame_style, FrameStyle::Rounded);
-    assert_eq!(tidy.transcript_style, TranscriptStyle::Cards);
-    assert_eq!(tidy.separator_style, SeparatorStyle::Space);
-    assert_eq!(tidy.meter_style, MeterStyle::Hairline);
-    assert_eq!(tidy.composer_layout, ComposerLayout::Compact);
-    assert_eq!(tidy.spinner_style, SpinnerStyle::Ripple);
+    assert_eq!(tidy.skin.frame_style, FrameStyle::Rounded);
+    assert_eq!(tidy.skin.transcript_style, TranscriptStyle::Cards);
+    assert_eq!(tidy.skin.separator_style, SeparatorStyle::Space);
+    assert_eq!(tidy.skin.meter_style, MeterStyle::Hairline);
+    assert_eq!(tidy.skin.composer_layout, ComposerLayout::Compact);
+    assert_eq!(tidy.skin.spinner_style, SpinnerStyle::Ripple);
 }
 
 #[test]
@@ -151,20 +151,20 @@ fn theme_file_parses_optional_visual_capabilities_orthogonally() {
     .expect("write theme");
 
     let rounded = load_custom_theme(&prefs, "rounded-standard").expect("load rounded-standard");
-    assert_eq!(rounded.frame_style, FrameStyle::Rounded);
-    assert_eq!(rounded.transcript_style, TranscriptStyle::Cards);
-    assert_eq!(rounded.separator_style, SeparatorStyle::Space);
-    assert_eq!(rounded.meter_style, MeterStyle::Hairline);
-    assert_eq!(rounded.composer_layout, ComposerLayout::Standard);
-    assert_eq!(rounded.spinner_style, SpinnerStyle::Ripple);
+    assert_eq!(rounded.skin.frame_style, FrameStyle::Rounded);
+    assert_eq!(rounded.skin.transcript_style, TranscriptStyle::Cards);
+    assert_eq!(rounded.skin.separator_style, SeparatorStyle::Space);
+    assert_eq!(rounded.skin.meter_style, MeterStyle::Hairline);
+    assert_eq!(rounded.skin.composer_layout, ComposerLayout::Standard);
+    assert_eq!(rounded.skin.spinner_style, SpinnerStyle::Ripple);
 
     let compact = load_custom_theme(&prefs, "square-compact").expect("load square-compact");
-    assert_eq!(compact.frame_style, FrameStyle::Square);
-    assert_eq!(compact.transcript_style, TranscriptStyle::Classic);
-    assert_eq!(compact.separator_style, SeparatorStyle::Dot);
-    assert_eq!(compact.meter_style, MeterStyle::Block);
-    assert_eq!(compact.composer_layout, ComposerLayout::Compact);
-    assert_eq!(compact.spinner_style, SpinnerStyle::Scanner);
+    assert_eq!(compact.skin.frame_style, FrameStyle::Square);
+    assert_eq!(compact.skin.transcript_style, TranscriptStyle::Classic);
+    assert_eq!(compact.skin.separator_style, SeparatorStyle::Dot);
+    assert_eq!(compact.skin.meter_style, MeterStyle::Block);
+    assert_eq!(compact.skin.composer_layout, ComposerLayout::Compact);
+    assert_eq!(compact.skin.spinner_style, SpinnerStyle::Scanner);
 }
 
 #[test]
@@ -177,12 +177,12 @@ fn theme_file_defaults_preserve_v038_capabilities_when_omitted() {
     .expect("write theme");
 
     let theme = load_custom_theme(&prefs, "minimal").expect("load theme");
-    assert_eq!(theme.frame_style, FrameStyle::None);
-    assert_eq!(theme.transcript_style, TranscriptStyle::Classic);
-    assert_eq!(theme.separator_style, SeparatorStyle::Dot);
-    assert_eq!(theme.meter_style, MeterStyle::Block);
-    assert_eq!(theme.composer_layout, ComposerLayout::Standard);
-    assert_eq!(theme.spinner_style, SpinnerStyle::Scanner);
+    assert_eq!(theme.skin.frame_style, FrameStyle::None);
+    assert_eq!(theme.skin.transcript_style, TranscriptStyle::Classic);
+    assert_eq!(theme.skin.separator_style, SeparatorStyle::Dot);
+    assert_eq!(theme.skin.meter_style, MeterStyle::Block);
+    assert_eq!(theme.skin.composer_layout, ComposerLayout::Standard);
+    assert_eq!(theme.skin.spinner_style, SpinnerStyle::Scanner);
 }
 
 #[test]
@@ -205,4 +205,60 @@ fn invalid_capability_values_name_their_field() {
         let error = load_custom_theme(&prefs, &id).expect_err("reject invalid capability");
         assert!(format!("{error:#}").contains(field), "{error:#}");
     }
+}
+
+#[test]
+fn palette_references_carry_only_colors_and_keep_local_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path();
+    ensure_bundled_themes(prefs);
+    let path = theme_file_path(prefs, "reading");
+    fs::write(&path, "palette = 'tidy'\n").unwrap();
+    let plain = load_custom_theme(prefs, "reading").unwrap();
+    assert_eq!(plain.skin, Skin::DEFAULT);
+    assert_eq!(
+        plain.palette,
+        load_custom_theme(prefs, "tidy").unwrap().palette
+    );
+
+    fs::write(&path, "skin = 'tidy'\npalette = 'github-light'\n[composer]\naccent = '#abc'\n[sidebar]\ntitle = '#123'\n").unwrap();
+    let light = load_custom_theme(prefs, "reading").unwrap();
+    assert_eq!(light.skin, Skin::TIDY);
+    assert!(light.light);
+    assert_eq!(light.composer_accent, Some(Color::Rgb(170, 187, 204)));
+    assert_eq!(light.sidebar_title, Some(Color::Rgb(17, 34, 51)));
+    assert_eq!(
+        light.accent,
+        load_custom_theme(prefs, "github-light").unwrap().accent
+    );
+
+    fs::write(
+        &path,
+        "skin = 'wireframe'\npalette = 'rainbow'\naccent = '#fed'\n",
+    )
+    .unwrap();
+    let rainbow = load_custom_theme(prefs, "reading").unwrap();
+    let a = rainbow.resolve(0, None);
+    let b = rainbow.resolve(3, None);
+    assert_eq!(a.skin, Skin::WIREFRAME);
+    assert_eq!(a.accent, Color::Rgb(255, 238, 221));
+    assert_eq!(a.accent, b.accent);
+    assert_ne!(a.user, b.user);
+}
+
+#[test]
+fn invalid_combinations_do_not_enter_theme_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path();
+    fs::create_dir(themes_dir(prefs)).unwrap();
+    for (id, content) in [
+        ("a", "palette = 'b'"),
+        ("b", "palette = 'a'"),
+        ("bad", "skin = 'unknown'"),
+        ("external", "palette = '../other'"),
+    ] {
+        fs::write(theme_file_path(prefs, id), content).unwrap();
+    }
+    assert!(discover_custom_themes(prefs).is_empty());
+    assert!(load_custom_theme(prefs, "a").is_err());
 }

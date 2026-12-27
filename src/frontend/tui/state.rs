@@ -2,6 +2,7 @@ use super::components::layout::SIDEBAR_MIN_TERMINAL_WIDTH;
 use super::components::transcript::TranscriptRenderCache;
 use super::help::HelpState;
 use super::measure;
+use super::skin::SkinState;
 use super::slash;
 use super::terminal_bg::Rgb;
 use super::theme::{Theme, ThemeName};
@@ -1712,19 +1713,7 @@ pub struct TuiState {
     pub transcript_scrollbar_visible: bool,
     pub sidebar_hidden: bool,
     pub sidebar_forced_open: bool,
-    pub sidebar_scroll: u16,
-    pub sidebar_max_scroll: u16,
-    pub sidebar_context_expanded: bool,
-    pub sidebar_mcp_expanded: bool,
-    pub sidebar_todos_expanded: bool,
-    pub last_sidebar_area: ratatui::layout::Rect,
-    pub last_welcome_logo: ratatui::layout::Rect,
-    /// 面板外框（绘制时记录）。覆盖布局下面板遮挡的终端区域，命中判定与之一致。
-    pub last_sidebar_bounds: ratatui::layout::Rect,
-    pub last_sidebar_context_header: ratatui::layout::Rect,
-    pub last_sidebar_mcp_header: ratatui::layout::Rect,
-    pub last_sidebar_todos_header: ratatui::layout::Rect,
-    pub last_sidebar_session_id: ratatui::layout::Rect,
+    pub skin: SkinState,
     pub config_edit: Option<ConfigEditState>,
     pub last_terminal_width: u16,
     pub child_navigation_prefix: bool,
@@ -1735,7 +1724,6 @@ pub struct TuiState {
     pub theme_id: String,
     pub custom_theme: Option<Theme>,
     terminal_bg: Option<Rgb>,
-    pub(crate) welcome_intro_started_at: Option<std::time::Instant>,
     pub redact_enabled: bool,
     pub fake_client: Option<crate::model::fake::FakeClient>,
     pub fake_installation_id: Option<String>,
@@ -1830,18 +1818,7 @@ impl Default for TuiState {
             transcript_scrollbar_visible: true,
             sidebar_hidden: false,
             sidebar_forced_open: false,
-            sidebar_scroll: 0,
-            sidebar_max_scroll: 0,
-            sidebar_context_expanded: true,
-            sidebar_mcp_expanded: true,
-            sidebar_todos_expanded: true,
-            last_sidebar_area: ratatui::layout::Rect::default(),
-            last_welcome_logo: ratatui::layout::Rect::default(),
-            last_sidebar_bounds: ratatui::layout::Rect::default(),
-            last_sidebar_context_header: ratatui::layout::Rect::default(),
-            last_sidebar_mcp_header: ratatui::layout::Rect::default(),
-            last_sidebar_todos_header: ratatui::layout::Rect::default(),
-            last_sidebar_session_id: ratatui::layout::Rect::default(),
+            skin: SkinState::default(),
             config_edit: None,
             chatgpt: None,
             last_terminal_width: 0,
@@ -1853,7 +1830,6 @@ impl Default for TuiState {
             theme_id: ThemeName::default().as_str().to_string(),
             custom_theme: None,
             terminal_bg: None,
-            welcome_intro_started_at: None,
             redact_enabled: false,
             fake_client: None,
             fake_installation_id: None,
@@ -2065,7 +2041,9 @@ impl TuiState {
         if let Some(builtin) = ThemeName::parse(&self.theme_id) {
             Theme::for_name(builtin, self.status_spinner_frame, self.terminal_bg)
         } else {
-            self.custom_theme.unwrap_or_else(Theme::dark)
+            self.custom_theme
+                .unwrap_or_else(Theme::dark)
+                .resolve(self.status_spinner_frame, self.terminal_bg)
         }
     }
 
@@ -2073,7 +2051,9 @@ impl TuiState {
         if let Some(builtin) = ThemeName::parse(&self.theme_id) {
             Theme::for_name(builtin, 0, self.terminal_bg)
         } else {
-            self.custom_theme.unwrap_or_else(Theme::dark)
+            self.custom_theme
+                .unwrap_or_else(Theme::dark)
+                .resolve(0, self.terminal_bg)
         }
     }
 
@@ -2083,10 +2063,6 @@ impl TuiState {
 
     pub fn set_fake_client(&mut self, client: Option<crate::model::fake::FakeClient>) {
         self.fake_client = client;
-    }
-
-    pub fn replay_welcome_intro(&mut self) {
-        self.welcome_intro_started_at = Some(std::time::Instant::now());
     }
 
     pub fn set_terminal_bg(&mut self, terminal_bg: Option<Rgb>) {
@@ -2175,16 +2151,14 @@ impl TuiState {
     pub fn set_sidebar_preference(&mut self, hidden: bool, forced_open: bool) {
         self.sidebar_hidden = hidden;
         self.sidebar_forced_open = !hidden && forced_open;
+        if !self.sidebar_visible(self.last_terminal_width) {
+            self.skin.reset_geometry();
+        }
     }
 
     pub fn toggle_sidebar(&mut self) {
-        if self.sidebar_visible(self.last_terminal_width) {
-            self.sidebar_hidden = true;
-            self.sidebar_forced_open = false;
-        } else {
-            self.sidebar_hidden = false;
-            self.sidebar_forced_open = true;
-        }
+        let visible = self.sidebar_visible(self.last_terminal_width);
+        self.set_sidebar_preference(visible, !visible);
     }
 
     pub fn sidebar_visible(&self, terminal_width: u16) -> bool {
@@ -2194,38 +2168,11 @@ impl TuiState {
             && (self.sidebar_forced_open || terminal_width > 120)
     }
 
-    pub fn sync_sidebar_scroll(&mut self, total_rows: usize, viewport_rows: u16) {
-        self.sidebar_max_scroll =
-            u16::try_from(total_rows.saturating_sub(viewport_rows as usize)).unwrap_or(u16::MAX);
-        self.sidebar_scroll = self.sidebar_scroll.min(self.sidebar_max_scroll);
-    }
-
-    pub fn scroll_sidebar_up(&mut self, rows: u16) {
-        self.sidebar_scroll = self.sidebar_scroll.saturating_sub(rows);
-    }
-
-    pub fn scroll_sidebar_down(&mut self, rows: u16) {
-        self.sidebar_scroll = self
-            .sidebar_scroll
-            .saturating_add(rows)
-            .min(self.sidebar_max_scroll);
-    }
-
-    pub fn toggle_sidebar_context(&mut self) {
-        toggle_sidebar_section(&mut self.sidebar_context_expanded, &mut self.sidebar_scroll);
-    }
-
-    pub fn toggle_sidebar_mcp(&mut self) {
-        toggle_sidebar_section(&mut self.sidebar_mcp_expanded, &mut self.sidebar_scroll);
-    }
-
-    pub fn toggle_sidebar_todos(&mut self) {
-        toggle_sidebar_section(&mut self.sidebar_todos_expanded, &mut self.sidebar_scroll);
-    }
-
-    #[cfg(test)]
-    pub fn scroll_sidebar_to_bottom(&mut self) {
-        self.sidebar_scroll = self.sidebar_max_scroll;
+    pub(super) fn sidebar_available(&self, terminal_width: u16) -> bool {
+        self.pending_permission.is_none()
+            && self.pending_question.is_none()
+            && !self.dialog_is_open()
+            && self.sidebar_visible(terminal_width)
     }
 
     pub fn set_transcript_scrollbar_visible(&mut self, visible: bool) {
@@ -2585,6 +2532,7 @@ impl TuiState {
     }
 
     pub fn open_dialog(&mut self, dialog: DialogState) {
+        self.skin.reset_geometry();
         self.dialog = Some(dialog);
     }
 
@@ -4350,8 +4298,8 @@ impl TuiState {
     }
 
     fn sidebar_covers_cell(&self, terminal_col: u16, terminal_row: u16) -> bool {
-        let panel = self.last_sidebar_bounds;
-        panel.width > 0 && panel.height > 0 && panel.contains((terminal_col, terminal_row).into())
+        self.sidebar_available(self.last_terminal_width)
+            && self.skin.sidebar.covers_cell(terminal_col, terminal_row)
     }
 
     pub fn map_mouse_to_anchor(
@@ -4593,11 +4541,6 @@ fn apply_event_to_child_transcript(
             );
         }
     }
-}
-
-fn toggle_sidebar_section(expanded: &mut bool, scroll: &mut u16) {
-    *expanded = !*expanded;
-    *scroll = 0;
 }
 
 fn merge_prompt_composition(previous: Option<&ModelTokenUsage>, usage: &mut TokenUsageEvent) {

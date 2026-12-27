@@ -83,7 +83,7 @@ impl ScrollbarGeometry {
         } else {
             theme.muted_text
         };
-        if theme.meter_style == MeterStyle::Hairline {
+        if theme.skin.meter_style == MeterStyle::Hairline {
             if end <= start {
                 return (
                     TRACK_SYMBOL,

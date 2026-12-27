@@ -1,5 +1,6 @@
 use super::*;
 use crate::frontend::tui::AppPhase;
+use crate::frontend::tui::components::sidebar::SidebarAction;
 use crate::projection::user_content::UserAttachment;
 use crate::session::PermissionRequestEvent;
 use crossterm::event::MouseButton;
@@ -1290,7 +1291,7 @@ fn permission_picker_does_not_accept_filter_text() {
 #[test]
 fn clicking_the_welcome_logo_replays_the_programmer_day_intro() {
     let mut state = TuiState::default();
-    state.last_welcome_logo = ratatui::layout::Rect::new(30, 4, 34, 4);
+    state.skin.welcome_logo = ratatui::layout::Rect::new(30, 4, 34, 4);
     let mouse = |kind, column, row| MouseEvent {
         kind,
         column,
@@ -1303,14 +1304,14 @@ fn clicking_the_welcome_logo_replays_the_programmer_day_intro() {
             &state,
             mouse(MouseEventKind::Down(MouseButton::Left), 31, 5)
         ),
-        InputAction::ReplayWelcomeIntro
+        InputAction::Skin(SkinAction::ReplayWelcomeIntro)
     );
     assert_ne!(
         map_mouse_event(
             &state,
             mouse(MouseEventKind::Down(MouseButton::Left), 10, 5)
         ),
-        InputAction::ReplayWelcomeIntro
+        InputAction::Skin(SkinAction::ReplayWelcomeIntro)
     );
 }
 
@@ -1367,59 +1368,67 @@ fn mouse_on_the_scrollbar_thumb_drags_instead_of_selecting() {
 }
 
 #[test]
-fn sidebar_session_id_click_routes_to_copy_action() {
-    let mut state = TuiState::default();
-    state.last_sidebar_session_id = ratatui::layout::Rect::new(103, 2, 35, 1);
+fn sidebar_mouse_actions_follow_the_visible_panel() {
+    use crate::frontend::tui::{
+        components::sidebar::render_sidebar, state::DialogState, theme::Theme,
+    };
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 
-    let mouse = MouseEvent {
+    let mut state = TuiState::default();
+    state.last_terminal_width = 140;
+    state.session_id = Some("session".into());
+    let mut terminal = Terminal::new(TestBackend::new(140, 22)).expect("terminal");
+    let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 110,
         row: 2,
         modifiers: KeyModifiers::NONE,
     };
-    assert_eq!(map_mouse_event(&state, mouse), InputAction::CopySessionId);
-}
-
-#[test]
-fn sidebar_section_header_click_routes_to_toggle_action() {
-    let mut state = TuiState::default();
-    state.last_terminal_width = 140;
-    state.last_sidebar_area = ratatui::layout::Rect::new(100, 1, 40, 20);
-    state.last_sidebar_context_header = ratatui::layout::Rect::new(103, 7, 35, 1);
-    state.last_sidebar_mcp_header = ratatui::layout::Rect::new(103, 12, 35, 1);
-    state.last_sidebar_todos_header = ratatui::layout::Rect::new(103, 16, 35, 1);
-
-    for (row, expected) in [
-        (7, InputAction::ToggleSidebarContext),
-        (12, InputAction::ToggleSidebarMcp),
-        (16, InputAction::ToggleSidebarTodos),
-    ] {
-        let mouse = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 110,
-            row,
-            modifiers: KeyModifiers::NONE,
-        };
-        assert_eq!(map_mouse_event(&state, mouse), expected);
-    }
-}
-
-#[test]
-fn mouse_wheel_over_sidebar_routes_to_sidebar_scroll() {
-    let mut state = TuiState::default();
-    state.last_terminal_width = 140;
-    state.last_sidebar_area = ratatui::layout::Rect::new(100, 1, 40, 20);
-    let mouse = MouseEvent {
+    let wheel = MouseEvent {
         kind: MouseEventKind::ScrollDown,
-        column: 120,
-        row: 10,
-        modifiers: KeyModifiers::NONE,
+        ..click
     };
-
+    for x in [100, 0] {
+        terminal
+            .draw(|frame| render_sidebar(frame, &mut state, Rect::new(x, 0, 40, 22), Theme::dark()))
+            .expect("draw");
+        let column = x + 10;
+        assert_eq!(
+            map_mouse_event(&state, MouseEvent { column, ..click }),
+            InputAction::Skin(SkinAction::Sidebar(SidebarAction::CopySessionId))
+        );
+        assert_eq!(
+            map_mouse_event(&state, MouseEvent { column, ..wheel }),
+            InputAction::Skin(SkinAction::Sidebar(SidebarAction::ScrollDown))
+        );
+    }
+    assert_eq!(map_mouse_event(&state, wheel), InputAction::MouseScrollDown);
     assert_eq!(
-        map_mouse_event(&state, mouse),
-        InputAction::SidebarScrollDown
+        map_mouse_event(&state, click),
+        InputAction::MouseSelectionStart(110, 2)
     );
+
+    let click = MouseEvent {
+        column: 10,
+        ..click
+    };
+    let wheel = MouseEvent {
+        column: 10,
+        ..wheel
+    };
+    state.pending_permission = Some(crate::frontend::tui::PermissionView::from_request(
+        PermissionRequestEvent::new("call-1", "shell__exec", "ls"),
+    ));
+    assert_eq!(map_mouse_event(&state, wheel), InputAction::MouseScrollDown);
+    assert_eq!(
+        map_mouse_event(&state, click),
+        InputAction::MouseSelectionStart(10, 2)
+    );
+    state.pending_permission = None;
+    state.open_dialog(DialogState::new(DialogKind::Help, "Help", None, Vec::new()));
+    state.close_dialog();
+    assert_eq!(state.skin.sidebar.map_mouse_event(click), None);
+    assert_eq!(state.skin.sidebar.map_mouse_event(wheel), None);
 }
 
 #[test]

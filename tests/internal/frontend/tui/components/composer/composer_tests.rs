@@ -1,4 +1,5 @@
 use super::*;
+use crate::frontend::tui::theme::FrameStyle;
 use crate::projection::user_content::UserAttachment;
 use crate::session::{PermissionRequestEvent, SessionEvent};
 use ratatui::style::Color;
@@ -190,6 +191,64 @@ fn pasted_text_token_renders_as_a_compact_chip() {
 }
 
 #[test]
+fn measured_height_keeps_exact_fills_and_following_newlines_on_the_same_row() {
+    let mut state = TuiState::default();
+    let mut theme = Theme::dark();
+    theme.skin.composer_layout = ComposerLayout::Compact;
+    let area = Rect::new(0, 0, 6, 16);
+    for input in ["abcd", "abcd\n", "abcde", "abcd\u{301}\n"] {
+        state.set_input(input);
+        assert_eq!(measure(&state, area, theme), 4, "{input:?}");
+    }
+}
+
+#[test]
+fn compact_input_stays_frameless_but_approval_keeps_its_frame() {
+    let mut state = TuiState::default();
+    let mut theme = Theme::dark();
+    let area = Rect::new(0, 0, 80, 16);
+    assert_eq!(measure(&state, area, theme), 5);
+    for frame in [FrameStyle::Square, FrameStyle::Rounded] {
+        theme.skin.frame_style = frame;
+        assert_eq!(measure(&state, area, theme), 6);
+    }
+    theme.skin.composer_layout = ComposerLayout::Compact;
+    assert_eq!(measure(&state, area, theme), 3);
+    state.set_input("line 1\nline 2\nline 3");
+    assert_eq!(measure(&state, area, theme), 5);
+
+    let request = PermissionRequestEvent::new("call-1", "shell__exec", "cargo test");
+    state.apply_event(SessionEvent::PermissionRequested(request));
+    state.pending_queue = "queued".into();
+    assert_eq!(measure(&state, area, theme), 8);
+    theme.skin.frame_style = FrameStyle::None;
+    assert_eq!(measure(&state, area, theme), 7);
+}
+
+#[test]
+fn queued_settings_leave_a_transcript_row_only_in_the_workspace() {
+    let mut state = TuiState::default();
+    state.pending_queue = "one\ntwo\nthree".into();
+    let theme = Theme::dark();
+    let area = Rect::new(0, 0, 80, 9);
+    assert_eq!(measure(&state, area, theme), 6);
+    assert_eq!(measure_dashboard(&state, area.width, area.height, theme), 8);
+
+    state.set_input("/per");
+    assert!(state.slash_panel_is_open());
+    assert_eq!(measure(&state, area, theme), 5);
+}
+
+#[test]
+fn question_height_tracks_content_and_reserves_the_gap_and_footer() {
+    assert_eq!(question_height(30, 5, false), 9);
+    assert_eq!(question_height(30, 13, false), 17);
+    assert_eq!(question_height(30, 13, true), 18);
+    assert_eq!(question_height(30, 80, true), 28);
+    assert_eq!(question_height(6, 2, false), 5);
+}
+
+#[test]
 fn narrow_attachment_tokens_reserve_the_same_rows_as_the_renderer() {
     let attachment = test_attachment("img-1", "clipboard");
     let mut state = TuiState::default();
@@ -199,6 +258,7 @@ fn narrow_attachment_tokens_reserve_the_same_rows_as_the_renderer() {
 
     assert_eq!(composer_inline_lines(&state, 5, Theme::dark()).len(), 3);
     assert_eq!(composer_metrics_with_attachments(&state, 5).row_count, 3);
+    assert_eq!(measure(&state, Rect::new(0, 0, 9, 16), Theme::dark()), 7);
 }
 
 #[test]
@@ -473,6 +533,10 @@ fn child_read_only_panel_centers_status_between_top_and_cap() {
         1,
     );
 
+    for (height, expected) in [(7, 4), (8, 5)] {
+        let area = Rect::new(0, 0, 100, height);
+        assert_eq!(measure(&state, area, Theme::dark()), expected);
+    }
     let rows = draw_rows(&mut state, 100, 5);
 
     assert!(
@@ -520,7 +584,7 @@ fn pending_settings_appear_dimmed_below_the_current_values() {
 
     for (layout, queue_row) in [(ComposerLayout::Standard, 6), (ComposerLayout::Compact, 7)] {
         let mut theme = Theme::dark();
-        theme.composer_layout = layout;
+        theme.skin.composer_layout = layout;
         let backend = TestBackend::new(100, 8);
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal
@@ -578,9 +642,9 @@ fn slash_panel_is_hidden_while_permission_prompt_is_pending() {
 #[test]
 fn compact_composer_renders_frameless_prompt_localized_placeholder_and_aligned_cursor() {
     let mut theme = Theme::dark();
-    theme.composer_layout = crate::frontend::tui::theme::ComposerLayout::Compact;
-    theme.separator_style = crate::frontend::tui::theme::SeparatorStyle::Space;
-    theme.frame_style = crate::frontend::tui::theme::FrameStyle::Rounded;
+    theme.skin.composer_layout = crate::frontend::tui::theme::ComposerLayout::Compact;
+    theme.skin.separator_style = crate::frontend::tui::theme::SeparatorStyle::Space;
+    theme.skin.frame_style = crate::frontend::tui::theme::FrameStyle::Rounded;
 
     let mut state = TuiState::new("gpt-5.5", "GPT-5.5", "safe");
     state.set_language(Some(crate::frontend::tui::i18n::Language::En));
@@ -651,7 +715,7 @@ fn compact_composer_renders_frameless_prompt_localized_placeholder_and_aligned_c
 #[test]
 fn rounded_standard_composer_draws_rounded_corners_orthogonally() {
     let mut theme = Theme::wireframe();
-    theme.frame_style = crate::frontend::tui::theme::FrameStyle::Rounded;
+    theme.skin.frame_style = crate::frontend::tui::theme::FrameStyle::Rounded;
     let mut state = TuiState::new("gpt-5.5", "GPT-5.5", "default");
     state.set_language(Some(crate::frontend::tui::i18n::Language::En));
 
@@ -705,7 +769,7 @@ fn composer_and_theme_share_permission_and_reasoning_semantic_colors() {
             crate::frontend::tui::theme::ComposerLayout::Compact,
         ] {
             let mut theme = base_theme;
-            theme.composer_layout = layout;
+            theme.skin.composer_layout = layout;
             let (area, metadata_row) = match layout {
                 crate::frontend::tui::theme::ComposerLayout::Standard => {
                     (Rect::new(0, 0, 90, 6), 4u16)

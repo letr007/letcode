@@ -28,7 +28,7 @@ pub fn render_help_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rec
     frame.render_widget(Clear, panel);
     frame.render_widget(Block::default().style(theme.elevated_style()), panel);
     picker::render_three_sided_frame(frame, panel, theme);
-    let inner = panel.inner(if theme.frame_style.is_framed() {
+    let inner = panel.inner(if theme.skin.frame_style.is_framed() {
         Margin::new(2, 1)
     } else {
         Margin::new(3, 2)
@@ -85,10 +85,8 @@ pub fn render_help_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rec
         document.width.saturating_sub(1),
         document.height,
     );
-    let document_theme = Theme {
-        root_bg: theme.elevated_bg,
-        ..theme
-    };
+    let mut document_theme = theme;
+    document_theme.palette.root_bg = theme.elevated_bg;
     help.prepare(
         usize::from(text_area.width),
         usize::from(text_area.height),
@@ -119,7 +117,7 @@ pub fn render_help_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rec
         "{}/{}{}{}%",
         help.selected + 1,
         help.chapters.len(),
-        theme.separator_style.inline(),
+        theme.skin.separator_style.inline(),
         help.scroll
             .saturating_add(help.viewport_rows)
             .min(help.line_count())
@@ -140,7 +138,7 @@ pub fn render_help_reader(frame: &mut Frame<'_>, state: &mut TuiState, area: Rec
     for (index, shortcut) in hint.split(" · ").enumerate() {
         if index > 0 {
             spans.push(Span::styled(
-                theme.separator_style.wide(),
+                theme.skin.separator_style.wide(),
                 picker::muted_style(theme),
             ));
         }

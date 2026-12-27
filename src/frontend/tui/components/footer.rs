@@ -19,7 +19,7 @@ pub fn footer_scanner_cells(frame: usize, theme: Theme) -> Vec<(char, Color)> {
 }
 
 pub fn footer_spinner_cells(frame: usize, theme: Theme) -> Vec<(char, Color)> {
-    match theme.spinner_style {
+    match theme.skin.spinner_style {
         SpinnerStyle::Scanner => scanner_cells(frame, theme),
         SpinnerStyle::Ripple => ripple_cells(frame, theme),
     }
@@ -73,7 +73,7 @@ fn footer_hint_spans(state: &TuiState, theme: Theme, max_width: usize) -> Vec<Sp
         return Vec::new();
     }
 
-    let sep = theme.separator_style.inline();
+    let sep = theme.skin.separator_style.inline();
     let sep_width = display_width(sep);
     let mut status = if let Some(start_frame) = state.active_compaction_animation_start_frame() {
         // 压缩中：指示条转为开火车式往返扫描，隐藏过期的 token 数字。
@@ -154,7 +154,7 @@ fn footer_metadata_spans(state: &TuiState, theme: Theme, max_width: usize) -> Ve
         return Vec::new();
     }
 
-    let sep = theme.separator_style.inline();
+    let sep = theme.skin.separator_style.inline();
     let sep_width = display_width(sep);
     let git = state
         .git_branch
@@ -216,7 +216,7 @@ fn labeled_footer_value_spans(
 }
 
 fn append_help_hint(spans: &mut Vec<Span<'static>>, theme: Theme, max_width: usize) {
-    let sep = theme.separator_style.inline();
+    let sep = theme.skin.separator_style.inline();
     let current_width = spans_width(spans);
     let separator_width = usize::from(!spans.is_empty()) * display_width(sep);
     let remaining = max_width
@@ -493,7 +493,7 @@ fn token_budget_bar_spans(
     cells.resize(total_units, TokenBudgetSegment::Empty);
 
     let mut spans = Vec::with_capacity(width);
-    if theme.meter_style == MeterStyle::Hairline {
+    if theme.skin.meter_style == MeterStyle::Hairline {
         for cell in cells.chunks(8) {
             let empty = cell
                 .iter()

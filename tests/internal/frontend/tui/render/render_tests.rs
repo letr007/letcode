@@ -5,7 +5,7 @@ fn programmer_day_intro_steps_through_each_frame() {
     let mut state = TuiState::default();
     let frame = WELCOME_INTRO_FADE_IN + WELCOME_INTRO_HOLD + WELCOME_INTRO_FADE_OUT;
     let at = |state: &mut TuiState, elapsed: std::time::Duration| {
-        state.welcome_intro_started_at = Some(std::time::Instant::now() - elapsed);
+        state.skin.welcome_intro_started_at = Some(std::time::Instant::now() - elapsed);
         welcome_mark(state, true)
     };
 
@@ -47,7 +47,7 @@ fn programmer_day_intro_steps_through_each_frame() {
     let mut plain = TuiState::default();
     let everyday = welcome_mark(&mut plain, false);
     assert_eq!(everyday.left.join("\n"), WELCOME_ART_LEFT.join("\n"));
-    assert_eq!(plain.welcome_intro_started_at, None);
+    assert_eq!(plain.skin.welcome_intro_started_at, None);
 }
 
 #[test]
@@ -166,7 +166,7 @@ fn sidebar_columns_do_not_render_workspace_content() {
     let sidebar = layout::split_sidebar_layout(Rect::new(0, 0, width, height), true)
         .sidebar
         .expect("forced sidebar is rendered");
-    assert_eq!(state.last_sidebar_bounds, sidebar);
+    assert_eq!(state.skin.sidebar.bounds(), sidebar);
     assert_eq!(sidebar.right(), width);
 
     for (index, row) in rows.iter().enumerate() {
@@ -211,7 +211,7 @@ fn sidebar_columns_do_not_expose_transcript_hits() {
         .sidebar
         .expect("forced sidebar is rendered");
     let transcript = state.last_transcript_area;
-    assert_eq!(state.last_sidebar_bounds, sidebar);
+    assert_eq!(state.skin.sidebar.bounds(), sidebar);
     assert!(
         transcript.width > 0 && sidebar.x >= transcript.right() && sidebar.right() == width,
         "expected a sidebar next to a live transcript: {transcript:?} {sidebar:?}"
@@ -256,14 +256,8 @@ fn child_read_only_status_centers_in_the_cap_excluded_surface() {
     let workspace = layout::workspace_area(Rect::new(0, 0, 100, 24));
     let metrics = layout::workspace_metrics(
         workspace,
-        "",
-        &[],
-        false,
-        false,
-        true,
+        composer::measure(&state, workspace, state.theme()),
         0,
-        crate::frontend::tui::theme::FrameStyle::None,
-        crate::frontend::tui::theme::ComposerLayout::Standard,
     );
     let [_transcript, _gap, _slash, composer, footer] =
         layout::split_workspace_layout(workspace, metrics);
@@ -570,14 +564,10 @@ fn detailed_question_panel_grows_then_uses_compact_viewport_at_workspace_limit()
     question.questions[0].custom_edit_cursor = question.questions[0].custom_edit_text.len();
     let workspace = Rect::new(2, 0, 44, 13);
 
-    assert_eq!(
-        question_composer_height(&question, workspace, false, "Confirm"),
-        11
-    );
     assert!(
         question_full_row_count(
             &question,
-            question_content_width(workspace.width, false),
+            composer::composer_textarea_width(workspace.width).max(1),
             "Confirm"
         ) > 7
     );
@@ -585,6 +575,7 @@ fn detailed_question_panel_grows_then_uses_compact_viewport_at_workspace_limit()
     let mut state = TuiState::default();
     state.mark_session_active();
     state.pending_question = Some(question);
+    assert_eq!(composer::measure(&state, workspace, state.theme()), 11);
     let rendered = draw_to_string(&mut state, 48, 14);
     assert!(rendered.contains("kept visible"), "{rendered}");
     assert!(rendered.contains('▏'), "{rendered}");
@@ -1245,4 +1236,69 @@ fn permission_dialog_uses_picker_style() {
     assert!(rendered.contains("Default"), "{rendered}");
     assert!(rendered.contains("Allow read/preview"), "{rendered}");
     assert!(rendered.contains("esc"), "{rendered}");
+}
+
+#[test]
+fn moving_sidebar_moves_mouse_hits_and_keeps_composer_geometry_across_palettes() {
+    use crate::frontend::tui::{
+        input::{InputAction, map_mouse_event},
+        skin::Skin,
+    };
+    use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+    let mut state = TuiState::default();
+    state.set_sidebar_preference(false, true);
+    state.apply_event(SessionEvent::ToolPending(ToolPendingEvent::new(
+        "call-1",
+        "shell__exec",
+    )));
+    state.input_buffer = "hello 世界\nsecond row".into();
+    let wheel = |column| MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column,
+        row: 4,
+        modifiers: KeyModifiers::NONE,
+    };
+    draw_rows(&mut state, 140, 32);
+    assert!(matches!(
+        map_mouse_event(&state, wheel(130)),
+        InputAction::Skin(_)
+    ));
+    let skin = Skin {
+        composer_layout: Skin::TIDY.composer_layout,
+        meter_style: Skin::TIDY.meter_style,
+        frame_style: Skin::WIREFRAME.frame_style,
+        ..Skin::parse("left-sidebar").unwrap()
+    };
+    let mut geometry = None;
+    for palette in [
+        Theme::dark().palette,
+        Theme::light().palette,
+        Theme::glass().palette,
+    ] {
+        state.set_active_theme("mixed".into(), Some(Theme::new(skin, palette)));
+        draw_rows(&mut state, 140, 32);
+        let sidebar = state.skin.sidebar.bounds();
+        assert_eq!(sidebar.x, 0);
+        assert!(sidebar.right() <= state.last_transcript_area.x);
+        assert!(matches!(
+            map_mouse_event(&state, wheel(10)),
+            InputAction::Skin(_)
+        ));
+        assert_eq!(
+            map_mouse_event(&state, wheel(130)),
+            InputAction::MouseScrollDown
+        );
+        let observed = (
+            sidebar,
+            state.last_transcript_area,
+            state.composer_cursor_position.unwrap(),
+        );
+        assert_eq!(*geometry.get_or_insert(observed), observed);
+    }
+    draw_rows(&mut state, 54, 14);
+    assert_eq!(state.skin.sidebar.bounds(), Rect::default());
+    assert_eq!(
+        map_mouse_event(&state, wheel(10)),
+        InputAction::MouseScrollDown
+    );
 }

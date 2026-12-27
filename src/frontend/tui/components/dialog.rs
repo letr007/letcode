@@ -101,7 +101,7 @@ pub fn render_dialog(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, th
         lines.push(Line::default());
     }
 
-    let sep = theme.separator_style.bullet();
+    let sep = theme.skin.separator_style.bullet();
     let footer = match &dialog.kind {
         DialogKind::SessionDeleteConfirm => Line::from(vec![
             Span::styled("Enter", accent_style(theme)),
@@ -203,7 +203,7 @@ pub(super) fn render_name_dialog(
     let footer = Line::from(vec![
         Span::styled("Enter", accent_style(theme)),
         Span::styled(format!(" {}", state.t(next)), muted_style(theme)),
-        Span::styled(theme.separator_style.wide(), muted_style(theme)),
+        Span::styled(theme.skin.separator_style.wide(), muted_style(theme)),
         Span::styled("Esc", accent_style(theme)),
         Span::styled(format!(" {}", state.t("ui.cancel")), muted_style(theme)),
     ]);
@@ -301,7 +301,10 @@ fn render_item_line(item: &DialogItem, selected: bool, theme: Theme) -> Line<'st
         } else {
             muted_style(theme)
         };
-        spans.push(Span::styled(theme.separator_style.inline(), detail_style));
+        spans.push(Span::styled(
+            theme.skin.separator_style.inline(),
+            detail_style,
+        ));
         spans.push(Span::styled(detail.clone(), detail_style));
     }
 

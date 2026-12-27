@@ -1363,7 +1363,7 @@ fn build_compaction_block_lines(
     if width == 0 {
         return;
     }
-    if theme.transcript_style.is_cards() && width >= 8 {
+    if theme.skin.transcript_style.is_cards() && width >= 8 {
         let inner_width = width.saturating_sub(4).max(1);
         let mut doc = if summary.is_empty() {
             let mut empty = Document::default();
@@ -1417,11 +1417,11 @@ fn build_compaction_block_lines(
 fn card_content_width(width: usize, theme: Theme) -> usize {
     width
         .saturating_sub(surface::CARD_PAD_RIGHT as usize)
-        .saturating_sub(usize::from(theme.frame_style.is_framed()))
+        .saturating_sub(usize::from(theme.skin.frame_style.is_framed()))
 }
 
 fn pad_card_document(mut document: Document<Style>, width: usize, theme: Theme) -> Document<Style> {
-    if theme.frame_style.is_framed() {
+    if theme.skin.frame_style.is_framed() {
         frame_card_document(&mut document, width, theme);
     } else {
         pad_card_lines(&mut document, 0, width);
@@ -1483,7 +1483,7 @@ fn frame_card_document(document: &mut Document<Style>, width: usize, theme: Them
     if let Some(boundary) = document.breaks.last_mut() {
         *boundary = Break::BlockBreak;
     }
-    let (tl, tr, bl, br) = theme.frame_style.corners();
+    let (tl, tr, bl, br) = theme.skin.frame_style.corners();
     let horizontal = "─".repeat(width.saturating_sub(2));
     document.lines.insert(
         0,
@@ -1510,7 +1510,7 @@ fn labeled_top_line(
     label: Option<Vec<RenderSpan<Style>>>,
     theme: Theme,
 ) -> RenderLine<Style> {
-    let (tl, tr, _, _) = theme.frame_style.corners();
+    let (tl, tr, _, _) = theme.skin.frame_style.corners();
     let border_style = Style::default().fg(border_color).bg(theme.root_bg);
     let inner = width.saturating_sub(2);
     let Some(label_spans) = label else {
@@ -1546,7 +1546,7 @@ fn labeled_top_line(
 }
 
 fn labeled_bottom_line(width: usize, border_color: Color, theme: Theme) -> RenderLine<Style> {
-    let (_, _, bl, br) = theme.frame_style.corners();
+    let (_, _, bl, br) = theme.skin.frame_style.corners();
     let border_style = Style::default().fg(border_color).bg(theme.root_bg);
     RenderLine {
         spans: vec![RenderSpan::decoration(
@@ -1600,7 +1600,7 @@ fn wrap_document_in_labeled_frame(
 }
 
 fn frame_user_card_lines(document: &mut Document<Style>, start: usize, width: usize, theme: Theme) {
-    if !theme.frame_style.is_framed() || width < 3 {
+    if !theme.skin.frame_style.is_framed() || width < 3 {
         return;
     }
 
@@ -1611,7 +1611,7 @@ fn frame_user_card_lines(document: &mut Document<Style>, start: usize, width: us
         return;
     }
 
-    let (tl, tr, bl, br) = theme.frame_style.corners();
+    let (tl, tr, bl, br) = theme.skin.frame_style.corners();
     let border_style = Style::default().fg(theme.border).bg(theme.root_bg);
     let horizontal = "─".repeat(width.saturating_sub(2));
     let top = RenderLine {
@@ -1687,11 +1687,11 @@ fn build_reasoning_lines(
         display
     };
 
-    if theme.transcript_style.is_cards() {
+    if theme.skin.transcript_style.is_cards() {
         if effective_display == ThoughtsDisplayMode::Compact && next_reasoning {
             return false;
         }
-        let sep = theme.separator_style.inline();
+        let sep = theme.skin.separator_style.inline();
         let sep_width = display_width(sep);
         let marker_style = Style::default().fg(theme.warning).bg(theme.root_bg);
         let dim_style = Style::default().fg(theme.dim_text).bg(theme.root_bg);
@@ -2323,7 +2323,7 @@ fn build_user_message(
     theme: Theme,
     width: usize,
 ) {
-    if theme.transcript_style.is_cards() && width >= 12 {
+    if theme.skin.transcript_style.is_cards() && width >= 12 {
         build_card_user_message(out, message, theme, width);
         return;
     }
@@ -2337,7 +2337,7 @@ fn build_user_message(
 
     // 顶部空 card 行（decoration）
     push_user_card_line_into(out, "", None, width, theme, None);
-    if theme.frame_style.is_framed() {
+    if theme.skin.frame_style.is_framed() {
         push_user_card_line_into(out, "", None, width, theme, None);
     }
     // 内容行：每个 chunk 一行
@@ -2440,7 +2440,7 @@ fn build_user_message(
 
     // 底部空 card 行（decoration）
     push_user_card_line_into(out, "", None, width, theme, None);
-    if theme.frame_style.is_framed() {
+    if theme.skin.frame_style.is_framed() {
         push_user_card_line_into(out, "", None, width, theme, None);
     }
     frame_user_card_lines(&mut out.document, card_start, width, theme);
@@ -2496,7 +2496,7 @@ fn push_user_card_content_line_into(
     theme: Theme,
     boundary: Break,
 ) {
-    let framed = theme.frame_style.is_framed() && width >= 3;
+    let framed = theme.skin.frame_style.is_framed() && width >= 3;
     let bar_style = if framed {
         Style::default().fg(theme.border).bg(theme.root_bg)
     } else {
@@ -2715,7 +2715,7 @@ fn build_card_user_message(
 }
 
 fn assistant_markdown_content_width(width: usize, theme: Theme) -> usize {
-    if theme.transcript_style.is_cards() && width >= 8 {
+    if theme.skin.transcript_style.is_cards() && width >= 8 {
         width.saturating_sub(4).max(1)
     } else {
         width.saturating_sub(2).max(1)
@@ -2762,7 +2762,7 @@ fn build_assistant_message_lines(
     if let Some(fade) = fade {
         assistant_fade::apply_fade(&mut document, fade);
     }
-    if theme.transcript_style.is_cards() && width >= 8 {
+    if theme.skin.transcript_style.is_cards() && width >= 8 {
         let name = model_label
             .map(str::trim)
             .filter(|label| !label.is_empty() && *label != "pending runtime model")
@@ -2804,7 +2804,7 @@ fn append_tool_document(
     width: usize,
     theme: Theme,
 ) {
-    if theme.frame_style.is_framed() && document.lines.len() <= 1 {
+    if theme.skin.frame_style.is_framed() && document.lines.len() <= 1 {
         pad_card_lines(&mut document, 0, width);
         out.document.append(document);
     } else {
@@ -2982,7 +2982,7 @@ fn build_error_lines(
         .as_deref()
         .or_else(|| localized.as_ref().map(|_| error.message.as_str()))
         .filter(|text| !text.is_empty());
-    if theme.transcript_style.is_cards() && width >= 8 {
+    if theme.skin.transcript_style.is_cards() && width >= 8 {
         let inner_width = width.saturating_sub(4).max(1);
         let mut inner = TimelineDocument {
             document: Document::default(),
@@ -3040,7 +3040,7 @@ fn build_user_shell_lines(
     theme: Theme,
     width: usize,
 ) {
-    if theme.transcript_style.is_cards() && width >= 10 {
+    if theme.skin.transcript_style.is_cards() && width >= 10 {
         let inner_width = width.saturating_sub(4).max(1);
         let mut inner = TimelineDocument {
             document: Document::default(),
@@ -3077,7 +3077,7 @@ fn build_user_shell_lines(
                     |code| format!("exit {code}"),
                 );
                 if result.stdout.truncated || result.stderr.truncated {
-                    status.push_str(theme.separator_style.inline());
+                    status.push_str(theme.skin.separator_style.inline());
                     status.push_str("output truncated");
                 }
                 Some((status, muted_style))
@@ -3485,7 +3485,7 @@ fn reasoning_text_style(theme: Theme) -> ratatui::style::Style {
     let style = ratatui::style::Style::default()
         .fg(theme.muted_text)
         .bg(theme.root_bg);
-    if theme.transcript_style.is_cards() {
+    if theme.skin.transcript_style.is_cards() {
         style.add_modifier(Modifier::ITALIC)
     } else {
         style

@@ -42,7 +42,7 @@ pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
     let panel = panel_area(area);
     frame.render_widget(Clear, panel);
     frame.render_widget(Block::default().style(theme.elevated_style()), panel);
-    let inner = panel.inner(if theme.frame_style.is_framed() {
+    let inner = panel.inner(if theme.skin.frame_style.is_framed() {
         Margin::new(2, 1)
     } else {
         Margin::new(3, 2)
@@ -61,7 +61,7 @@ pub fn render_usage_stats(frame: &mut Frame<'_>, state: &TuiState, area: Rect, t
             SessionPickerScope::All => "ui.session_scope_all",
             SessionPickerScope::Workspace => "ui.session_scope_this",
         }),
-        theme.separator_style.inline(),
+        theme.skin.separator_style.inline(),
         state.t("usage.range_year")
     );
     frame.render_widget(
@@ -613,7 +613,7 @@ fn render_footer(
             picker::muted_style(theme),
         ));
         spans.push(Span::styled(
-            theme.separator_style.wide(),
+            theme.skin.separator_style.wide(),
             picker::muted_style(theme),
         ));
     }

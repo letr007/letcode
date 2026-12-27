@@ -1,3 +1,4 @@
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame,
     layout::{Constraint, Direction, Layout, Rect},
@@ -6,17 +7,170 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph, Wrap},
 };
 
-use crate::agent::TodoStatus;
+use crate::agent::{TodoItem, TodoStatus};
+use crate::tool::mcp::McpServerCatalogEntry;
 
 use super::super::{
+    i18n::Translator,
     measure::display_width,
     presentation::provider_display_name,
-    state::TuiState,
+    state::{BackgroundShellTask, McpDiscoveryState, ModelTokenUsage, TuiState},
     surface,
     theme::{MeterStyle, Theme},
+    timeline::Timeline,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sidebar {
+    scroll: u16,
+    context_expanded: bool,
+    mcp_expanded: bool,
+    todos_expanded: bool,
+    geometry: Geometry,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Geometry {
+    bounds: Rect,
+    inner: Rect,
+    max_scroll: u16,
+    context_header: Rect,
+    mcp_header: Rect,
+    todos_header: Rect,
+    session_id: Rect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarAction {
+    ScrollUp,
+    ScrollDown,
+    ToggleContext,
+    ToggleMcp,
+    ToggleTodos,
+    CopySessionId,
+}
+
+impl Default for Sidebar {
+    fn default() -> Self {
+        Self {
+            scroll: 0,
+            context_expanded: true,
+            mcp_expanded: true,
+            todos_expanded: true,
+            geometry: Geometry::default(),
+        }
+    }
+}
+
+impl Sidebar {
+    pub fn reset_geometry(&mut self) {
+        self.geometry = Geometry::default();
+    }
+
+    pub fn bounds(&self) -> Rect {
+        self.geometry.bounds
+    }
+
+    pub fn covers_cell(&self, column: u16, row: u16) -> bool {
+        self.bounds().contains((column, row).into())
+    }
+
+    pub fn map_mouse_event(&self, mouse: MouseEvent) -> Option<SidebarAction> {
+        let point = (mouse.column, mouse.row).into();
+        let geometry = &self.geometry;
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => [
+                (geometry.context_header, SidebarAction::ToggleContext),
+                (geometry.mcp_header, SidebarAction::ToggleMcp),
+                (geometry.todos_header, SidebarAction::ToggleTodos),
+                (geometry.session_id, SidebarAction::CopySessionId),
+            ]
+            .into_iter()
+            .find_map(|(area, action)| area.contains(point).then_some(action)),
+            MouseEventKind::ScrollUp if geometry.inner.contains(point) => {
+                Some(SidebarAction::ScrollUp)
+            }
+            MouseEventKind::ScrollDown if geometry.inner.contains(point) => {
+                Some(SidebarAction::ScrollDown)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn apply(
+        &mut self,
+        action: SidebarAction,
+        session_id: Option<&str>,
+    ) -> Option<(String, &'static str)> {
+        let expanded = match action {
+            SidebarAction::ScrollUp => {
+                self.scroll = self.scroll.saturating_sub(1);
+                return None;
+            }
+            SidebarAction::ScrollDown => {
+                self.scroll = self.scroll.saturating_add(1).min(self.geometry.max_scroll);
+                return None;
+            }
+            SidebarAction::CopySessionId => {
+                return session_id.map(|id| (id.to_owned(), "runtime.copied_session_id"));
+            }
+            SidebarAction::ToggleContext => &mut self.context_expanded,
+            SidebarAction::ToggleMcp => &mut self.mcp_expanded,
+            SidebarAction::ToggleTodos => &mut self.todos_expanded,
+        };
+        *expanded = !*expanded;
+        self.scroll = 0;
+        None
+    }
+}
+
+struct SidebarData<'a> {
+    translator: Translator,
+    session_id: Option<&'a str>,
+    model_label: &'a str,
+    provider_label: &'a str,
+    permission_mode_label: &'a str,
+    git_branch: Option<&'a str>,
+    current_context_branch: &'a str,
+    usage: Option<&'a ModelTokenUsage>,
+    mcp_discovery: McpDiscoveryState,
+    mcp_servers: &'a [McpServerCatalogEntry],
+    mcp_updating: &'a std::collections::HashSet<String>,
+    todos: &'a [TodoItem],
+    timeline: &'a Timeline,
+    background_shells: &'a [BackgroundShellTask],
+}
+
 pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, theme: Theme) {
+    let mut sidebar = std::mem::take(&mut state.skin.sidebar);
+    let data = SidebarData {
+        translator: state.translator(),
+        session_id: state.session_id.as_deref(),
+        model_label: &state.model_label,
+        provider_label: &state.provider_label,
+        permission_mode_label: &state.permission_mode_label,
+        git_branch: state.git_branch.as_deref(),
+        current_context_branch: &state.current_context_branch,
+        usage: state.active_sidebar_model_token_usage(),
+        mcp_discovery: state.mcp_discovery,
+        mcp_servers: &state.mcp_servers,
+        mcp_updating: &state.mcp_updating,
+        todos: state.latest_todo.as_ref().map_or(&[], |todo| &todo.items),
+        timeline: &state.timeline,
+        background_shells: &state.background_shells,
+    };
+    draw_sidebar(frame, &mut sidebar, &data, area, theme);
+    state.skin.sidebar = sidebar;
+}
+
+fn draw_sidebar(
+    frame: &mut Frame<'_>,
+    sidebar: &mut Sidebar,
+    data: &SidebarData<'_>,
+    area: Rect,
+    theme: Theme,
+) {
+    sidebar.reset_geometry();
     if area.is_empty() {
         return;
     }
@@ -24,7 +178,7 @@ pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, t
     let style = surface::surface_style(theme, surface::SurfaceKind::Element);
     frame.render_widget(Clear, area);
     frame.render_widget(Block::new().style(style), area);
-    state.last_sidebar_bounds = area;
+    sidebar.geometry.bounds = area;
 
     let inner = Rect::new(
         area.x.saturating_add(3),
@@ -36,56 +190,53 @@ pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, t
         return;
     }
 
-    state.last_sidebar_area = inner;
+    sidebar.geometry.inner = inner;
     let label_style = Style::default().fg(theme.muted_text).bg(theme.element_bg);
     let value_style = Style::default().fg(theme.text).bg(theme.element_bg);
     let mut lines = Vec::new();
 
     lines.push(Line::from(Span::styled(
-        state.t("sidebar.title"),
+        data.translator.t("sidebar.title"),
         Style::default()
-            .fg(theme.accent)
+            .fg(theme.sidebar_title.unwrap_or(theme.accent))
             .bg(theme.element_bg)
             .add_modifier(Modifier::BOLD),
     )));
     let session_id_line = lines.len();
     lines.push(Line::from(Span::styled(
-        truncate_middle(
-            state.session_id.as_deref().unwrap_or("—"),
-            inner.width as usize,
-        ),
+        truncate_middle(data.session_id.unwrap_or("—"), inner.width as usize),
         label_style,
     )));
     lines.push(Line::default());
 
     compact_field(
         &mut lines,
-        state.t("sidebar.model"),
-        &state.model_label,
+        data.translator.t("sidebar.model"),
+        data.model_label,
         inner.width as usize,
         theme.accent,
         theme,
     );
     compact_field(
         &mut lines,
-        state.t("sidebar.provider"),
-        &provider_display_name(&state.provider_label),
+        data.translator.t("sidebar.provider"),
+        &provider_display_name(data.provider_label),
         inner.width as usize,
         theme.assistant,
         theme,
     );
     compact_field(
         &mut lines,
-        state.t("sidebar.permission"),
-        &state.permission_mode_label,
+        data.translator.t("sidebar.permission"),
+        data.permission_mode_label,
         inner.width as usize,
-        theme.permission_color(&state.permission_mode_label),
+        theme.permission_color(data.permission_mode_label),
         theme,
     );
-    if let Some(branch) = state.git_branch.as_deref() {
+    if let Some(branch) = data.git_branch {
         compact_field(
             &mut lines,
-            state.t("sidebar.git"),
+            data.translator.t("sidebar.git"),
             branch,
             inner.width as usize,
             theme.user,
@@ -93,13 +244,11 @@ pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, t
         );
     }
 
-    let usage = state
-        .active_sidebar_model_token_usage()
-        .filter(|usage| usage.context_window_tokens > 0);
+    let usage = data.usage.filter(|usage| usage.context_window_tokens > 0);
     compact_field(
         &mut lines,
-        state.t("sidebar.context_node"),
-        &state.current_context_branch,
+        data.translator.t("sidebar.context_node"),
+        data.current_context_branch,
         inner.width as usize,
         usage
             .map(|usage| {
@@ -111,80 +260,88 @@ pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, t
             .unwrap_or(theme.notice),
         theme,
     );
-    let context_header_line = usage.map(|_| lines.len().saturating_add(1));
-    if let Some(usage) = usage {
-        render_context_usage_details(&mut lines, usage, inner.width as usize, state, theme);
-    }
-    let mcp_rows = mcp_row_count(state);
-
-    let context_rendered = usage.is_some();
-    let mcp_rendered = mcp_rows > 0
-        && (state.mcp_discovery != crate::frontend::tui::state::McpDiscoveryState::Ready
-            || !state.mcp_servers.is_empty());
-    if context_rendered && mcp_rendered {
+    let context_header_line = usage.filter(|_| inner.width >= 8).map(|usage| {
+        let header = lines.len() + 1;
+        render_context_usage_details(
+            &mut lines,
+            usage,
+            inner.width as usize,
+            &data.translator,
+            sidebar.context_expanded,
+            theme,
+        );
+        header
+    });
+    let mcp_rendered =
+        data.mcp_discovery == McpDiscoveryState::Loading || !data.mcp_servers.is_empty();
+    if usage.is_some() && mcp_rendered {
         lines.push(Line::default());
     }
     let mcp_header_line = mcp_rendered.then_some(lines.len());
-    render_mcp_status(&mut lines, state, inner.width as usize, mcp_rows, theme);
+    render_mcp_status(
+        &mut lines,
+        data,
+        inner.width as usize,
+        sidebar.mcp_expanded,
+        theme,
+    );
 
     let mut todos_header_line = None;
-    if let Some(todo) = state.latest_todo.as_ref() {
-        let items = todo.items.iter().collect::<Vec<_>>();
-        if !items.is_empty() {
-            lines.push(Line::default());
-            todos_header_line = Some(lines.len());
-            lines.push(Line::from(vec![
-                section_arrow(state.sidebar_todos_expanded, theme),
-                Span::styled(
-                    state.t("sidebar.todos"),
-                    Style::default()
-                        .fg(theme.approval)
-                        .bg(theme.element_bg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!("  {}", items.len()), label_style),
-            ]));
-            if state.sidebar_todos_expanded {
-                for item in items {
-                    let (marker, marker_color) = match item.status {
-                        TodoStatus::Pending => ("○", theme.muted_text),
-                        TodoStatus::InProgress => ("●", theme.approval),
-                        TodoStatus::Blocked => ("!", theme.error),
-                        TodoStatus::Completed => ("✓", theme.success),
-                        TodoStatus::Cancelled => ("×", theme.error),
-                    };
-                    let content_width = inner.width.saturating_sub(2) as usize;
-                    for (index, row) in wrap_to_width(&item.content, content_width)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        lines.push(Line::from(vec![
-                            Span::styled(
-                                if index == 0 {
-                                    format!("{marker} ")
-                                } else {
-                                    "  ".into()
-                                },
-                                Style::default()
-                                    .fg(marker_color)
-                                    .bg(theme.element_bg)
-                                    .add_modifier(Modifier::BOLD),
-                            ),
-                            Span::styled(row, value_style),
-                        ]));
-                    }
+    let items = data.todos;
+    if !items.is_empty() {
+        lines.push(Line::default());
+        todos_header_line = Some(lines.len());
+        lines.push(Line::from(vec![
+            section_arrow(sidebar.todos_expanded, theme),
+            Span::styled(
+                data.translator.t("sidebar.todos"),
+                Style::default()
+                    .fg(theme.approval)
+                    .bg(theme.element_bg)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!("  {}", items.len()), label_style),
+        ]));
+        if sidebar.todos_expanded {
+            for item in items {
+                let (marker, marker_color) = match item.status {
+                    TodoStatus::Pending => ("○", theme.muted_text),
+                    TodoStatus::InProgress => ("●", theme.approval),
+                    TodoStatus::Blocked => ("!", theme.error),
+                    TodoStatus::Completed => ("✓", theme.success),
+                    TodoStatus::Cancelled => ("×", theme.error),
+                };
+                let content_width = inner.width.saturating_sub(2) as usize;
+                for (index, row) in wrap_to_width(&item.content, content_width)
+                    .into_iter()
+                    .enumerate()
+                {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            if index == 0 {
+                                format!("{marker} ")
+                            } else {
+                                "  ".into()
+                            },
+                            Style::default()
+                                .fg(marker_color)
+                                .bg(theme.element_bg)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(row, value_style),
+                    ]));
                 }
             }
         }
     }
 
-    let active_subagents = state.timeline.active_subagents();
-    let task_count = active_subagents.len() + state.background_shells.len();
+    let active_subagents = data.timeline.active_subagents();
+    let task_count = active_subagents.len() + data.background_shells.len();
     if task_count > 0 {
         lines.push(Line::default());
         lines.push(Line::from(vec![
             Span::styled(
-                state.t("sidebar.tasks"),
+                data.translator.t("sidebar.tasks"),
                 Style::default()
                     .fg(theme.approval)
                     .bg(theme.element_bg)
@@ -203,7 +360,7 @@ pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, t
                 value_style,
             )));
         }
-        for task in state.background_shells.iter() {
+        for task in data.background_shells {
             let elapsed = format_elapsed(task.started.elapsed());
             let label = task.title.as_deref().unwrap_or(&task.command);
             lines.push(Line::from(Span::styled(
@@ -224,33 +381,34 @@ pub fn render_sidebar(frame: &mut Frame<'_>, state: &mut TuiState, area: Rect, t
         mcp_header_line.map(|line| rendered_row_before(&lines, line, areas[0].width, style));
     let todos_header_row =
         todos_header_line.map(|line| rendered_row_before(&lines, line, areas[0].width, style));
-    let session_id_row = state
+    let session_id_row = data
         .session_id
-        .as_ref()
         .map(|_| rendered_row_before(&lines, session_id_line, areas[0].width, style));
     let paragraph = Paragraph::new(lines)
         .style(style)
         .wrap(Wrap { trim: false });
     let total_rows = paragraph.line_count(areas[0].width);
-    state.sync_sidebar_scroll(total_rows, areas[0].height);
-    let scroll = state.sidebar_scroll;
-    state.last_sidebar_context_header = context_header_row
+    sidebar.geometry.max_scroll =
+        u16::try_from(total_rows.saturating_sub(areas[0].height as usize)).unwrap_or(u16::MAX);
+    sidebar.scroll = sidebar.scroll.min(sidebar.geometry.max_scroll);
+    let scroll = sidebar.scroll;
+    sidebar.geometry.context_header = context_header_row
         .map(|row| sidebar_header_rect(areas[0], row, scroll))
         .unwrap_or_default();
-    state.last_sidebar_mcp_header = mcp_header_row
+    sidebar.geometry.mcp_header = mcp_header_row
         .map(|row| sidebar_header_rect(areas[0], row, scroll))
         .unwrap_or_default();
-    state.last_sidebar_todos_header = todos_header_row
+    sidebar.geometry.todos_header = todos_header_row
         .map(|row| sidebar_header_rect(areas[0], row, scroll))
         .unwrap_or_default();
-    state.last_sidebar_session_id = session_id_row
+    sidebar.geometry.session_id = session_id_row
         .map(|row| sidebar_header_rect(areas[0], row, scroll))
         .unwrap_or_default();
     frame.render_widget(paragraph.scroll((scroll, 0)), areas[0]);
     if footer_height > 0 {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                state.t("sidebar.toggle_hint"),
+                data.translator.t("sidebar.toggle_hint"),
                 Style::default().fg(theme.dim_text).bg(theme.element_bg),
             )))
             .style(style),
@@ -292,15 +450,12 @@ fn sidebar_header_rect(area: Rect, rendered_line: usize, scroll: u16) -> Rect {
 
 fn render_context_usage_details(
     lines: &mut Vec<Line<'static>>,
-    usage: &crate::frontend::tui::state::ModelTokenUsage,
+    usage: &ModelTokenUsage,
     width: usize,
-    state: &TuiState,
+    translator: &Translator,
+    expanded: bool,
     theme: Theme,
 ) {
-    if width < 8 {
-        return;
-    }
-
     let estimated_composition_tokens =
         usage.prompt_composition.iter().fold(0u64, |total, entry| {
             total.saturating_add(entry.estimated_tokens)
@@ -313,9 +468,9 @@ fn render_context_usage_details(
 
     lines.push(Line::default());
     lines.push(Line::from(vec![
-        section_arrow(state.sidebar_context_expanded, theme),
+        section_arrow(expanded, theme),
         Span::styled(
-            state.t("sidebar.context_usage"),
+            translator.t("sidebar.context_usage"),
             Style::default()
                 .fg(context_usage_color(percent, theme))
                 .bg(theme.element_bg)
@@ -326,12 +481,12 @@ fn render_context_usage_details(
                 "  {} / {}{}{percent}%",
                 compact_count(display_used_tokens),
                 compact_count(usage.context_window_tokens),
-                theme.separator_style.inline(),
+                theme.skin.separator_style.inline(),
             ),
             Style::default().fg(theme.muted_text).bg(theme.element_bg),
         ),
     ]));
-    if !state.sidebar_context_expanded {
+    if !expanded {
         return;
     }
     lines.push(context_bar_line(
@@ -349,7 +504,7 @@ fn render_context_usage_details(
         .enumerate()
         .map(|(index, entry)| {
             context_detail_line(
-                format_composition_label(entry, state),
+                format_composition_label(entry, translator),
                 scaled_composition_tokens(
                     entry.estimated_tokens,
                     estimated_composition_tokens,
@@ -361,7 +516,7 @@ fn render_context_usage_details(
         })
         .collect::<Vec<_>>();
     details.push(context_detail_line(
-        state.t("sidebar.context_remaining"),
+        translator.t("sidebar.context_remaining"),
         remaining,
         theme.muted_text,
         theme,
@@ -371,9 +526,9 @@ fn render_context_usage_details(
 
 fn format_composition_label(
     entry: &crate::agent::PromptCompositionEntry,
-    state: &TuiState,
+    translator: &Translator,
 ) -> String {
-    state.t(match composition_category(entry.category.as_str()) {
+    translator.t(match composition_category(entry.category.as_str()) {
         "system" => "sidebar.context_system",
         "tools" => "sidebar.context_tools",
         "tools_builtin" => "sidebar.context_tools_builtin",
@@ -467,7 +622,7 @@ fn context_bar_spans(
 
 fn context_bar_cell(cell: &[Option<Color>], theme: Theme) -> Span<'static> {
     debug_assert_eq!(cell.len(), 8);
-    if theme.meter_style == MeterStyle::Hairline {
+    if theme.skin.meter_style == MeterStyle::Hairline {
         return hairline_context_bar_cell(cell, theme);
     }
     if cell.iter().all(|color| *color == cell[0]) {
@@ -823,72 +978,58 @@ fn collapsible_field(
     lines.push(Line::from(line));
 }
 
-fn mcp_row_count(state: &TuiState) -> usize {
-    match state.mcp_discovery {
-        crate::frontend::tui::state::McpDiscoveryState::Ready => {
-            usize::from(!state.mcp_servers.is_empty()) + state.mcp_servers.len()
-        }
-        crate::frontend::tui::state::McpDiscoveryState::Loading => 1,
-    }
-}
-
 fn render_mcp_status(
     lines: &mut Vec<Line<'static>>,
-    state: &TuiState,
+    data: &SidebarData<'_>,
     width: usize,
-    row_limit: usize,
+    expanded: bool,
     theme: Theme,
 ) {
-    use crate::frontend::tui::state::McpDiscoveryState;
     use crate::tool::mcp::McpServerStatus;
 
-    if row_limit == 0 {
-        return;
-    }
-
-    match state.mcp_discovery {
+    match data.mcp_discovery {
         McpDiscoveryState::Loading => {
             collapsible_field(
                 lines,
-                state.sidebar_mcp_expanded,
-                state.t("sidebar.mcp"),
-                &state.t("sidebar.mcp_loading"),
+                expanded,
+                data.translator.t("sidebar.mcp"),
+                &data.translator.t("sidebar.mcp_loading"),
                 width,
                 theme.notice,
                 theme,
             );
         }
-        McpDiscoveryState::Ready if state.mcp_servers.is_empty() => {}
+        McpDiscoveryState::Ready if data.mcp_servers.is_empty() => {}
         McpDiscoveryState::Ready => {
             lines.push(Line::from(vec![
-                section_arrow(state.sidebar_mcp_expanded, theme),
+                section_arrow(expanded, theme),
                 Span::styled(
-                    state.t("sidebar.mcp"),
+                    data.translator.t("sidebar.mcp"),
                     Style::default()
                         .fg(theme.accent)
                         .bg(theme.element_bg)
                         .add_modifier(Modifier::BOLD),
                 ),
             ]));
-            if state.sidebar_mcp_expanded {
-                for server in state.mcp_servers.iter().take(row_limit.saturating_sub(1)) {
-                    let (marker, status, color) = if state.mcp_updating.contains(&server.name) {
-                        ("◌", state.t("status.updating"), theme.warning)
+            if expanded {
+                for server in data.mcp_servers {
+                    let (marker, status, color) = if data.mcp_updating.contains(&server.name) {
+                        ("◌", data.translator.t("status.updating"), theme.warning)
                     } else {
                         match &server.status {
                             McpServerStatus::Disabled => {
-                                ("○", state.t("status.disabled"), theme.muted_text)
+                                ("○", data.translator.t("status.disabled"), theme.muted_text)
                             }
                             McpServerStatus::Online { tools } => (
                                 "●",
-                                state.t_fmt(
+                                data.translator.t_fmt(
                                     "sidebar.mcp_server_online",
                                     &[("count", &tools.len().to_string())],
                                 ),
                                 theme.success,
                             ),
                             McpServerStatus::Offline { .. } => {
-                                ("●", state.t("status.offline"), theme.error)
+                                ("●", data.translator.t("status.offline"), theme.error)
                             }
                         }
                     };

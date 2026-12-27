@@ -3029,7 +3029,7 @@ fn rounded_frame_style_uses_rounded_corners_on_user_and_tool_cards() {
     state.apply_event(SessionEvent::ToolFinished(finished));
 
     let mut rounded = Theme::wireframe();
-    rounded.frame_style = crate::frontend::tui::theme::FrameStyle::Rounded;
+    rounded.skin.frame_style = crate::frontend::tui::theme::FrameStyle::Rounded;
 
     let square_out = transcript_lines(&state, Theme::wireframe(), 60)
         .into_iter()
@@ -3082,8 +3082,8 @@ fn transcript_cards_render_adaptive_user_bubble_and_assistant_model_card() {
     )));
 
     let mut rounded_cards = Theme::light();
-    rounded_cards.frame_style = FrameStyle::Rounded;
-    rounded_cards.transcript_style = TranscriptStyle::Cards;
+    rounded_cards.skin.frame_style = FrameStyle::Rounded;
+    rounded_cards.skin.transcript_style = TranscriptStyle::Cards;
 
     let lines = transcript_lines(&state, rounded_cards, 80);
     let rendered = lines
@@ -3155,8 +3155,8 @@ fn transcript_cards_render_adaptive_user_bubble_and_assistant_model_card() {
 
     // FrameStyle::Square switches card corners to square while keeping embedded labels.
     let mut square_cards = Theme::dark();
-    square_cards.frame_style = FrameStyle::Square;
-    square_cards.transcript_style = TranscriptStyle::Cards;
+    square_cards.skin.frame_style = FrameStyle::Square;
+    square_cards.skin.transcript_style = TranscriptStyle::Cards;
     let square_out = transcript_lines(&state, square_cards, 80)
         .into_iter()
         .map(|line| line.to_string())
@@ -3204,9 +3204,9 @@ fn transcript_cards_render_italic_reasoning_cards_and_preserve_toggle() {
     };
 
     let mut cards_space = Theme::glass();
-    cards_space.frame_style = FrameStyle::Rounded;
-    cards_space.transcript_style = TranscriptStyle::Cards;
-    cards_space.separator_style = SeparatorStyle::Space;
+    cards_space.skin.frame_style = FrameStyle::Rounded;
+    cards_space.skin.transcript_style = TranscriptStyle::Cards;
+    cards_space.skin.separator_style = SeparatorStyle::Space;
 
     let expanded_lines = transcript_lines(&state, cards_space, 70);
     let expanded_text = expanded_lines
@@ -3232,7 +3232,7 @@ fn transcript_cards_render_italic_reasoning_cards_and_preserve_toggle() {
 
     // SeparatorStyle::Dot composes with card thought headers.
     let mut cards_dot = cards_space;
-    cards_dot.separator_style = SeparatorStyle::Dot;
+    cards_dot.skin.separator_style = SeparatorStyle::Dot;
     let dot_text = transcript_lines(&state, cards_dot, 70)
         .into_iter()
         .map(|line| line.to_string())
@@ -3320,8 +3320,8 @@ fn transcript_cards_render_error_shell_compaction_and_degrade_at_narrow_width() 
     });
 
     let mut cards = Theme::glass();
-    cards.frame_style = FrameStyle::Rounded;
-    cards.transcript_style = TranscriptStyle::Cards;
+    cards.skin.frame_style = FrameStyle::Rounded;
+    cards.skin.transcript_style = TranscriptStyle::Cards;
 
     let rendered = transcript_lines(&state, cards, 60)
         .into_iter()

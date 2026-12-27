@@ -40,7 +40,7 @@ fn sidebar_registers_the_session_id_row_only_when_present() {
         .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
         .expect("draw");
 
-    let area = state.last_sidebar_session_id;
+    let area = state.skin.sidebar.geometry.session_id;
     assert!(area.width > 0 && area.height > 0);
     let buffer = terminal.backend().buffer();
     let text = (area.x..area.right())
@@ -48,12 +48,19 @@ fn sidebar_registers_the_session_id_row_only_when_present() {
         .map(|cell| cell.symbol())
         .collect::<String>();
     assert!(text.contains("session-1234567890"), "{text}");
+    assert_eq!(
+        state
+            .skin
+            .sidebar
+            .apply(SidebarAction::CopySessionId, state.session_id.as_deref()),
+        Some(("session-1234567890".into(), "runtime.copied_session_id"))
+    );
 
     state.session_id = None;
     terminal
         .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
         .expect("draw");
-    assert_eq!(state.last_sidebar_session_id, Rect::default());
+    assert_eq!(state.skin.sidebar.geometry.session_id, Rect::default());
 }
 
 #[test]
@@ -308,8 +315,8 @@ fn context_details_leave_room_for_mcp_and_todos() {
         .map(|cell| cell.symbol())
         .collect::<String>();
 
-    assert!(state.sidebar_max_scroll > 0);
-    state.scroll_sidebar_to_bottom();
+    assert!(state.skin.sidebar.geometry.max_scroll > 0);
+    state.skin.sidebar.scroll = state.skin.sidebar.geometry.max_scroll;
     terminal
         .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
         .expect("draw scrolled sidebar");
@@ -396,9 +403,6 @@ fn mcp_list_respects_width_and_height_limits() {
 fn sidebar_collapses_context_mcp_and_todo_sections() {
     let mut state = TuiState::default();
     state.set_language(Some(crate::frontend::tui::i18n::Language::En));
-    state.sidebar_context_expanded = false;
-    state.sidebar_mcp_expanded = false;
-    state.sidebar_todos_expanded = false;
     state.set_token_usage(crate::frontend::tui::state::ModelTokenUsage {
         used_tokens: 10_000,
         context_window_tokens: 20_000,
@@ -426,6 +430,29 @@ fn sidebar_collapses_context_mcp_and_todo_sections() {
     });
     let backend = TestBackend::new(42, 24);
     let mut terminal = Terminal::new(backend).expect("terminal");
+    for expected in [
+        SidebarAction::ToggleContext,
+        SidebarAction::ToggleMcp,
+        SidebarAction::ToggleTodos,
+    ] {
+        terminal
+            .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+            .expect("draw");
+        let geometry = &state.skin.sidebar.geometry;
+        let area = match expected {
+            SidebarAction::ToggleContext => geometry.context_header,
+            SidebarAction::ToggleMcp => geometry.mcp_header,
+            _ => geometry.todos_header,
+        };
+        let action = state.skin.sidebar.map_mouse_event(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: area.x,
+            row: area.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        });
+        assert_eq!(action, Some(expected));
+        assert_eq!(state.skin.sidebar.apply(expected, None), None);
+    }
     terminal
         .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
         .expect("draw");
@@ -449,7 +476,7 @@ fn sidebar_collapses_context_mcp_and_todo_sections() {
 #[test]
 fn sidebar_scroll_reveals_overflow_content() {
     let mut state = TuiState::default();
-    state.sidebar_scroll = 3;
+    state.skin.sidebar.scroll = 3;
     state.set_mcp_servers(
         (0..8)
             .map(|index| crate::tool::mcp::McpServerCatalogEntry {
@@ -474,8 +501,20 @@ fn sidebar_scroll_reveals_overflow_content() {
         .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
         .expect("draw");
 
-    assert!(state.sidebar_max_scroll > 0);
-    assert_eq!(state.sidebar_scroll, 3.min(state.sidebar_max_scroll));
+    assert!(state.skin.sidebar.geometry.max_scroll > 0);
+    assert_eq!(state.skin.sidebar.scroll, 3);
+    state.set_sidebar_preference(true, false);
+    assert!(state.skin.sidebar.bounds().is_empty());
+    state.set_sidebar_preference(false, true);
+    terminal
+        .draw(|frame| render_sidebar(frame, &mut state, frame.area(), Theme::dark()))
+        .expect("redraw");
+    assert_eq!(state.skin.sidebar.scroll, 3);
+    assert_eq!(
+        state.skin.sidebar.apply(SidebarAction::ToggleMcp, None),
+        None
+    );
+    assert_eq!(state.skin.sidebar.scroll, 0);
 }
 
 #[test]
@@ -782,7 +821,7 @@ fn sidebar_renders_builtin_and_mcp_tool_buckets_in_en_and_zh_with_distinct_color
 #[test]
 fn hairline_context_bar_keeps_remaining_track_visible_on_transparent_panels() {
     let mut theme = Theme::glass();
-    theme.meter_style = crate::frontend::tui::theme::MeterStyle::Hairline;
+    theme.skin.meter_style = crate::frontend::tui::theme::MeterStyle::Hairline;
 
     let line = context_bar_spans(10, 3, &[(30, theme.accent)], theme);
     let glyphs = line

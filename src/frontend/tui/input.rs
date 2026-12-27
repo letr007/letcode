@@ -1,6 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 
 use super::help::HelpAction;
+use super::skin::{self, SkinAction};
 use super::state::{COMPOSER_ATTACHMENT_MARKER, ComposerUndoGroup, DialogKind, TuiState};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,13 +74,7 @@ pub enum InputAction {
     ScrollToBottom,
     MouseScrollUp,
     MouseScrollDown,
-    SidebarScrollUp,
-    SidebarScrollDown,
-    ToggleSidebarContext,
-    ReplayWelcomeIntro,
-    ToggleSidebarMcp,
-    ToggleSidebarTodos,
-    CopySessionId,
+    Skin(SkinAction),
     MouseSelectionStart(u16, u16),
     MouseSelectionDrag(u16, u16),
     /// Third flag is true when Ctrl/Cmd is held — used to activate underlined links.
@@ -861,51 +856,11 @@ pub fn map_mouse_event(state: &TuiState, mouse: MouseEvent) -> InputAction {
         };
     }
 
-    let over_sidebar = state.sidebar_visible(state.last_terminal_width)
-        && state.last_sidebar_area.width > 0
-        && mouse.column >= state.last_sidebar_area.x
-        && mouse.column < state.last_sidebar_area.right()
-        && mouse.row >= state.last_sidebar_area.y
-        && mouse.row < state.last_sidebar_area.bottom();
+    if let Some(action) = skin::mouse_action(state, mouse) {
+        return InputAction::Skin(action);
+    }
 
     match mouse.kind {
-        MouseEventKind::Down(MouseButton::Left)
-            if state
-                .last_welcome_logo
-                .contains((mouse.column, mouse.row).into()) =>
-        {
-            InputAction::ReplayWelcomeIntro
-        }
-        MouseEventKind::Down(MouseButton::Left)
-            if state
-                .last_sidebar_context_header
-                .contains((mouse.column, mouse.row).into()) =>
-        {
-            InputAction::ToggleSidebarContext
-        }
-        MouseEventKind::Down(MouseButton::Left)
-            if state
-                .last_sidebar_mcp_header
-                .contains((mouse.column, mouse.row).into()) =>
-        {
-            InputAction::ToggleSidebarMcp
-        }
-        MouseEventKind::Down(MouseButton::Left)
-            if state
-                .last_sidebar_todos_header
-                .contains((mouse.column, mouse.row).into()) =>
-        {
-            InputAction::ToggleSidebarTodos
-        }
-        MouseEventKind::Down(MouseButton::Left)
-            if state
-                .last_sidebar_session_id
-                .contains((mouse.column, mouse.row).into()) =>
-        {
-            InputAction::CopySessionId
-        }
-        MouseEventKind::ScrollUp if over_sidebar => InputAction::SidebarScrollUp,
-        MouseEventKind::ScrollDown if over_sidebar => InputAction::SidebarScrollDown,
         MouseEventKind::ScrollUp => InputAction::MouseScrollUp,
         MouseEventKind::ScrollDown => InputAction::MouseScrollDown,
 

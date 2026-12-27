@@ -5,10 +5,12 @@ use super::*;
 use crate::agent::Agent;
 use crate::agent::{CacheUsageReport, TodoItem, TodoStatus};
 use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord, read_records};
+use crate::frontend::tui::components::sidebar::SidebarAction;
 use crate::frontend::tui::help::HelpAction;
 use crate::frontend::tui::runtime::session_cleanup::{
     empty_session_path, remove_current_empty_session,
 };
+use crate::frontend::tui::skin::SkinAction;
 use crate::frontend::tui::state::MAX_CACHED_CHILD_TIMELINES;
 use crate::frontend::tui::{AppPhase, TimelineItem};
 use crate::projection::context_tree::state::{ContextNodeId, ContextTreeOp, ContextTreeState};
@@ -265,7 +267,9 @@ fn copying_a_missing_session_id_leaves_no_toast() {
     runtime.state_mut().session_id = None;
 
     runtime
-        .handle_input_action(InputAction::CopySessionId)
+        .handle_input_action(InputAction::Skin(SkinAction::Sidebar(
+            SidebarAction::CopySessionId,
+        )))
         .expect("copy session id");
 
     assert!(runtime.state().toast.is_none());
@@ -697,41 +701,38 @@ fn prepared_usage_does_not_regress_the_current_context_snapshot() {
 }
 
 #[test]
-fn sidebar_section_toggle_actions_update_expansion_state() {
-    let mut runtime = runtime();
-
-    runtime
-        .handle_input_action(InputAction::ToggleSidebarContext)
-        .expect("toggle context");
-    runtime
-        .handle_input_action(InputAction::ToggleSidebarMcp)
-        .expect("toggle mcp");
-    runtime
-        .handle_input_action(InputAction::ToggleSidebarTodos)
-        .expect("toggle todos");
-
-    assert!(!runtime.state().sidebar_context_expanded);
-    assert!(!runtime.state().sidebar_mcp_expanded);
-    assert!(!runtime.state().sidebar_todos_expanded);
-}
-
-#[test]
 fn sidebar_scroll_actions_update_independent_offset() {
-    let mut runtime = runtime();
-    runtime.state_mut().sidebar_max_scroll = 20;
-    runtime.state_mut().sidebar_scroll = 10;
-    runtime.state_mut().transcript_scroll = 7;
+    use crate::frontend::tui::components::sidebar::render_sidebar;
 
+    let mut runtime = runtime();
+    let mut terminal = Terminal::new(TestBackend::new(42, 7)).expect("terminal");
+    runtime.state_mut().session_id = Some("session".into());
+    runtime.state_mut().transcript_scroll = 7;
+    let mut first_row = |state: &mut TuiState| {
+        let theme = state.theme();
+        let completed = terminal
+            .draw(|frame| render_sidebar(frame, state, frame.area(), theme))
+            .expect("draw");
+        (0..42)
+            .filter_map(|x| completed.buffer.cell((x, 1)))
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+    };
+    let title = first_row(runtime.state_mut());
     runtime
-        .handle_input_action(InputAction::SidebarScrollDown)
+        .handle_input_action(InputAction::Skin(SkinAction::Sidebar(
+            SidebarAction::ScrollDown,
+        )))
         .expect("sidebar scroll down");
-    assert_eq!(runtime.state().sidebar_scroll, 11);
+    assert!(first_row(runtime.state_mut()).contains("session"));
     assert_eq!(runtime.state().transcript_scroll, 7);
 
     runtime
-        .handle_input_action(InputAction::SidebarScrollUp)
+        .handle_input_action(InputAction::Skin(SkinAction::Sidebar(
+            SidebarAction::ScrollUp,
+        )))
         .expect("sidebar scroll up");
-    assert_eq!(runtime.state().sidebar_scroll, 10);
+    assert_eq!(first_row(runtime.state_mut()), title);
 }
 
 #[test]

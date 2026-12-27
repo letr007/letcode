@@ -9,6 +9,7 @@ use super::theme::{
     ComposerLayout, FrameStyle, MeterStyle, SeparatorStyle, SpinnerStyle, Theme, ThemeName,
     TranscriptStyle,
 };
+use super::{palette::Palette, skin::Skin};
 
 const THEMES_DIR: &str = "themes";
 
@@ -68,8 +69,24 @@ pub struct CustomThemeInfo {
     pub label: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct ComposerColors {
+    accent: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SidebarColors {
+    title: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct ThemeFile {
+    #[serde(default)]
+    composer: ComposerColors,
+    #[serde(default)]
+    sidebar: SidebarColors,
+    skin: Option<String>,
+    palette: Option<String>,
     #[serde(default)]
     label: Option<String>,
     #[serde(default)]
@@ -232,26 +249,45 @@ pub fn load_custom_theme(preferences_dir: &Path, id: &str) -> Result<Theme> {
 }
 
 fn load_theme_file(path: &Path) -> Result<(ThemeFile, Theme)> {
+    let file = read_theme_file(path)?;
+    let mut sources = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut next = file.palette.clone();
+    let mut base = Theme::dark();
+    while let Some(name) = next {
+        let id = normalize_theme_id(&name).context("invalid palette id")?;
+        if let Some(builtin) = ThemeName::parse(&id) {
+            base = Theme::preset(builtin);
+            break;
+        }
+        if !seen.insert(id.clone()) {
+            bail!("cyclic palette reference: {id}");
+        }
+        let source = read_theme_file(&path.with_file_name(format!("{id}.toml")))?;
+        next = source.palette.clone();
+        sources.push(source);
+    }
+    base.skin = file.skin()?;
+    for source in sources.iter().rev().chain(std::iter::once(&file)) {
+        source.apply_colors(&mut base)?;
+    }
+    Ok((file, base))
+}
+
+fn read_theme_file(path: &Path) -> Result<ThemeFile> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("failed to read theme file {}", path.display()))?;
     let file: ThemeFile = toml::from_str(&text)
         .with_context(|| format!("failed to parse theme file {}", path.display()))?;
-    let theme = file.to_theme()?;
-    Ok((file, theme))
+    Ok(file)
 }
 
 impl ThemeFile {
-    fn to_theme(&self) -> Result<Theme> {
-        let base = Theme::dark();
-        Ok(Theme {
-            root_bg: parse_optional_color(self.root_bg.as_deref(), "root_bg")?
-                .unwrap_or(base.root_bg),
-            surface_bg: parse_optional_color(self.surface_bg.as_deref(), "surface_bg")?
-                .unwrap_or(base.surface_bg),
-            element_bg: parse_optional_color(self.element_bg.as_deref(), "element_bg")?
-                .unwrap_or(base.element_bg),
-            elevated_bg: parse_optional_color(self.elevated_bg.as_deref(), "elevated_bg")?
-                .unwrap_or(base.elevated_bg),
+    fn skin(&self) -> Result<Skin> {
+        let name = self.skin.as_deref().unwrap_or("default");
+        let base = Skin::parse(name).with_context(|| format!("unknown skin: {name}"))?;
+        Ok(Skin {
+            workspace: base.workspace,
             frame_style: parse_optional_enum(
                 self.frame_style.as_deref(),
                 "frame_style",
@@ -294,6 +330,55 @@ impl ThemeFile {
                 SpinnerStyle::parse,
             )?
             .unwrap_or(base.spinner_style),
+        })
+    }
+
+    fn apply_colors(&self, theme: &mut Theme) -> Result<()> {
+        use super::theme::PaletteEffect;
+        match &mut theme.effect {
+            PaletteEffect::Static => (),
+            PaletteEffect::Plain {
+                surface,
+                element,
+                elevated,
+            } => {
+                *surface &= self.surface_bg.is_none();
+                *element &= self.element_bg.is_none();
+                *elevated &= self.elevated_bg.is_none();
+            }
+            PaletteEffect::Rainbow {
+                accent,
+                user,
+                assistant,
+                approval,
+                notice,
+                border,
+            } => {
+                *accent &= self.accent.is_none();
+                *user &= self.user.is_none();
+                *assistant &= self.assistant.is_none();
+                *approval &= self.approval.is_none();
+                *notice &= self.notice.is_none();
+                *border &= self.border.is_none();
+            }
+        }
+        let base = theme.palette;
+        theme.palette = Palette {
+            composer_accent: parse_optional_color(
+                self.composer.accent.as_deref(),
+                "composer.accent",
+            )?
+            .or(base.composer_accent),
+            sidebar_title: parse_optional_color(self.sidebar.title.as_deref(), "sidebar.title")?
+                .or(base.sidebar_title),
+            root_bg: parse_optional_color(self.root_bg.as_deref(), "root_bg")?
+                .unwrap_or(base.root_bg),
+            surface_bg: parse_optional_color(self.surface_bg.as_deref(), "surface_bg")?
+                .unwrap_or(base.surface_bg),
+            element_bg: parse_optional_color(self.element_bg.as_deref(), "element_bg")?
+                .unwrap_or(base.element_bg),
+            elevated_bg: parse_optional_color(self.elevated_bg.as_deref(), "elevated_bg")?
+                .unwrap_or(base.elevated_bg),
             light: self.light.unwrap_or(base.light),
             border: parse_optional_color(self.border.as_deref(), "border")?.unwrap_or(base.border),
             text: parse_optional_color(self.text.as_deref(), "text")?.unwrap_or(base.text),
@@ -322,7 +407,8 @@ impl ThemeFile {
                 .unwrap_or(base.diff_delete_bg),
             diff_hunk_bg: parse_optional_color(self.diff_hunk_bg.as_deref(), "diff_hunk_bg")?
                 .unwrap_or(base.diff_hunk_bg),
-        })
+        };
+        Ok(())
     }
 }
 

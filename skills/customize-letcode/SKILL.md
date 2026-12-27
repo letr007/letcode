@@ -296,7 +296,22 @@ letcode 把指令 markdown 载入 agent prompt：
 - 若不存在会写入捆绑主题：`tokyonight-night`、`matrix`、`tidy`、`github-dark`、`anthropic`、`github-light`、`gruvbox-light`、`catppuccin-latte`、`catppuccin-frappe`、`catppuccin-macchiato`、`catppuccin-mocha`、`tokyonight-storm`、`tokyonight-moon` 和 `tokyonight-day`（可修改，不会覆盖已有文件）。
 - TUI 用 `/theme` 选择，热重载会重新发现主题目录。
 
-可接受字段（均为可选；颜色未写则回退 dark 调色板）。颜色值必须是
+`skin` 可选 `default`、`wireframe`、`tidy` 或 `left-sidebar`，默认 `default`。`palette` 引用内置主题或同目录主题的 id，默认 `dark`。只继承颜色，不继承布局。文件中的颜色和样式分别覆盖所选配色和骨架。引用不能成环。
+
+例如，保存为 `themes/reading.toml`，用 `/theme reading` 选择。`[composer]` 和 `[sidebar]` 放在所有顶层字段之后。
+
+```toml
+skin = "tidy"
+palette = "github-light"
+
+[composer]
+accent = "#1555bb"  # 普通输入提示，默认跟随 user
+
+[sidebar]
+title = "#334488"   # 侧栏标题，默认跟随 accent
+```
+
+以下字段均为可选。颜色值必须是
 `#RRGGBB`、`#RGB` 或 `"default"`（交由终端默认色）字符串：
 
 ```toml
@@ -331,7 +346,7 @@ diff_add_bg = "#162d20"
 diff_delete_bg = "#36202a"
 diff_hunk_bg = "#1f283c"
 
-# 布局与样式（均为可选；省略时沿用默认样式，非法值报错）
+# 布局与样式（省略时沿用所选骨架的样式，非法值报错）
 frame_style = "none"             # none | square | rounded（消息卡、弹窗与选择器框线）
 transcript_style = "classic"     # classic | cards（传统对话流或带内嵌标题的卡片、自适应用户气泡与斜体思考块）
 separator_style = "dot"          # dot | space（页脚、输入区元信息与弹窗提示分隔符）

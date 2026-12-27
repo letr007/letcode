@@ -50,7 +50,7 @@ fn draw(state: &mut TuiState, width: u16, height: u16) -> String {
 fn reader_shell_follows_picker_theme_and_header_styles() {
     let area = Rect::new(0, 0, 120, 30);
     let mut rounded = Theme::wireframe();
-    rounded.frame_style = crate::frontend::tui::theme::FrameStyle::Rounded;
+    rounded.skin.frame_style = crate::frontend::tui::theme::FrameStyle::Rounded;
     for theme in [
         Theme::dark(),
         Theme::plain_for(None),
@@ -61,7 +61,7 @@ fn reader_shell_follows_picker_theme_and_header_styles() {
         let mut state = state(Language::En);
         let buffer = draw_buffer(&mut state, area.width, area.height, theme);
         let panel = reader_area(area);
-        let framed = theme.frame_style.is_framed();
+        let framed = theme.skin.frame_style.is_framed();
         let inner = panel.inner(if framed {
             Margin::new(2, 1)
         } else {
@@ -69,7 +69,7 @@ fn reader_shell_follows_picker_theme_and_header_styles() {
         });
         let corner = &buffer[(panel.x, panel.y)];
         let expected_corner = if framed {
-            theme.frame_style.corners().0
+            theme.skin.frame_style.corners().0
         } else {
             " "
         };
@@ -195,7 +195,7 @@ fn reader_handles_small_terminals_and_chinese_content() {
 fn reader_footer_respects_separator_style() {
     let mut state = state(Language::En);
     let mut theme = Theme::dark();
-    theme.separator_style = crate::frontend::tui::theme::SeparatorStyle::Space;
+    theme.skin.separator_style = crate::frontend::tui::theme::SeparatorStyle::Space;
     let area = Rect::new(0, 0, 120, 30);
     let buffer = draw_buffer(&mut state, area.width, area.height, theme);
     let panel = reader_area(area);
