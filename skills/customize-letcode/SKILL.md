@@ -301,6 +301,8 @@ letcode 把指令 markdown 载入 agent prompt：
 
 `skin` 选择已编译的界面骨架，默认 `default`。复用某个主题的布局时，沿用它的 `skin` 值，主题 id 不一定是骨架名。
 
+旁路会话默认左右分屏，至少需要 81 列。设置 `skin = "stacked"` 可上下分屏，至少需要 21 行。空间不足时只显示当前窗格。
+
 `palette` 引用内置主题或同目录主题的 id，默认 `dark`。只继承颜色，不继承布局。文件中的颜色和样式分别覆盖所选配色和骨架。引用不能成环。
 
 例如，保存为 `themes/reading.toml`，用 `/theme reading` 选择。`[composer]` 和 `[sidebar]` 放在所有顶层字段之后。

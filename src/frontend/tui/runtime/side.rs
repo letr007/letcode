@@ -443,7 +443,12 @@ impl Side {
         }
 
         let was_visible = self.split.visible();
-        self.split.layout(paint.area(), show_side, now);
+        self.split.layout(
+            paint.area(),
+            main.theme().skin.workspace.side,
+            show_side,
+            now,
+        );
         if !show_side && !self.split.visible() {
             self.outgoing = None;
             // The first layout initializes the sidebar at the supplied width.
@@ -489,9 +494,12 @@ fn workspace_key(state: &mut TuiState, key: KeyEvent, split: bool) -> InputActio
     }
     if state.child_navigation_prefix {
         // A prompt arriving between Ctrl-X and its suffix must not consume the suffix as an answer.
+        let stacked = split && state.theme().skin.workspace.side.stacked();
         let action = match key.code {
             KeyCode::Left if split => InputAction::ChildPrev,
             KeyCode::Right if split => InputAction::ChildNext,
+            KeyCode::Up if stacked => InputAction::ChildPrev,
+            KeyCode::Down if stacked => InputAction::ChildNext,
             KeyCode::Char('w' | 'W') => InputAction::ToggleSide,
             KeyCode::Char('b' | 'B') if split => InputAction::ToggleSidebar,
             _ if waiting || state.dialog_is_open() || state.slash_panel_is_open() => {
@@ -533,14 +541,14 @@ pub(super) fn process_terminal_event(
         return Ok(());
     }
     if let Event::Mouse(mouse) = event {
-        if main.side.outgoing.is_some() && main.side.split.side_at(mouse.column) {
+        if main.side.outgoing.is_some() && main.side.split.side_at(mouse.column, mouse.row) {
             return Ok(());
         }
         if let Some(pane) = &main.side.pane
             && ((!pane.stats && main.state.skin.panel.visible())
                 || (pane.stats
                     && main.side.split.visible()
-                    && main.side.split.side_at(mouse.column)))
+                    && main.side.split.side_at(mouse.column, mouse.row)))
         {
             return Ok(());
         }
@@ -561,7 +569,7 @@ pub(super) fn process_terminal_event(
         }
         return Ok(());
     };
-    let mut right = pane.focused && !pane.stats;
+    let mut route_side = pane.focused && !pane.stats;
     if let Event::Mouse(mouse) = event
         && !pane.stats
     {
@@ -575,17 +583,21 @@ pub(super) fn process_terminal_event(
             return Ok(());
         }
         if !matches!(mouse.kind, MouseEventKind::Drag(_) | MouseEventKind::Up(_)) {
-            right = main.side.split.side_at(mouse.column);
+            route_side = main.side.split.side_at(mouse.column, mouse.row);
         }
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-            pane.focused = right;
+            pane.focused = route_side;
             pane.confirm = None;
             main.state.child_navigation_prefix = false;
             pane.runtime.state.child_navigation_prefix = false;
         }
     }
     let stats = pane.stats;
-    let rt = if right { &mut pane.runtime } else { &mut *main };
+    let rt = if route_side {
+        &mut pane.runtime
+    } else {
+        &mut *main
+    };
     let prefixed = rt.state.child_navigation_prefix;
     let action = match event {
         Event::Key(key) => workspace_key(&mut rt.state, key, true),
@@ -609,7 +621,12 @@ pub(super) fn process_terminal_event(
         }
         InputAction::ChildPrev | InputAction::ChildNext if prefixed => {
             let pane = main.side.pane.as_mut().unwrap();
-            pane.focused = action == InputAction::ChildNext;
+            let side_first = main.state.theme().skin.workspace.side.side_first();
+            pane.focused = if side_first {
+                action == InputAction::ChildPrev
+            } else {
+                action == InputAction::ChildNext
+            };
             pane.stats = false;
             pane.confirm = None;
         }
@@ -619,21 +636,21 @@ pub(super) fn process_terminal_event(
         | InputAction::ChildParent => {
             rt.show_toast(rt.state.t("side.child"), ToastKind::Info);
         }
-        InputAction::Interrupt if right && !rt.has_cancellable_work() => {
+        InputAction::Interrupt if route_side && !rt.has_cancellable_work() => {
             main.request_close(Close::Escape);
         }
-        InputAction::Quit if right && !rt.engine_turn_is_active() => {
+        InputAction::Quit if route_side && !rt.engine_turn_is_active() => {
             main.request_close(Close::Toggle)
         }
         InputAction::ShowModel
         | InputAction::ShowReasoning
         | InputAction::CycleReasoningEffort
         | InputAction::ShowAgents
-            if right =>
+            if route_side =>
         {
             rt.show_toast(rt.state.t("side.unavailable"), ToastKind::Info);
         }
-        _ if right => {
+        _ if route_side => {
             let pane = main.side.pane.as_mut().unwrap();
             pane.handle(action, allow_submit)?;
             if std::mem::take(&mut pane.runtime.state.quit_requested) {

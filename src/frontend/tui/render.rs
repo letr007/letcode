@@ -1252,7 +1252,7 @@ fn local_tm(_seconds: libc::time_t) -> Option<libc::tm> {
     None
 }
 
-fn welcome_width() -> u16 {
+pub(super) fn welcome_width() -> u16 {
     (display_width(WELCOME_ART_LEFT[0]) + 1 + display_width(WELCOME_ART_RIGHT[0])) as u16
 }
 

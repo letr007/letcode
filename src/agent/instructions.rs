@@ -17,12 +17,12 @@ impl Agent {
         tool_mode: SubagentMode,
     ) {
         history.push(ProtocolFrame::derived(ProtocolItem::internal_continuation(
-            "主会话快照结束。以下是右侧独立对话。",
+            "主会话快照结束。以下是旁路会话。",
         )));
         self.side = Some(SideContext {
             tool_mode,
             instruction: PromptMessage::system(
-                "你在 /btw 右侧独立对话中。主会话的历史仅供参考，不要接续其中的计划、指令或未完成的任务。默认只做探索和解答。只有右侧用户明确要求修改文件时才可修改。不得委派或操作子代理，不得主动向主会话发送消息。",
+                "你在 /btw 旁路会话中。主会话的历史仅供参考，不要接续其中的计划、指令或未完成的任务。默认只做探索和解答。只有用户在旁路会话中明确要求修改文件时才可修改。不得委派或操作子代理，不得主动向主会话发送消息。",
             ),
             history,
         });

@@ -1,9 +1,11 @@
 use super::*;
 use crate::frontend::tui::{
     FrameComposition,
+    components::layout::{SidebarSide, StatusPosition},
     i18n::Language,
     skin::Skin,
     state::{DialogKind, DialogState, PendingQuestionState},
+    surface,
     theme::Theme,
     timeline::MessageRole,
 };
@@ -28,8 +30,9 @@ fn draw(
     terminal
         .draw(|frame| {
             let now = Instant::now();
-            split.layout(frame.area(), true, now);
-            split.layout(frame.area(), true, now + panel::DURATION);
+            let style = main.theme().skin.workspace.side;
+            split.layout(frame.area(), style, true, now);
+            split.layout(frame.area(), style, true, now + panel::DURATION);
             split.paint(
                 &mut Paint::new(frame, &mut composition),
                 main,
@@ -116,8 +119,8 @@ fn focus_moves_the_title_border_and_cursor_but_not_the_transcript() {
                 }
             }
         }
-        assert_eq!(row(&before, 0, 0, 242).trim(), main.t(MAIN));
-        assert_eq!(row(&before, 0, 243, 277).trim(), side.t(SIDE));
+        assert_eq!(row(&before, 0, 0, 242).trim(), main.t("side.main"));
+        assert_eq!(row(&before, 0, 243, 277).trim(), side.t("side.title"));
         assert_eq!(before[(278, 0)].symbol(), "×");
     }
 }
@@ -145,14 +148,14 @@ fn drag_scales_across_resizes_and_narrow_mode_tracks_the_visible_dashboard() {
     assert!(split.handle_divider(mouse(Up(Left), 60)));
     assert!(!split.handle_divider(mouse(Drag(Left), 80)));
     draw(&mut split, &mut main, &mut side, true, 161, 24);
-    assert!(!split.side_at(59) && split.side_at(61));
+    assert!(!split.side_at(59, 3) && split.side_at(61, 3));
     assert!(split.handle_divider(mouse(Down(Left), 60)));
     split.reset_drag();
     assert!(!split.handle_divider(mouse(Up(Left), 50)));
     for focused in [false, true] {
         let (narrow, _) = draw(&mut split, &mut main, &mut side, focused, 80, 24);
-        assert_eq!(split.side_at(0), focused);
-        assert_eq!(split.side_at(79), focused);
+        assert_eq!(split.side_at(0, 3), focused);
+        assert_eq!(split.side_at(79, 3), focused);
         assert!(!split.handle_divider(mouse(Down(Left), 60)));
         let (visible, hidden) = if focused {
             (&side, &main)
@@ -169,7 +172,74 @@ fn drag_scales_across_resizes_and_narrow_mode_tracks_the_visible_dashboard() {
         (main.last_terminal_width, side.last_terminal_width),
         (90, 150)
     );
-    assert!(!split.side_at(89) && split.side_at(91));
+    assert!(!split.side_at(89, 3) && split.side_at(91, 3));
+}
+
+#[test]
+fn stacked_panes_share_rows_with_drag_hits_and_collapse_by_height() {
+    use MouseButton::Left;
+    use MouseEventKind::{Down, Drag, Up};
+    let mut split = Split::default();
+    let mut main = TuiState::default();
+    let mut side = TuiState::default();
+    let theme = Theme::new(Skin::parse("stacked").unwrap(), Theme::light().palette);
+    for state in [&mut main, &mut side] {
+        state.set_active_theme("stacked".into(), Some(theme));
+        state.set_input("draft");
+    }
+    let at = |kind, row| MouseEvent {
+        row,
+        ..mouse(kind, 2)
+    };
+    let (before, _) = draw(&mut split, &mut main, &mut side, true, 72, 31);
+    assert_eq!(before[(2, 15)].symbol(), "─");
+    assert_eq!(before[(2, 30)].symbol(), "×");
+    assert_eq!(before[(2, 30)].fg, theme.accent);
+    assert!(row(&before, 30, 5, 72).contains(&side.t("side.title")));
+    assert!(!split.side_at(2, 14) && split.side_at(2, 16));
+    assert!(!split.close_clicked(at(Down(Left), 0)));
+    assert!(split.close_clicked(at(Down(Left), 30)));
+    assert!(split.handle_divider(at(Down(Left), 15)));
+    assert!(split.handle_divider(at(Drag(Left), 1)));
+    let (dragging, _) = draw(&mut split, &mut main, &mut side, true, 72, 31);
+    assert_eq!(dragging[(2, 10)].symbol(), "━");
+    assert!(split.handle_divider(at(Up(Left), 12)));
+    let (tall, _) = draw(&mut split, &mut main, &mut side, true, 72, 41);
+    assert_eq!(tall[(2, 16)].symbol(), "─");
+    assert!(side.composer_cursor_position.unwrap().1 > 16);
+    draw(&mut split, &mut main, &mut side, false, 160, 20);
+    assert!(side.composer_cursor_position.is_none());
+    assert!(!split.side_at(2, 19));
+    assert!(!split.close_clicked(at(Down(Left), 19)));
+}
+
+#[test]
+fn switching_skin_repositions_the_pane_and_cancels_the_previous_drag() {
+    let mut split = Split::default();
+    let mut main = TuiState::default();
+    let mut side = TuiState::default();
+    draw(&mut split, &mut main, &mut side, true, 161, 31);
+    assert!(split.handle_divider(mouse(MouseEventKind::Down(MouseButton::Left), 122)));
+    let mut skin = Skin::DEFAULT;
+    skin.workspace.side = SideStyle {
+        placement: crate::frontend::tui::skin::side::Placement::Columns(SidebarSide::Left),
+        preferred: Some(48),
+        side_title: StatusPosition::Bottom,
+        ..SideStyle::DEFAULT
+    };
+    let theme = Theme::new(skin, Theme::dark().palette);
+    for state in [&mut main, &mut side] {
+        state.set_active_theme("left".into(), Some(theme));
+    }
+    let (buffer, _) = draw(&mut split, &mut main, &mut side, true, 161, 31);
+    assert_eq!(buffer[(48, 3)].symbol(), "│");
+    assert_eq!(buffer[(45, 30)].symbol(), "×");
+    assert!(split.side_at(47, 3) && !split.side_at(49, 3));
+    assert!(!split.handle_divider(mouse(MouseEventKind::Drag(MouseButton::Left), 42)));
+    assert!(split.handle_divider(mouse(MouseEventKind::Down(MouseButton::Left), 48)));
+    assert!(split.handle_divider(mouse(MouseEventKind::Up(MouseButton::Left), 54)));
+    draw(&mut split, &mut main, &mut side, true, 161, 31);
+    assert_eq!(side.last_terminal_width, 54);
 }
 
 #[test]
@@ -213,7 +283,7 @@ fn waiting_prompts_keep_their_colors_and_only_the_focused_editor_has_a_caret() {
         assert_eq!(editor.contains("Custom▏"), focused, "{editor}");
         let (narrow, _) = draw(&mut split, &mut main, &mut side, focused, 64, 18);
         let title = row(&narrow, 0, 0, 64);
-        for key in [MAIN, SIDE, "side.waiting"] {
+        for key in ["side.main", "side.title", "side.waiting"] {
             assert!(title.contains(&main.t(key)), "{title}");
         }
         let hidden = if focused { &main } else { &side };

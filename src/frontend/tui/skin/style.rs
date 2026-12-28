@@ -1,3 +1,4 @@
+use super::side::SideStyle;
 use crate::frontend::tui::components::layout::{SidebarSide, StatusPosition};
 
 /// Box border style for framed cards, pickers, dialogs, and connected prompts.
@@ -162,6 +163,7 @@ pub struct Workspace {
     pub page: Page,
     pub sidebar: SidebarSide,
     pub status: StatusPosition,
+    pub side: SideStyle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -177,6 +179,7 @@ impl Skin {
             page: Page::Standard,
             sidebar: SidebarSide::Right,
             status: StatusPosition::Bottom,
+            side: SideStyle::DEFAULT,
         },
         frame_style: FrameStyle::None,
         transcript_style: TranscriptStyle::Classic,
@@ -207,6 +210,13 @@ impl Skin {
             "wireframe" => Some(Self::WIREFRAME),
             "tidy" => Some(Self::TIDY),
             "folio" => Some(super::folio::SKIN),
+            "stacked" => Some(Self {
+                workspace: Workspace {
+                    side: SideStyle::STACKED,
+                    ..Self::DEFAULT.workspace
+                },
+                ..Self::DEFAULT
+            }),
             "left-sidebar" => Some(Self {
                 workspace: Workspace {
                     sidebar: SidebarSide::Left,

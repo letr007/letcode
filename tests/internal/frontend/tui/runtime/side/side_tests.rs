@@ -442,6 +442,38 @@ async fn title_close_targets_only_the_visible_side_and_confirms_busy_or_unsent_w
 }
 
 #[tokio::test]
+async fn stacked_focus_and_close_follow_the_visible_panes() {
+    use crate::frontend::tui::{skin::Skin, theme::Theme};
+    let mut pair = Pair::ready().await;
+    let theme = Theme::new(Skin::parse("stacked").unwrap(), Theme::dark().palette);
+    pair.main
+        .state
+        .set_active_theme("stacked".into(), Some(theme));
+    pair.paint(72);
+    let click = |pair: &mut Pair, row| {
+        pair.send(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 2,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }));
+    };
+    pair.chord(KeyCode::Up);
+    assert!(!pair.pane().focused);
+    pair.chord(KeyCode::Down);
+    assert!(pair.pane().focused);
+    click(&mut pair, 0);
+    assert!(!pair.pane().focused);
+    click(&mut pair, 18);
+    assert!(pair.pane().focused);
+    click(&mut pair, 25);
+    assert!(pair.pane().confirm.is_some());
+    click(&mut pair, 25);
+    assert!(!pair.main.side.is_open());
+    pair.main.side.shutdown().await;
+}
+
+#[tokio::test]
 async fn side_slash_menu_and_keyboard_completion_use_the_same_commands() {
     use crate::frontend::tui::slash::matching_completion_commands;
     let mut pair = Pair::ready().await;

@@ -87,11 +87,11 @@ Normally, close dialogs and completion lists first. You can still open a side co
 
 **Side conversations**
 
-Use `/btw question` or `/side question` even while the main task runs. The right pane takes a snapshot of the main context, model and reasoning effort when opened. Ask follow-ups there. Messages stay separate; copy what you need manually. Both panes share the working directory. The side agent is instructed to explore by default and edit only on explicit request, under the usual approvals.
+Use `/btw question` or `/side question` even while the main task runs. The side conversation takes a snapshot of the main context, model and reasoning effort when opened. Ask follow-ups there. Messages stay separate; copy what you need manually. Both panes share the working directory. The side agent is instructed to explore by default and edit only on explicit request, under the usual approvals.
 
-Drag the divider to resize. Narrow terminals show the focused pane. Type `/` in the side pane to see available commands. Side conversations and subagent views are mutually exclusive.
+Panes sit side by side by default. Set `skin = "stacked"` in the theme file to stack them vertically. Use `Ctrl+X` then `↑` or `↓` to focus the upper or lower pane. Drag the divider to resize. When space is limited, only the focused pane is visible. Type `/` in the side pane to see available commands. Side conversations and subagent views are mutually exclusive.
 
-Click `×` in the top-right corner to close the side conversation. Click again to confirm if work is running or a draft is unsent. In the side pane, `Esc` dismisses selections or dialogs first, interrupts a running turn, or closes an idle conversation. Closing discards the conversation. Reopening takes a new snapshot.
+Click `×` in the side pane’s title bar to close the conversation. Click again to confirm if work is running or a draft is unsent. In the side pane, `Esc` dismisses selections or dialogs first, interrupts a running turn, or closes an idle conversation. Closing discards the conversation. Reopening takes a new snapshot.
 
 Conversation events are recorded in session logs.
 `/resume` opens a picker; `/resume <session_id>` restores a session by ID or prefix.
