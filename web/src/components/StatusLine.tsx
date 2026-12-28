@@ -573,7 +573,7 @@ export function StatusLine(props: StatusLineProps) {
             onClick={() => props.onOpenSettings?.("safety")}
             data-status-priority="4"
             style={{ display: "none" }}
-            class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            class="inline-flex min-h-6 shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]">
               <path stroke-linecap="round" stroke-linejoin="round" d="M8 2 3 4v3.8c0 3.1 2.1 5.6 5 6.4 2.9-.8 5-3.3 5-6.4V4L8 2Z" />
@@ -610,7 +610,7 @@ export function StatusLine(props: StatusLineProps) {
           <button
             type="button"
             onClick={() => props.onToggleTodos?.()}
-            class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            class="inline-flex min-h-6 shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
             <span class="text-[var(--ok)]">✓</span>
             <span>{doneTodos()}/{todos().length}</span>
@@ -624,7 +624,7 @@ export function StatusLine(props: StatusLineProps) {
             title={snapshot()?.session.id}
             data-status-priority="9"
             style={{ display: "none" }}
-            class="inline-flex shrink-0 font-mono text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+            class="inline-flex min-h-6 shrink-0 items-center font-mono text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
           >
             {copiedId() ? t("messages.copied") : `#${shortSessionId()}`}
           </button>
@@ -668,7 +668,7 @@ export function StatusLine(props: StatusLineProps) {
                       window: formatCompact(u().context_window_tokens),
                       pct: seg().usedPct,
                     })}
-                    class="flex items-center gap-2 rounded-md px-1 py-0.5 transition hover:bg-[var(--bg-surface-hover)]"
+                    class="flex min-h-6 items-center gap-2 rounded-md px-1 py-0.5 transition hover:bg-[var(--bg-surface-hover)]"
                   >
                     <Show when={u().context_window_tokens > 0}>
                       <span data-status-priority="7" style={{ display: "none" }} class="inline-flex">
@@ -819,11 +819,11 @@ export function StatusLine(props: StatusLineProps) {
         </Show>
 
         <span data-status-priority="10" style={{ display: "none" }} class="inline-flex items-center gap-2.5">
-          <span class="opacity-35">·</span>
+          <span aria-hidden="true" class="opacity-35">·</span>
           <button
             type="button"
             onClick={() => props.onOpenHelp?.()}
-            class="text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+            class="inline-flex min-h-6 items-center text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
           >
             / commands
           </button>

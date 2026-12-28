@@ -963,7 +963,7 @@ impl WorkspaceManager {
         }
         let mut entries = self.entries.lock().expect("workspace registry poisoned");
         let mut next = entries.clone();
-        next.retain(|_, entry| !entry.remote_config().is_some_and(|cfg| cfg.url == url));
+        next.retain(|_, entry| entry.remote_config().is_none_or(|cfg| cfg.url != url));
         for mount in mounts {
             next.insert(mount.id.clone(), Arc::new(mount));
         }

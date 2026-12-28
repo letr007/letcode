@@ -1815,6 +1815,13 @@ export function Composer(props: ComposerProps) {
                   ? t("composer.placeholderRunning")
                   : t("composer.placeholder")
             }
+            aria-label={
+              shellMode()
+                ? t("composer.shellPlaceholder")
+                : isRunning()
+                  ? t("composer.placeholderRunning")
+                  : t("composer.placeholder")
+            }
             class={`block max-h-44 w-full resize-none bg-transparent px-4 pb-2 ${shellMode() ? "pt-2 font-mono text-[13px]" : "pt-3.5 text-[14.5px]"} leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none`}
           />
 

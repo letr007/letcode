@@ -306,10 +306,10 @@ export function App() {
     >
       <div
         style={{ height: viewportHeight() }}
-        class="flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+        class="terminal-app flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
       >
         <aside
-          class={`sidebar-shell hidden shrink-0 overflow-hidden bg-[var(--bg-sidebar)] lg:block ${
+          class={`terminal-sidebar-shell sidebar-shell hidden shrink-0 overflow-hidden bg-[var(--bg-sidebar)] lg:block ${
             sidebarCollapsed()
               ? "w-0 border-r-0 opacity-0"
               : "w-[264px] border-r border-[var(--border-subtle)] opacity-100"
@@ -330,7 +330,7 @@ export function App() {
         </MobileSessions>
 
         <div class="flex min-w-0 flex-1 flex-col">
-          <header class="flex h-[50px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 sm:px-5">
+          <header class="terminal-topbar flex h-[50px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 sm:px-5">
             <div class="flex min-w-0 items-center gap-2">
               <button
                 ref={drawerTrigger}
@@ -483,7 +483,7 @@ export function App() {
           <ToastOverlay />
 
           <div
-            class="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+            class="terminal-stage relative flex min-h-0 flex-1 flex-col overflow-hidden"
             data-stage-motion={stageMotion() ? "true" : undefined}
           >
             <Show when={showSessionProgress()}>
@@ -527,7 +527,7 @@ export function App() {
                 </div>
               </div>
 
-              <div ref={composerDockRef} class="shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-1 pt-2 sm:px-6">
+              <div ref={composerDockRef} class="terminal-composer-dock shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-1 pt-2 sm:px-6">
                 <div class="mx-auto w-full max-w-[780px]">
                   <div
                     class="accordion-grid"
@@ -573,7 +573,7 @@ export function App() {
                 </div>
               </div>
 
-              <div ref={statusSlotRef} class="shrink-0">
+              <div ref={statusSlotRef} class="terminal-status shrink-0">
                 <StatusLine
                   onOpenSettings={openSettings}
                   onToggleTodos={handleToggleTodos}
