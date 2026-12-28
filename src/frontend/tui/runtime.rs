@@ -36,7 +36,7 @@ use super::state::{
     DialogKind, DialogState, PendingQuestionState, PermissionChoice, QuestionAdvance,
     SavedComposer, SessionPickerScope, ToastKind, TranscriptClickTarget, TuiState,
 };
-use super::terminal::{OwnedTerminal, TerminalStatus};
+use super::terminal::{OwnedTerminal, TerminalSession, TerminalStatus};
 use super::theme::{Theme, ThemeName};
 use super::theme_file::{
     discover_custom_themes, ensure_bundled_themes, load_custom_theme, normalize_theme_id,
@@ -4705,17 +4705,19 @@ pub async fn run_tui(
         runtime.start_update_check();
         runtime.start_session_archive_pass(config.global.session_archive);
         runtime.session_title = projection.session_title;
-        let mut terminal = OwnedTerminal::new()?;
-        // 必须在输入读取开始前：探针窗口里读到的按键无法归还事件流。
-        runtime
-            .state
-            .set_terminal_bg(super::terminal_bg::query_background());
-        let graphics = super::graphics::Graphics::new(ingress.manager().workspace().root());
-        // Restore platform input modes before OwnedTerminal restores raw mode.
-        let mut input = super::terminal_input::TerminalInput::new()?;
-        runtime.update_terminal_title(&mut terminal)?;
+        let mut session = TerminalSession::enter()?;
+        let mode = super::graphics::GraphicsMode::from_env();
+        let capabilities = session.probe(mode.probe_request());
+        runtime.state.set_terminal_bg(capabilities.background);
+        let graphics = super::graphics::Graphics::new(
+            ingress.manager().workspace().root(),
+            mode.select_protocol(&capabilities),
+            capabilities.cell_size,
+        );
+        let (terminal, input) = session.split();
+        runtime.update_terminal_title(terminal)?;
         terminal.set_status(runtime.terminal_status())?;
-        let mut drawer = TerminalDrawer::new(&mut terminal, graphics);
+        let mut drawer = TerminalDrawer::new(terminal, graphics);
 
         if let Some(session_id) = resume_session_id {
             runtime.session_resume_pending = true;

@@ -23,6 +23,7 @@ struct Tile {
 
 pub(crate) struct Graphics {
     protocol: Option<Protocol>,
+    measured_cell: Option<(u16, u16)>,
     dimensions: Option<Rect>,
     pub(crate) cache: PreviewCache,
     uploaded: HashSet<u32>,
@@ -36,9 +37,14 @@ pub(crate) struct Plan {
 }
 
 impl Graphics {
-    pub(crate) fn new(workspace: &std::path::Path) -> Self {
+    pub(crate) fn new(
+        workspace: &std::path::Path,
+        protocol: Option<Protocol>,
+        measured_cell: Option<(u16, u16)>,
+    ) -> Self {
         Self {
-            protocol: capability::detect(),
+            protocol,
+            measured_cell,
             dimensions: None,
             cache: PreviewCache::new(workspace),
             uploaded: HashSet::new(),
@@ -54,7 +60,7 @@ impl Graphics {
         self.resized = self.dimensions != Some(area);
         self.dimensions = Some(area);
         let cell = if self.resized {
-            capability::cell_size(protocol).unwrap_or_default()
+            capability::cell_size(protocol, self.measured_cell).unwrap_or_default()
         } else {
             self.cache.cell
         };

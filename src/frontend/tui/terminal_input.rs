@@ -1,4 +1,6 @@
-#[cfg(windows)]
+mod probe;
+
+pub(super) use probe::{TerminalCapabilities, TerminalProbeRequest};
 use std::collections::VecDeque;
 use std::io;
 use std::time::Duration;
@@ -7,7 +9,6 @@ use std::time::Instant;
 
 use crossterm::event::Event;
 
-#[cfg(any(test, windows))]
 mod vt {
     use super::*;
     use crossterm::event::{
@@ -76,7 +77,7 @@ mod vt {
             }
         }
 
-        #[cfg(test)]
+        #[cfg(any(test, unix))]
         pub(crate) fn feed(&mut self, bytes: &[u8], maybe_more: bool) -> Vec<Event> {
             self.observe_bytes(bytes);
             self.feed_observed(bytes, maybe_more)
@@ -561,45 +562,78 @@ mod windows_native {
                 }
 
                 let remaining = deadline.saturating_duration_since(Instant::now());
-                let wait_ms = remaining.as_millis().min(u32::MAX as u128) as u32;
-                let wait_result = unsafe { WaitForSingleObject(self.handle, wait_ms) };
-                match wait_result {
-                    WAIT_OBJECT_0 => {}
-                    WAIT_TIMEOUT => {
-                        if !timeout.is_zero() && matches!(self.raw_sequence, RawSequence::Escape) {
-                            self.pending.extend(self.parser.flush());
-                            self.raw_sequence = RawSequence::None;
-                        }
-                        return Ok(self.pending.pop_front());
+                let records = self.read_records(remaining, MAX_RECORDS)?;
+                if records.is_empty() {
+                    if !timeout.is_zero() && matches!(self.raw_sequence, RawSequence::Escape) {
+                        self.pending.extend(self.parser.flush());
+                        self.raw_sequence = RawSequence::None;
                     }
-                    WAIT_FAILED => {
-                        return Err(io::Error::from_raw_os_error(
-                            unsafe { GetLastError() } as i32
-                        ));
-                    }
-                    _ => {
-                        return Err(io::Error::other("unexpected console wait result"));
-                    }
+                    return Ok(self.pending.pop_front());
                 }
-
-                let mut records = vec![INPUT_RECORD::default(); MAX_RECORDS];
-                let mut count = 0;
-                if unsafe {
-                    ReadConsoleInputW(
-                        self.handle,
-                        records.as_mut_ptr(),
-                        records.len() as u32,
-                        &mut count,
-                    )
-                } == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                self.process_records(&records[..count as usize]);
+                self.process_records(&records);
                 if timeout.is_zero() || Instant::now() >= deadline {
                     return Ok(self.pending.pop_front());
                 }
             }
+        }
+
+        fn read_records(&self, timeout: Duration, limit: usize) -> io::Result<Vec<INPUT_RECORD>> {
+            let wait_ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+            match unsafe { WaitForSingleObject(self.handle, wait_ms) } {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT => return Ok(Vec::new()),
+                WAIT_FAILED => {
+                    return Err(io::Error::from_raw_os_error(
+                        unsafe { GetLastError() } as i32
+                    ));
+                }
+                _ => return Err(io::Error::other("unexpected console wait result")),
+            }
+            let mut records = vec![INPUT_RECORD::default(); limit];
+            let mut count = 0;
+            if unsafe {
+                ReadConsoleInputW(self.handle, records.as_mut_ptr(), limit as u32, &mut count)
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            records.truncate(count as usize);
+            Ok(records)
+        }
+
+        pub(super) fn read_probe(&mut self, probe: &mut super::probe::Probe, deadline: Instant) {
+            let mut records = Vec::new();
+            let mut bytes = Vec::new();
+            let mut indices = Vec::new();
+            while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                let Ok(batch) =
+                    self.read_records(remaining, super::probe::MAX_INPUT - records.len())
+                else {
+                    break;
+                };
+                if batch.is_empty() {
+                    break;
+                }
+                for record in batch {
+                    if record.EventType as u32 == KEY_EVENT {
+                        let key = unsafe { record.Event.KeyEvent };
+                        if key.bKeyDown != 0 {
+                            indices.push(records.len());
+                            bytes.push(u8::try_from(unsafe { key.uChar.UnicodeChar }).unwrap_or(0));
+                        }
+                    }
+                    records.push(record);
+                }
+                let done = probe.scan(&bytes, |range| {
+                    for &index in &indices[range] {
+                        records[index].EventType = 0;
+                    }
+                });
+                if done || records.len() == super::probe::MAX_INPUT {
+                    break;
+                }
+            }
+            self.process_records(&records);
         }
 
         fn process_records(&mut self, records: &[INPUT_RECORD]) {
@@ -1031,12 +1065,16 @@ mod windows_native {
 }
 
 pub struct TerminalInput {
+    #[cfg(unix)]
+    pending: VecDeque<Event>,
+    #[cfg(unix)]
+    paste: Option<vt::Parser>,
     #[cfg(windows)]
     native: windows_native::NativeInput,
 }
 
 impl TerminalInput {
-    pub fn new() -> io::Result<Self> {
+    pub(super) fn new() -> io::Result<Self> {
         #[cfg(windows)]
         {
             Ok(Self {
@@ -1046,7 +1084,12 @@ impl TerminalInput {
 
         #[cfg(not(windows))]
         {
-            Ok(Self {})
+            Ok(Self {
+                #[cfg(unix)]
+                pending: VecDeque::new(),
+                #[cfg(unix)]
+                paste: None,
+            })
         }
     }
 
@@ -1058,6 +1101,10 @@ impl TerminalInput {
 
         #[cfg(not(windows))]
         {
+            #[cfg(unix)]
+            if !self.pending.is_empty() || self.paste.is_some() {
+                return Ok(self.read_pending(timeout));
+            }
             if crossterm::event::poll(timeout)? {
                 crossterm::event::read().map(Some)
             } else {

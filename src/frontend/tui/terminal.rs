@@ -14,6 +14,8 @@ use crossterm::terminal::{
 };
 use ratatui::{Terminal, backend::CrosstermBackend};
 
+use super::terminal_input::{TerminalCapabilities, TerminalInput, TerminalProbeRequest};
+
 pub type TuiTerminal = Terminal<CrosstermBackend<Stdout>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +171,28 @@ impl Drop for TerminalGuard {
     }
 }
 
+pub(super) struct TerminalSession {
+    // Windows 必须先恢复输入模式，再由 TerminalGuard 退出 raw mode。字段按声明顺序析构。
+    input: TerminalInput,
+    terminal: OwnedTerminal,
+}
+
+impl TerminalSession {
+    pub(super) fn enter() -> io::Result<Self> {
+        let terminal = OwnedTerminal::new()?;
+        let input = TerminalInput::new()?;
+        Ok(Self { input, terminal })
+    }
+
+    pub(super) fn probe(&mut self, request: TerminalProbeRequest) -> TerminalCapabilities {
+        self.input.probe(request)
+    }
+
+    pub(super) fn split(&mut self) -> (&mut OwnedTerminal, &mut TerminalInput) {
+        (&mut self.terminal, &mut self.input)
+    }
+}
+
 #[derive(Debug)]
 pub struct OwnedTerminal {
     terminal: TuiTerminal,
@@ -178,7 +202,7 @@ pub struct OwnedTerminal {
 }
 
 impl OwnedTerminal {
-    pub fn new() -> io::Result<Self> {
+    fn new() -> io::Result<Self> {
         let guard = TerminalGuard::enter()?;
         let stdout_is_tty = io::stdout().is_terminal();
         let backend = CrosstermBackend::new(io::stdout());

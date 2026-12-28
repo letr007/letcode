@@ -5,6 +5,7 @@ mod output;
 mod sixel;
 
 pub(super) use cache::{PreviewCache, PreviewSource, workspace_image_path};
+pub(super) use capability::GraphicsMode;
 pub(super) use output::Graphics;
 
 pub(super) fn previewable(attachment: &crate::projection::user_content::UserAttachment) -> bool {

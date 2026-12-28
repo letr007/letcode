@@ -11,8 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::{
-    OwnedTerminal, components::composer, state::TuiState, surface, terminal_input::TerminalInput,
-    theme::Theme,
+    components::composer, state::TuiState, surface, terminal::TerminalSession, theme::Theme,
 };
 
 const SETUP_PANEL_WIDTH: u16 = 72;
@@ -170,8 +169,8 @@ impl SetupState {
 }
 
 pub(crate) fn run(config_path: &Path) -> Result<bool> {
-    let mut terminal = OwnedTerminal::new()?;
-    let mut input = TerminalInput::new()?;
+    let mut session = TerminalSession::enter()?;
+    let (terminal, input) = session.split();
     let mut flow = super::chatgpt::Flow::default();
     let mut state = TuiState::new("pending-runtime-model", "pending runtime model", "default");
     let mut setup = SetupState::default();

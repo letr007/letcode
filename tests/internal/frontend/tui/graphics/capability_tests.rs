@@ -10,54 +10,63 @@ fn vars<'a>(values: &'a [(&str, &str)]) -> impl Fn(&str) -> Option<String> + 'a 
 }
 
 #[test]
-fn recognizes_direct_terminals_but_not_inherited_markers() {
-    for marker in [
-        ("TERM_PROGRAM", "Ghostty"),
-        ("TERM", "xterm-ghostty"),
-        ("TERM", "xterm-kitty"),
-        ("KITTY_WINDOW_ID", "3"),
-    ] {
-        assert_eq!(protocol_from_env(vars(&[marker])), Some(Protocol::Kitty));
-    }
-    assert_eq!(protocol_from_env(vars(&[("TERM", "xterm-256color")])), None);
-    for marker in [
-        ("TERM", "dumb"),
-        ("TERM", "screen-256color"),
-        ("TMUX", "socket"),
-        ("TERM_PROGRAM", "vscode"),
-    ] {
-        assert_eq!(
-            protocol_from_env(vars(&[marker, ("WT_SESSION", "id")])),
-            None
-        );
-    }
+fn automatic_selection_prefers_kitty_when_both_are_available() {
+    let mode = GraphicsMode::from_override(None);
+    let mut capabilities = TerminalCapabilities::default();
+    assert_eq!(mode.select_protocol(&capabilities), None);
+    capabilities.sixel = true;
+    assert_eq!(mode.select_protocol(&capabilities), Some(Protocol::Sixel));
+    capabilities.kitty = true;
+    assert_eq!(mode.select_protocol(&capabilities), Some(Protocol::Kitty));
 }
 
 #[test]
-fn graphics_override_precedes_detection() {
+fn explicit_graphics_modes_skip_protocol_queries_and_override_capabilities() {
+    let both = TerminalCapabilities {
+        kitty: true,
+        sixel: true,
+        ..Default::default()
+    };
     for (value, expected) in [
-        ("kitty", Some(Protocol::Kitty)),
+        (" Kitty ", Some(Protocol::Kitty)),
         ("sixel", Some(Protocol::Sixel)),
         ("off", None),
     ] {
-        let env = [("TERM", "xterm-kitty"), ("LETCODE_GRAPHICS", value)];
-        assert_eq!(protocol_from_env(vars(&env)), expected);
+        let mode = GraphicsMode::from_override(Some(value));
+        assert!(!mode.probe_request().graphics);
+        assert_eq!(mode.select_protocol(&both), expected);
+        assert_eq!(
+            mode.select_protocol(&TerminalCapabilities::default()),
+            expected
+        );
     }
 }
 
 #[test]
 fn only_windows_terminal_uses_its_virtual_sixel_grid() {
     let wt = vars(&[("WT_SESSION", "id")]);
-    assert_eq!(protocol_from_env(&wt), Some(Protocol::Sixel));
-    assert_eq!(resolve_size(Protocol::Sixel, &wt, || None), Some((10, 20)));
-    assert_eq!(resolve_size(Protocol::Kitty, wt, || None), None);
-    assert_eq!(resolve_size(Protocol::Sixel, vars(&[]), || None), None);
+    let measured = Some((9, 18));
+    assert_eq!(
+        resolve_size(Protocol::Sixel, measured, &wt, || None),
+        Some((10, 20))
+    );
+    assert_eq!(
+        resolve_size(Protocol::Kitty, measured, wt, || None),
+        measured
+    );
+    for marker in [("TMUX", "socket"), ("TERM_PROGRAM", "vscode")] {
+        let env = [("WT_SESSION", "id"), marker];
+        assert_eq!(
+            resolve_size(Protocol::Sixel, measured, vars(&env), || None),
+            measured
+        );
+    }
 }
 
 #[test]
 fn window_pixels_are_divided_by_current_columns_and_rows() {
     let size = |columns, rows, width, height| {
-        resolve_size(Protocol::Kitty, vars(&[]), || {
+        resolve_size(Protocol::Kitty, None, vars(&[]), || {
             Some(WindowSize {
                 columns,
                 rows,
@@ -78,7 +87,7 @@ fn window_pixels_are_divided_by_current_columns_and_rows() {
 fn cell_override_requires_two_positive_dimensions() {
     let size = |value: &str| {
         let env = [("WT_SESSION", "id"), ("LETCODE_CELL_SIZE", value)];
-        resolve_size(Protocol::Sixel, vars(&env), || None)
+        resolve_size(Protocol::Sixel, Some((9, 18)), vars(&env), || None)
     };
     assert_eq!(size("11x23"), Some((11, 23)));
     for value in ["", "0x18", "9x0", "9x-1", "9x65536", "9x18x2"] {

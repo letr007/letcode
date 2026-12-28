@@ -13,8 +13,7 @@ fn clipped_preview_reuses_uploaded_image_and_removal_restores_background() {
         .unwrap();
     let attachment = UserAttachment::from_bytes("image.png", "image/png", &png);
     for protocol in [Protocol::Kitty, Protocol::Sixel] {
-        let mut graphics = Graphics::new(&std::env::current_dir().unwrap());
-        graphics.protocol = Some(protocol);
+        let mut graphics = Graphics::new(&std::env::current_dir().unwrap(), Some(protocol), None);
         graphics.cache.begin_frame((10, 20));
         let mut terminal = Terminal::new(TestBackend::new(20, 8)).unwrap();
         let mut composition = FrameComposition::default();
