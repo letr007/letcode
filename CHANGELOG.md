@@ -7,6 +7,23 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-28
+
+### Added
+
+- 主任务运行时，可在 TUI 输入 `/btw 问题` 或 `/side 问题` 打开临时旁路会话。旁路继承打开时的主会话上下文，关闭后丢弃旁路对话。
+- 按 `Ctrl+X w` 可打开或关闭旁路会话。默认左右分屏，在主题文件中设置 `skin = "stacked"` 可改为上下分屏。拖动分隔线可调整窗格大小。
+- 在支持 Kitty 或 Sixel 图形协议的终端中，TUI 可预览图片附件和助手用 Markdown 引用的工作区图片。
+- TUI 的 `/display compact` 支持点击工具组标题展开或收起整组调用，也可单独展开某次调用的输出。
+- `gpt-6.3-astra` 的 Responses 路由支持持续推理，适用于 API 和 ChatGPT 账号。在 TUI 输入 `/persistent` 开启，再次输入恢复原来的推理强度。
+
+### Fixed
+
+- TUI 的 `/display result` 在显示最终回答时，会一并收起会话间和代理间的中间消息。
+- 在 Windows ConPTY 下，可用 `Ctrl+Enter`、`Alt+Enter` 或 `Ctrl+J` 换行。
+- MCP 客户端收到匹配的 SSE 响应后立即返回，避免因等待连接关闭而超时。
+- 修复 SSE 流开头的 UTF-8 BOM 或换行符跨数据块时，模型响应解析出错的问题。
+
 ## [1.1.0] - 2026-12-27
 
 ### Added
@@ -1016,7 +1033,8 @@
 - 运行时配置热重载；可选 Langfuse / OpenTelemetry 追踪
 - TUI 主题、工具输出展开、滚动条与 `/` 本地命令补全
 
-[Unreleased]: https://github.com/letr007/letcode/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/letr007/letcode/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/letr007/letcode/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/letr007/letcode/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/letr007/letcode/compare/v0.38.0...v1.0.0
 [0.38.0]: https://github.com/letr007/letcode/compare/v0.37.0...v0.38.0

@@ -1,6 +1,6 @@
 {
   "name": "@letr/letcode-linux-x64",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "letcode binary for Linux x64 (glibc)",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
