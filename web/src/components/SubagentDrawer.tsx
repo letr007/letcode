@@ -141,7 +141,7 @@ function ChildMessageItem(props: {
           type="button"
           aria-expanded={promptExpanded()}
           onClick={togglePrompt}
-          class="flex w-full items-center justify-between gap-2 text-left text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+          class="flex w-full items-center justify-between gap-2 text-left text-meta font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
         >
           <span class="font-mono uppercase tracking-wider text-[10.5px] text-[var(--text-muted)]">
             {t("subagents.prompt")}
@@ -378,7 +378,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
           aria-modal="true"
           aria-label={t("subagents.title")}
           ref={modalRef}
-          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[86dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:h-[80dvh] sm:rounded-xl`}
+          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[86dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:h-[80dvh] sm:rounded-2xl`}
         >
           <div class="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
             <div class="flex min-w-0 items-center gap-2.5">
@@ -388,14 +388,14 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                   onClick={goBackChild}
                   aria-label={t("subagents.back")}
                   title={t("subagents.back")}
-                  class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                  class="press-scale flex size-11 sm:size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                 >
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-3.5 w-3.5">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M10 3.5 5.5 8 10 12.5" />
                   </svg>
                 </button>
               </Show>
-              <h2 class="text-[14.5px] font-semibold text-[var(--text-primary)]">
+              <h2 class="text-body font-semibold text-[var(--text-primary)]">
                 {t("subagents.title")}
               </h2>
               <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
@@ -408,7 +408,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                   <button
                     type="button"
                     onClick={() => void loadChild(child().child_session_id, false)}
-                    class="press-scale inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11.5px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                    class="press-scale inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-meta text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                   >
                     <svg
                       viewBox="0 0 16 16"
@@ -427,7 +427,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                 type="button"
                 onClick={() => props.onClose()}
                 aria-label={t("settings.close")}
-                class="press-scale flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="press-scale flex size-11 sm:size-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
               >
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
                   <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />

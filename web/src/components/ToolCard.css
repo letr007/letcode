@@ -1,0 +1,117 @@
+.tool-step,
+.thread[data-process-mode="result"] .reasoning-step {
+  --step-height: 37px;
+  --step-gap: 10px;
+  --step-link: none;
+  position: relative;
+  min-width: 0;
+}
+
+.tool-trace > .tool-step:not(:last-child) {
+  --step-link: "";
+}
+
+.thread[data-process-mode="result"] {
+  .reasoning-step > button {
+    min-height: var(--step-height);
+    gap: calc(var(--step-gap) + 3px);
+  }
+
+  .reasoning-step:has(+ :is(.tool-step, .tool-trace)) {
+    --step-link: "";
+    margin-bottom: -0.5rem;
+  }
+
+  .assistant-row:has(+ .assistant-row > .assistant-heading + :is(.reasoning-step, .tool-step, .tool-trace)) {
+    & > :is(.reasoning-step, .tool-step):last-child,
+    & > .tool-trace:last-child > .tool-step:last-child {
+      --step-link: "";
+    }
+
+    &:has(> :is(.reasoning-step, .tool-step, .tool-trace):last-child) + .assistant-row {
+      margin-top: 0;
+    }
+  }
+}
+
+.tool-step::before,
+.thread[data-process-mode="result"] .reasoning-step::before {
+  content: var(--step-link);
+  position: absolute;
+  left: 10px;
+  top: calc(var(--step-height) / 2 + 11px);
+  bottom: calc(11px - var(--step-height) / 2);
+  width: 1px;
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+
+.tool-step-trigger {
+  display: flex;
+  align-items: center;
+  gap: var(--step-gap);
+  width: 100%;
+  min-height: var(--step-height);
+  padding: 3px 5px 3px 1px;
+  border-radius: var(--radius-md);
+  text-align: left;
+  transition: background-color 150ms;
+}
+
+@media (hover: hover) {
+  .tool-step-trigger:hover {
+    background: color-mix(in srgb, var(--bg-surface-hover) 50%, transparent);
+  }
+}
+
+:root[data-theme="light"] .tool-step-trigger[aria-expanded="false"]:not(:hover, :focus-visible) .tool-step-label[data-status="success"] {
+  color: var(--text-secondary);
+}
+
+.tool-step-label:not(:only-child) {
+  flex: none;
+  max-width: max(65%, min(10ch, 100%));
+}
+
+.tool-step-trigger[aria-expanded="true"] .tool-step-arrow {
+  transform: rotate(90deg);
+}
+
+.tool-step-body,
+.tool-step-nested {
+  padding-left: calc(21px + var(--step-gap));
+  overflow-wrap: anywhere;
+}
+
+.tool-step-body {
+  padding-block: 3px 8px;
+}
+
+.tool-step-body button:focus-visible,
+.tool-diff button:focus-visible {
+  outline-offset: -2px;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .tool-step,
+  .thread[data-process-mode="result"] .reasoning-step {
+    --step-height: 44px;
+    --step-gap: 7px;
+  }
+
+  .tool-step-body :is(button, summary),
+  .tool-diff button {
+    min-height: 44px;
+  }
+
+  .tool-step-body summary {
+    padding-block: 13px;
+  }
+}
+
+@media (max-width: 480px) {
+  .tool-step-body,
+  .tool-step-nested {
+    padding-left: 16px;
+  }
+}

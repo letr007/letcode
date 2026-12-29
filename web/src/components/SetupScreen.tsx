@@ -4,7 +4,7 @@ import { ChatGptLogin } from "./ChatGptLogin";
 import { completeSetup, logout } from "../store";
 
 const inputClass =
-  "w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-input)] px-3.5 py-2.5 font-mono text-sm text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-45";
+  "w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 font-mono text-base sm:text-sm text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-45";
 
 export function SetupScreen() {
   const [baseUrl, setBaseUrl] = createSignal("https://api.openai.com/v1");
@@ -59,7 +59,7 @@ export function SetupScreen() {
   );
 
   return (
-    <div class="relative flex min-h-dvh items-center justify-center bg-[var(--bg-canvas)] px-4 py-10 text-[var(--text-primary)]">
+    <div class="relative flex h-dvh items-start justify-center overflow-y-auto bg-[var(--bg-canvas)] px-4 pb-8 pt-16 text-[var(--text-primary)]">
       <div class="absolute right-4 top-4 flex items-center gap-2">
         <button
           type="button"
@@ -77,7 +77,7 @@ export function SetupScreen() {
         </button>
       </div>
 
-      <div class="anim-modal w-full max-w-[420px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-7 shadow-[var(--shadow-elevated)]">
+      <div class="anim-fade-up my-auto w-full max-w-[420px] px-2 sm:px-4">
         <div class="mb-6 flex items-center gap-3.5">
           <img
             src="/icon.svg"

@@ -1,13 +1,11 @@
 .select-menu {
-  --menu-open-ms: 240ms;
-  --menu-close-ms: 170ms;
-  --menu-curve: cubic-bezier(.32, .72, 0, 1);
   --menu-shift: -4px;
-  pointer-events: none;
+  --menu-fold: inset(0 0 100% 0);
 }
 
 .select-menu[data-side="top"] {
   --menu-shift: 4px;
+  --menu-fold: inset(100% 0 0 0);
 }
 
 .select-menu[data-state="open"] {
@@ -22,12 +20,11 @@
   background: var(--bg-elevated);
   box-shadow: var(--shadow-popover);
   transform-origin: top center;
-  transform: translateY(var(--menu-shift)) scale(0.98, 0.2);
+  transform: translateY(var(--menu-shift)) scale(.985, .18);
   opacity: 0;
-  will-change: transform, opacity;
   transition:
-    transform var(--menu-close-ms) var(--menu-curve),
-    opacity calc(var(--menu-close-ms) * 0.5) ease-out calc(var(--menu-close-ms) * 0.45);
+    transform var(--picker-time) var(--picker-close-curve),
+    opacity calc(var(--picker-time) * .55) ease-in calc(var(--picker-time) * .4);
 }
 
 .select-menu[data-side="top"] .select-menu-surface {
@@ -38,78 +35,46 @@
   transform: none;
   opacity: 1;
   transition:
-    transform var(--menu-open-ms) var(--menu-curve),
-    opacity 70ms ease-out;
+    transform var(--picker-time) var(--picker-curve),
+    opacity calc(var(--picker-time) * .24) ease-out;
 }
 
 .select-menu-list {
   position: relative;
   z-index: 1;
+  clip-path: var(--menu-fold);
+  opacity: 0;
+  transition:
+    clip-path var(--picker-time) var(--picker-close-curve),
+    opacity calc(var(--picker-time) * .46) ease-out;
+}
+
+.select-menu[data-state="open"] .select-menu-list {
+  clip-path: inset(0);
+  opacity: 1;
+  transition:
+    clip-path var(--picker-time) var(--picker-curve),
+    opacity calc(var(--picker-time) * .56) ease-out calc(var(--picker-time) * .1);
 }
 
 .select-menu-highlight {
-  opacity: 0;
-  will-change: transform, opacity;
-  transition:
-    transform 130ms var(--menu-curve),
-    opacity 55ms ease-out;
+  transition: transform 130ms var(--picker-curve);
 }
 
-.select-menu-highlight[data-instant] {
-  transition: opacity 55ms ease-out;
-}
-
-.select-menu[data-state="open"] .select-menu-highlight {
-  opacity: 1;
-  transition:
-    transform 130ms var(--menu-curve),
-    opacity 110ms ease-out calc(var(--menu-open-ms) * 0.34);
-}
-
-.select-menu[data-state="open"] .select-menu-highlight[data-instant] {
-  transition: opacity 110ms ease-out calc(var(--menu-open-ms) * 0.34);
-}
-
-.select-menu-option {
-  opacity: 0;
-  transform: translateY(calc(var(--menu-shift) * 0.75));
-  transition:
-    opacity 55ms ease-out,
-    transform 55ms ease-out;
-}
-
-.select-menu[data-state="open"] .select-menu-option {
-  opacity: 1;
-  transform: none;
-  transition:
-    opacity 120ms ease-out calc(var(--menu-open-ms) * 0.34 + var(--menu-stagger, 0ms)),
-    transform 140ms var(--menu-curve) calc(var(--menu-open-ms) * 0.34 + var(--menu-stagger, 0ms));
-}
-
-.select-menu[data-instant],
+.select-menu-highlight[data-instant],
 .select-menu[data-instant] * {
   transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .select-menu-surface {
+  .select-menu[data-state] .select-menu-surface,
+  .select-menu[data-state] .select-menu-list {
     transform: none;
-    transition: opacity 140ms ease-out;
+    clip-path: none;
+    transition: opacity var(--picker-time) ease-out;
   }
-  .select-menu[data-state="open"] .select-menu-surface {
-    transform: none;
-    transition: opacity 140ms ease-out;
-  }
-  .select-menu-option {
-    transform: none;
-    transition: opacity 140ms ease-out;
-  }
-  .select-menu[data-state="open"] .select-menu-option {
-    transform: none;
-    transition: opacity 140ms ease-out;
-  }
-  .select-menu-highlight,
-  .select-menu[data-state="open"] .select-menu-highlight {
-    transition: opacity 140ms ease-out;
+
+  .select-menu-highlight {
+    transition: none;
   }
 }

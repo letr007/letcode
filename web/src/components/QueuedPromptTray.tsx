@@ -52,12 +52,12 @@ export function QueuedPromptTray(props: { onEditQueued?: (prompt: QueuedPromptVi
               <circle cx="8" cy="8" r="5.5" />
               <path stroke-linecap="round" d="M8 5.2V8l2 1.2" />
             </svg>
-            <span class="font-medium text-[var(--text-primary)]">
+            <span class="shrink-0 text-ui font-medium text-[var(--text-primary)]">
               {t("queue.title", { count: count() })}
             </span>
             <Show when={!open() && rows()[0]}>
               {(item) => (
-                <span class="hidden min-w-0 truncate text-[11.5px] text-[var(--text-secondary)] sm:inline">
+                <span class="min-w-0 truncate text-meta text-[var(--text-secondary)]">
                   · {rowLabel(item())}
                 </span>
               )}

@@ -33,6 +33,7 @@ import { type ConfigField, ConfigFieldsSection } from "./ConfigFieldsSection";
 import { type FastModeTier, resolveFastModes } from "./fastMode";
 import { createTabIndicator, prefersReducedMotion, TAB_MOTION } from "./createTabIndicator";
 import "./SettingsTabs.css";
+import "./SettingsModal.css";
 
 export type SettingsTab = "model" | "providers" | "agents" | "safety" | "mcp" | "general";
 
@@ -682,7 +683,7 @@ export function SettingsModal(props: SettingsModalProps) {
   return (
     <Show when={mounted()}>
       <div
-        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-5`}
+        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-[var(--bg-sidebar)]/65 backdrop-blur-[2px] sm:items-center sm:p-5`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             guardUnsaved(props.onClose);
@@ -696,14 +697,14 @@ export function SettingsModal(props: SettingsModalProps) {
           aria-labelledby="settings-modal-title"
           tabindex="-1"
           onKeyDown={onModalKeyDown}
-          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[88dvh] w-full max-w-[740px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] outline-none sm:h-[min(600px,84dvh)] sm:flex-row sm:rounded-2xl`}
+          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[92dvh] w-full max-w-[800px] flex-col overflow-hidden rounded-t-2xl bg-[var(--bg-elevated)] text-ui text-[var(--text-primary)] shadow-[var(--shadow-elevated)] outline-none sm:h-[min(640px,84dvh)] sm:flex-row sm:rounded-2xl`}
         >
-          <aside class="hidden w-[196px] shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-3.5 sm:flex">
-            <div class="mb-3 px-2 pt-0.5">
-              <div id="settings-modal-title" class="text-[14.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+          <aside class="hidden w-[188px] shrink-0 flex-col overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3 py-4 sm:flex">
+            <div class="mb-4 px-2.5">
+              <div id="settings-modal-title" class="text-body font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
                 {t("settings.title")}
               </div>
-              <div class="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
+              <div class="mt-0.5 truncate font-mono text-meta text-[var(--text-muted)]">
                 {store.snapshot?.workspace_name ?? "letcode"}
               </div>
             </div>
@@ -716,7 +717,7 @@ export function SettingsModal(props: SettingsModalProps) {
               aria-orientation="vertical"
               aria-label={t("settings.title")}
               data-settings-tabs
-              class="relative space-y-1"
+              class="relative grid shrink-0 gap-0.5"
             >
               <div
                 class="settings-tab-indicator"
@@ -738,7 +739,7 @@ export function SettingsModal(props: SettingsModalProps) {
                       data-settings-tab
                       onClick={(event) => selectTab(tab.id, event.detail === 0)}
                       onKeyDown={(event) => onTabKeyDown(event, index())}
-                      class={`press-scale relative flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium transition ${
+                      class={`press-scale relative flex min-h-9 min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-ui font-medium transition ${
                         selected()
                           ? "text-[var(--text-primary)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
@@ -752,12 +753,12 @@ export function SettingsModal(props: SettingsModalProps) {
                       </span>
 
                       <Show when={tab.id === "providers" && (configData()?.providers.length ?? 0) > 0}>
-                        <span class="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                        <span class="shrink-0 font-mono text-meta text-[var(--text-muted)]">
                           {configData()!.providers.length}
                         </span>
                       </Show>
                       <Show when={tab.id === "mcp" && mcpServers().length > 0}>
-                        <span class="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                        <span class="shrink-0 font-mono text-meta text-[var(--text-muted)]">
                           {onlineMcpCount()}/{mcpServers().length}
                         </span>
                       </Show>
@@ -769,13 +770,13 @@ export function SettingsModal(props: SettingsModalProps) {
           </aside>
 
           <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-            <div class="shrink-0 border-b border-[var(--border-subtle)] px-5 py-3.5 sm:px-6 sm:py-4">
+            <div class="shrink-0 border-b border-[var(--border-subtle)] px-4 pt-3 pb-2 sm:px-6 sm:py-4">
               <div class="flex items-start justify-between gap-3">
                 <div class="min-w-0">
-                  <h2 class="text-[15px] font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
+                  <h2 class="text-body font-semibold tracking-[-0.015em] text-[var(--text-primary)]">
                     {t(currentTabMeta().labelKey)}
                   </h2>
-                  <p class="mt-0.5 text-[12px] text-[var(--text-muted)]">
+                  <p class="mt-0.5 text-meta leading-normal text-[var(--text-muted)]">
                     {t(currentTabMeta().descKey)}
                   </p>
                 </div>
@@ -783,7 +784,7 @@ export function SettingsModal(props: SettingsModalProps) {
                   type="button"
                   onClick={() => guardUnsaved(props.onClose)}
                   aria-label={t("settings.close")}
-                  class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                  class="press-scale -me-2 flex size-11 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] sm:me-0 sm:size-8 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                 >
                   <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
                     <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
@@ -799,7 +800,7 @@ export function SettingsModal(props: SettingsModalProps) {
                 aria-orientation="horizontal"
                 aria-label={t("settings.title")}
                 data-settings-tabs
-                class="relative mt-3 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:hidden"
+                class="relative mt-2 flex gap-1 overflow-x-auto overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:hidden"
               >
                 <div
                   class="settings-tab-indicator"
@@ -821,10 +822,10 @@ export function SettingsModal(props: SettingsModalProps) {
                         data-settings-tab
                         onClick={(event) => selectTab(tab.id, event.detail === 0)}
                         onKeyDown={(event) => onTabKeyDown(event, index())}
-                        class={`press-scale relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition ${
+                        class={`press-scale relative inline-flex min-h-11 shrink-0 items-center rounded-lg px-2.5 text-ui font-medium transition ${
                           selected()
-                            ? "border-transparent text-[var(--text-primary)]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                            ? "text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         }`}
                       >
                         <span class="relative z-10 inline-flex items-center gap-1.5">
@@ -845,7 +846,7 @@ export function SettingsModal(props: SettingsModalProps) {
               role="tabpanel"
               aria-label={t(currentTabMeta().labelKey)}
               data-settings-scroll
-              class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] [scrollbar-gutter:stable] sm:px-6 sm:py-5"
+              class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] [overflow-wrap:anywhere] sm:px-6 sm:py-5 sm:[scrollbar-gutter:stable]"
             >
               <div
                 class="accordion-grid"
@@ -862,14 +863,14 @@ export function SettingsModal(props: SettingsModalProps) {
                       <button
                         type="button"
                         onClick={() => setPendingDiscard(null)}
-                        class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                        class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-meta font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
                       >
                         {t("settings.keepEditing")}
                       </button>
                       <button
                         type="button"
                         onClick={confirmDiscard}
-                        class="press-scale rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                        class="press-scale rounded-md bg-[var(--danger)] px-2.5 py-1 text-meta font-semibold text-[var(--bg-canvas)] hover:opacity-90"
                       >
                         {t("settings.discardChanges")}
                       </button>
@@ -887,23 +888,21 @@ export function SettingsModal(props: SettingsModalProps) {
                   </div>
                 )}
               </Show>
-              <Show when={store.settingsPending.length || queuedSettings().length}>
-                <div role="status" class="mb-4 max-h-28 space-y-1 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs text-[var(--text-secondary)]">
-                  <Show when={store.settingsPending.length}>{t("queue.submitting")}</Show>
-                  <For each={queuedSettings()}>
-                    {(label) => <div class="break-words">{t("queue.pending")} · {label}</div>}
-                  </For>
-                </div>
-              </Show>
+              <div role="status" class="sr-only">
+                <Show when={store.settingsPending.length}>{t("queue.submitting")}</Show>
+                <For each={queuedSettings()}>
+                  {(label) => <div>{t("queue.pending")} · {label}</div>}
+                </For>
+              </div>
               <Show when={activeTab() === "model" && settings()}>
                 {(s) => (
-                  <div class="space-y-6">
+                  <div class="settings-groups @container">
                     <section>
-                      <div class="mb-2 flex items-center justify-between gap-2">
-                        <label class="text-[12px] font-semibold text-[var(--text-primary)]">
+                      <div class="mb-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                        <label class="text-ui font-semibold text-[var(--text-primary)]">
                           {t("settings.model")}
                         </label>
-                        <span class="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                        <span class="truncate font-mono text-meta text-[var(--text-muted)]">
                           {s().model_label} · {s().model_id}
                         </span>
                       </div>
@@ -939,7 +938,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             value={modelQuery()}
                             onInput={(e) => setModelQuery(e.currentTarget.value)}
                             placeholder={t("settings.modelSearch")}
-                            class="w-full bg-transparent text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                            class="min-w-0 flex-1 bg-transparent text-ui text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
                           />
                         </div>
 
@@ -958,7 +957,7 @@ export function SettingsModal(props: SettingsModalProps) {
                             <For each={groupedModels()}>
                               {(group) => (
                                 <div class="mb-1.5 last:mb-0">
-                                  <div class="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)]">
+                                  <div class="px-2.5 py-1 text-meta font-semibold tracking-wider text-[var(--text-muted)]">
                                     {providerDisplayName(group.provider)}
                                   </div>
                                   <For each={group.items}>
@@ -978,16 +977,16 @@ export function SettingsModal(props: SettingsModalProps) {
                                           }`}
                                         >
                                           <div class="min-w-0">
-                                            <div class="truncate text-[12.5px] font-medium">
+                                            <div class="truncate text-ui font-medium">
                                               {model.label}
                                             </div>
-                                            <div class="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                                            <div class="truncate font-mono text-meta text-[var(--text-muted)]">
                                               {model.id}
                                             </div>
                                           </div>
                                           <div class="flex shrink-0 items-center gap-2">
                                             <Show when={ctx}>
-                                              <span class="rounded bg-[var(--bg-canvas)]/70 px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                              <span class="rounded bg-[var(--bg-canvas)]/70 px-1.5 py-0.5 font-mono text-meta text-[var(--text-muted)]">
                                                 {ctx}
                                               </span>
                                             </Show>
@@ -1010,7 +1009,7 @@ export function SettingsModal(props: SettingsModalProps) {
                     </section>
 
                     <section>
-                      <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
+                      <label class="mb-2 block text-ui font-semibold text-[var(--text-primary)]">
                         {t("settings.reasoning")}
                       </label>
                       <Show
@@ -1029,9 +1028,9 @@ export function SettingsModal(props: SettingsModalProps) {
                                 aria-pressed={s().reasoning_effort === level}
                                 disabled={settingPending("reasoning_effort")}
                                 onClick={() => void patchSettings({ reasoning_effort: level })}
-                                class={`press-scale rounded-lg border px-3 py-1.5 font-mono text-[12px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                                class={`press-scale rounded-lg border px-3 py-1.5 font-mono text-ui font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
                                   s().reasoning_effort === level
-                                    ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                                 }`}
                               >
@@ -1045,10 +1044,10 @@ export function SettingsModal(props: SettingsModalProps) {
 
                     <Show when={fastModes().length > 0}>
                       <section>
-                        <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
+                        <label class="mb-2 block text-ui font-semibold text-[var(--text-primary)]">
                           {t("settings.fastMode")}
                         </label>
-                        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                        <div class="grid grid-cols-1 gap-2 @min-[28rem]:grid-cols-3">
                           <For each={fastOptions()}>
                             {(opt) => {
                               const active = () => (s().fast_mode ?? "off") === opt.value;
@@ -1064,18 +1063,18 @@ export function SettingsModal(props: SettingsModalProps) {
                                   }
                                   class={`press-scale rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-50 ${
                                     active()
-                                      ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
                                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                                   }`}
                                 >
                                   <div
-                                    class={`text-[12.5px] font-semibold ${
+                                    class={`text-ui font-semibold ${
                                       active() ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
                                     }`}
                                   >
                                     {t(opt.labelKey)}
                                   </div>
-                                  <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                                  <div class="mt-0.5 text-meta leading-snug text-[var(--text-muted)]">
                                     {t(opt.descKey)}
                                   </div>
                                 </button>
@@ -1104,12 +1103,12 @@ export function SettingsModal(props: SettingsModalProps) {
               </Show>
 
               <Show when={activeTab() === "agents"}>
-                <div class="space-y-6">
+                <div class="settings-groups @container">
                   <section>
-                    <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
+                    <label class="mb-2 block text-ui font-semibold text-[var(--text-primary)]">
                       {t("settings.agents.modeTitle")}
                     </label>
-                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div class="grid grid-cols-1 gap-2 @min-[24rem]:grid-cols-2">
                       <For each={SUBAGENT_MODE_OPTIONS}>
                         {(opt) => {
                           const active = () =>
@@ -1122,18 +1121,18 @@ export function SettingsModal(props: SettingsModalProps) {
                               onClick={() => void updateSubagentsMode(opt.value)}
                               class={`press-scale rounded-xl border p-3 text-left transition ${
                                 active()
-                                  ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
                                   : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                               }`}
                             >
                               <div
-                                class={`text-[12.5px] font-semibold ${
+                                class={`text-ui font-semibold ${
                                   active() ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
                                 }`}
                               >
                                 {t(opt.labelKey)}
                               </div>
-                              <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                              <div class="mt-0.5 text-meta leading-snug text-[var(--text-muted)]">
                                 {t(opt.descKey)}
                               </div>
                             </button>
@@ -1143,12 +1142,12 @@ export function SettingsModal(props: SettingsModalProps) {
                     </div>
                   </section>
 
-                  <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+                  <section class="settings-row">
                     <div class="min-w-0">
-                      <div class="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                      <div class="text-ui font-semibold text-[var(--text-primary)]">
                         {t("agents.title")}
                       </div>
-                      <div class="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                      <div class="mt-0.5 text-meta text-[var(--text-muted)]">
                         {t("agents.subtitle")}
                       </div>
                     </div>
@@ -1159,7 +1158,7 @@ export function SettingsModal(props: SettingsModalProps) {
                         props.onClose();
                         props.onOpenAgents?.();
                       }}
-                      class="press-scale shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                      class="press-scale shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-1.5 text-meta font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
                     >
                       {t("settings.agents.openPanel")}
                     </button>
@@ -1167,11 +1166,11 @@ export function SettingsModal(props: SettingsModalProps) {
 
                   <Show when={configData()}>
                     {(cfg) => (
-                      <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
-                        <div class="border-b border-[var(--border-subtle)] px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      <section>
+                        <div class="mb-2 text-ui font-semibold text-[var(--text-primary)]">
                           {t("settings.submitWhileRunning")}
                         </div>
-                        <div class="grid grid-cols-1 gap-2 p-4 sm:grid-cols-2">
+                        <div class="grid grid-cols-1 gap-2 @min-[24rem]:grid-cols-2">
                           <For each={SUBMIT_WHILE_RUNNING_OPTIONS}>
                             {(opt) => {
                               const active = () =>
@@ -1184,12 +1183,12 @@ export function SettingsModal(props: SettingsModalProps) {
                                   onClick={() => void updateSubmitWhileRunning(opt.value)}
                                   class={`press-scale rounded-xl border p-3 text-left transition disabled:opacity-50 ${
                                     active()
-                                      ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
                                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                                   }`}
                                 >
                                   <div
-                                    class={`text-[12px] font-medium ${
+                                    class={`text-ui font-medium ${
                                       active()
                                         ? "text-[var(--text-primary)]"
                                         : "text-[var(--text-secondary)]"
@@ -1197,7 +1196,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                   >
                                     {t(opt.labelKey)}
                                   </div>
-                                  <div class="mt-1 text-[11px] leading-relaxed text-[var(--text-muted)]">
+                                  <div class="mt-1 text-meta leading-relaxed text-[var(--text-muted)]">
                                     {t(opt.descKey)}
                                   </div>
                                 </button>
@@ -1239,12 +1238,12 @@ export function SettingsModal(props: SettingsModalProps) {
 
               <Show when={activeTab() === "safety" && settings()}>
                 {(s) => (
-                  <div class="space-y-6">
+                  <div class="settings-groups @container">
                     <section>
-                      <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
+                      <label class="mb-2 block text-ui font-semibold text-[var(--text-primary)]">
                         {t("settings.permissionMode")}
                       </label>
-                      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div class="grid grid-cols-1 gap-2 @min-[24rem]:grid-cols-2">
                         <For each={PERMISSION_OPTIONS}>
                           {(opt) => {
                             const active = () => s().permission_mode === opt.value;
@@ -1257,13 +1256,13 @@ export function SettingsModal(props: SettingsModalProps) {
                                   active()
                                     ? opt.danger
                                       ? "border-[var(--warn-border)] bg-[var(--warn-soft)]"
-                                      : "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                      : "border-[var(--accent-border)] bg-[var(--accent-soft)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                                 }`}
                               >
                                 <div class="flex items-center justify-between gap-2">
                                   <span
-                                    class={`text-[12.5px] font-semibold ${
+                                    class={`text-ui font-semibold ${
                                       active()
                                         ? opt.danger
                                           ? "text-[var(--warn)]"
@@ -1287,7 +1286,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                     </svg>
                                   </Show>
                                 </div>
-                                <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                                <div class="mt-0.5 text-meta leading-snug text-[var(--text-muted)]">
                                   {t(opt.descKey)}
                                 </div>
                               </button>
@@ -1296,7 +1295,7 @@ export function SettingsModal(props: SettingsModalProps) {
                         </For>
                       </div>
                       <Show when={configData()}>
-                        <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                        <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-meta text-[var(--text-muted)]">
                           <span>
                             {t("settings.permissionDefault", {
                               mode: permissionLabel(defaultPermissionMode()),
@@ -1316,7 +1315,7 @@ export function SettingsModal(props: SettingsModalProps) {
                       </Show>
                     </section>
 
-                    <section class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+                    <section>
                       <div class="flex items-start justify-between gap-4">
                         <div class="min-w-0">
                           <div class="flex flex-wrap items-center gap-2">
@@ -1324,7 +1323,7 @@ export function SettingsModal(props: SettingsModalProps) {
                               {t("settings.redactTitle")}
                             </span>
                             <span
-                              class={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                              class={`rounded-full px-2 py-0.5 text-meta font-medium ${
                                 s().redact_enabled
                                   ? "bg-[var(--ok-soft)] text-[var(--ok)]"
                                   : "bg-[var(--bg-input)] text-[var(--text-muted)]"
@@ -1337,7 +1336,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                 : t("settings.redactOff")}
                             </span>
                           </div>
-                          <p class="mt-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                          <p class="mt-1 text-meta leading-relaxed text-[var(--text-muted)]">
                             {t("settings.redactDesc")}
                           </p>
                         </div>
@@ -1351,14 +1350,14 @@ export function SettingsModal(props: SettingsModalProps) {
 
                     <section>
                       <div class="mb-2">
-                        <div class="text-[12px] font-semibold text-[var(--text-primary)]">
+                        <div class="text-ui font-semibold text-[var(--text-primary)]">
                           {t("settings.fakeTitle")}
                         </div>
-                        <div class="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                        <div class="mt-0.5 text-meta text-[var(--text-muted)]">
                           {t("settings.fakeDesc")}
                         </div>
                       </div>
-                      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div class="grid grid-cols-1 gap-2 @min-[24rem]:grid-cols-2">
                         <For each={FAKE_OPTIONS}>
                           {(opt) => {
                             const active = () =>
@@ -1371,23 +1370,23 @@ export function SettingsModal(props: SettingsModalProps) {
                                 onClick={() => void setFakeClient(opt.value)}
                                 class={`press-scale rounded-xl border p-3 text-left transition ${
                                   active()
-                                    ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
                                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
                                 }`}
                               >
                                 <div class="flex items-center justify-between gap-2">
                                   <span
-                                    class={`text-[12.5px] font-semibold ${
+                                    class={`text-ui font-semibold ${
                                       active() ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
                                     }`}
                                   >
                                     {t(opt.labelKey)}
                                   </span>
-                                  <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
+                                  <span class="font-mono text-meta text-[var(--text-muted)]">
                                     {opt.id}
                                   </span>
                                 </div>
-                                <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                                <div class="mt-0.5 text-meta leading-snug text-[var(--text-muted)]">
                                   {t(opt.descKey)}
                                 </div>
                               </button>
@@ -1401,25 +1400,25 @@ export function SettingsModal(props: SettingsModalProps) {
               </Show>
 
               <Show when={activeTab() === "mcp"}>
-                <div class="space-y-6">
+                <div class="settings-groups @container">
                   <section class="space-y-2.5">
-                    <div class="text-[12px] font-semibold text-[var(--text-primary)]">
+                    <div class="text-ui font-semibold text-[var(--text-primary)]">
                       {t("settings.mcpTitle")}
                     </div>
                     <Show
                       when={mcpServers().length > 0}
                       fallback={
                         <div class="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/50 px-5 py-6 text-center">
-                          <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
+                          <div class="text-ui font-medium text-[var(--text-primary)]">
                             {t("settings.mcpEmpty")}
                           </div>
-                          <p class="mt-1 text-[11.5px] text-[var(--text-muted)]">
+                          <p class="mt-1 text-meta text-[var(--text-muted)]">
                             {t("settings.mcpEmptyHint")}
                           </p>
                         </div>
                       }
                     >
-                      <p class="text-[11.5px] text-[var(--text-muted)]">
+                      <p class="text-meta text-[var(--text-muted)]">
                         {t("settings.mcpQueueHint")}
                       </p>
                       <For each={mcpServers()}>
@@ -1459,10 +1458,10 @@ export function SettingsModal(props: SettingsModalProps) {
                                   class="min-w-0 flex-1 text-left disabled:cursor-default"
                                 >
                                   <div class="flex items-center gap-2">
-                                    <span class="truncate font-mono text-[12.5px] font-semibold text-[var(--text-primary)]">
+                                    <span class="truncate font-mono text-ui font-semibold text-[var(--text-primary)]">
                                       {srv.name}
                                     </span>
-                                    <span class={`font-mono text-[11px] ${statusColor()}`}>
+                                    <span class={`font-mono text-meta ${statusColor()}`}>
                                       {statusText()}
                                     </span>
                                     <Show when={canExpand()}>
@@ -1479,7 +1478,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                   </div>
                                   <Show when={srv.error}>
                                     {(err) => (
-                                      <div class="mt-1 break-words font-mono text-[11px] text-[var(--danger)]">
+                                      <div class="mt-1 break-words font-mono text-meta text-[var(--danger)]">
                                         {err()}
                                       </div>
                                     )}
@@ -1499,11 +1498,11 @@ export function SettingsModal(props: SettingsModalProps) {
                                       <For each={tools()}>
                                         {(tool) => (
                                           <div class="py-1.5">
-                                            <div class="font-mono text-[11.5px] font-medium text-[var(--text-primary)]">
+                                            <div class="font-mono text-meta font-medium text-[var(--text-primary)]">
                                               {tool.name}
                                             </div>
                                             <Show when={tool.description}>
-                                              <div class="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-muted)]">
+                                              <div class="mt-0.5 line-clamp-2 text-meta text-[var(--text-muted)]">
                                                 {tool.description}
                                               </div>
                                             </Show>
@@ -1524,9 +1523,9 @@ export function SettingsModal(props: SettingsModalProps) {
               </Show>
 
               <Show when={activeTab() === "general"}>
-                <div class="space-y-6">
+                <div class="settings-groups @container">
                   <section>
-                    <label class="mb-2 block text-[12px] font-semibold text-[var(--text-primary)]">
+                    <label class="mb-2 block text-ui font-semibold text-[var(--text-primary)]">
                       {t("settings.theme")}
                     </label>
                     <div class="grid grid-cols-3 gap-2">
@@ -1540,26 +1539,26 @@ export function SettingsModal(props: SettingsModalProps) {
                               onClick={(event) => setTheme(mode, event)}
                               class={`press-scale flex flex-col gap-2 rounded-xl border p-2.5 text-left transition ${
                                 active()
-                                  ? "border-[var(--text-secondary)] bg-[var(--bg-surface-hover)]"
+                                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
                                   : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]"
                               }`}
                             >
                               <div class="flex h-7 w-full overflow-hidden rounded-md border border-[var(--border-subtle)]">
                                 <Show when={mode === "dark"}>
-                                  <div class="w-1/3 bg-[#111111]" />
-                                  <div class="w-2/3 bg-[#0b0b0b]" />
+                                  <div class="settings-swatch-dark w-1/3 opacity-80" />
+                                  <div class="settings-swatch-dark w-2/3" />
                                 </Show>
                                 <Show when={mode === "light"}>
-                                  <div class="w-1/3 bg-[#ededed]" />
-                                  <div class="w-2/3 bg-[#f5f5f5]" />
+                                  <div class="settings-swatch-light w-1/3 opacity-80" />
+                                  <div class="settings-swatch-light w-2/3" />
                                 </Show>
                                 <Show when={mode === "system"}>
-                                  <div class="w-1/2 bg-[#0b0b0b]" />
-                                  <div class="w-1/2 bg-[#f5f5f5]" />
+                                  <div class="settings-swatch-dark w-1/2" />
+                                  <div class="settings-swatch-light w-1/2" />
                                 </Show>
                               </div>
                               <span
-                                class={`text-[12px] font-medium ${
+                                class={`text-ui font-medium ${
                                   active() ? "text-[var(--text-primary)]" : "text-[var(--text-secondary)]"
                                 }`}
                               >
@@ -1572,8 +1571,8 @@ export function SettingsModal(props: SettingsModalProps) {
                     </div>
                   </section>
 
-                  <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
-                    <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
+                  <section class="settings-row">
+                    <div class="text-ui font-medium text-[var(--text-primary)]">
                       {t("settings.language")}
                     </div>
                     <div
@@ -1607,12 +1606,12 @@ export function SettingsModal(props: SettingsModalProps) {
                     </div>
                   </section>
 
-                  <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
-                    <div class="border-b border-[var(--border-subtle)] px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  <section>
+                    <div class="mb-2 text-ui font-semibold text-[var(--text-primary)]">
                       {t("settings.displayTitle")}
                     </div>
                     <div class="divide-y divide-[var(--border-subtle)]">
-                      <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                      <div class="flex flex-wrap items-center justify-between gap-2 py-2.5">
                         <span class="font-medium text-[var(--text-primary)]">
                           {t("settings.processMode")}
                         </span>
@@ -1623,7 +1622,7 @@ export function SettingsModal(props: SettingsModalProps) {
                               if (el.isConnected) processIndicator.sync({ instant: true });
                             });
                           }}
-                          class="relative grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5 sm:grid-cols-4"
+                          class="relative grid grid-cols-2 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5 @min-[24rem]:grid-cols-4"
                         >
                           <div class="settings-tab-indicator" data-variant="segment" style={processIndicator.style()} />
                           {PROCESS_MODES.map((mode, index) => (
@@ -1633,7 +1632,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                 processButtons[index] = el;
                               }}
                               onClick={() => setProcessMode(mode)}
-                              class={`press-scale relative z-10 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                              class={`press-scale relative z-10 rounded-md px-2.5 py-1 text-meta font-medium transition ${
                                 processMode() === mode
                                   ? "text-[var(--text-primary)]"
                                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1644,7 +1643,7 @@ export function SettingsModal(props: SettingsModalProps) {
                           ))}
                         </div>
                       </div>
-                      <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                      <div class="flex flex-wrap items-center justify-between gap-2 py-2.5">
                         <span class="font-medium text-[var(--text-primary)]">
                           {t("settings.diffMode")}
                         </span>
@@ -1665,7 +1664,7 @@ export function SettingsModal(props: SettingsModalProps) {
                                 diffButtons[index] = el;
                               }}
                               onClick={() => setDiffMode(mode)}
-                              class={`press-scale relative z-10 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                              class={`press-scale relative z-10 rounded-md px-2.5 py-1 text-meta font-medium transition ${
                                 diffMode() === mode
                                   ? "text-[var(--text-primary)]"
                                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1679,12 +1678,12 @@ export function SettingsModal(props: SettingsModalProps) {
                     </div>
                   </section>
 
-                  <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
+                  <section class="settings-row">
                     <div class="min-w-0">
-                      <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      <div class="text-ui font-medium text-[var(--text-primary)]">
                         {t("settings.pushTitle")}
                       </div>
-                      <div class="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      <div class="mt-0.5 text-meta text-[var(--text-muted)]">
                         {store.pushEnabled
                           ? t("settings.pushHint")
                           : t("settings.pushDisabled")}
@@ -1708,12 +1707,12 @@ export function SettingsModal(props: SettingsModalProps) {
                     </button>
                   </section>
 
-                  <section class="flex items-center justify-between gap-4 rounded-xl border border-[var(--danger-border)]/70 bg-[var(--danger-soft)]/40 px-4 py-3">
+                  <section class="settings-row">
                     <div class="min-w-0">
-                      <div class="text-[12.5px] font-medium text-[var(--text-primary)]">
+                      <div class="text-ui font-medium text-[var(--text-primary)]">
                         {t("settings.accountTitle")}
                       </div>
-                      <div class="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                      <div class="mt-0.5 text-meta text-[var(--text-muted)]">
                         {t("settings.accountHint")}
                       </div>
                     </div>

@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on } from "solid-js";
+import { For, type JSX, Match, Show, Switch, createEffect, createMemo, createSignal, on } from "solid-js";
 import { type I18nKey, t } from "../i18n";
 import { type DiffDisplayMode, diffMode, processMode } from "../preferences";
 import { FieldsList, TodosList, ToolOutput } from "./ToolOutput";
@@ -9,6 +9,7 @@ import {
   looksLikeDiff,
   parseToolArgs,
 } from "./toolFormat";
+import "./ToolCard.css";
 
 const FILE_EDIT_PREVIEW_LIMIT = 20 * 1024;
 const toolOpenCache = new Map<string, boolean>();
@@ -132,6 +133,11 @@ export function extractTitle(args: Record<string, unknown> | null): string | nul
   return null;
 }
 
+function toolPath(args: Record<string, unknown> | null) {
+  const path = args?.path ?? args?.file_path ?? args?.file ?? args?.directory;
+  return typeof path === "string" ? path.trim() : "";
+}
+
 export function extractHeadline(
   tool: ToolCardItem,
   category: ToolCategory,
@@ -176,10 +182,8 @@ export function extractHeadline(
       return args.questions.length > 1 ? `${label} (+${args.questions.length - 1})` : label;
     }
   }
-  const pathVal = args?.path ?? args?.file_path ?? args?.file ?? args?.directory;
-  if (typeof pathVal === "string" && pathVal.trim()) {
-    return pathVal.trim();
-  }
+  const path = toolPath(args);
+  if (path) return path;
   const queryVal = args?.pattern ?? args?.query ?? args?.text ?? args?.id ?? args?.run_id;
   if (typeof queryVal === "string" && queryVal.trim()) {
     return queryVal.trim();
@@ -267,15 +271,15 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
 
   return (
     <div>
-      <div class="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-muted)]">
+      <div class="mb-1 flex flex-wrap items-center justify-between gap-x-2 font-medium text-[var(--text-muted)]">
         <span>{t("tool.arguments")}</span>
         <Show when={props.parsed}>
-          <div class="flex overflow-hidden rounded border border-[var(--border-subtle)]">
+          <div class="flex gap-1">
             <button
               type="button"
               aria-pressed={mode() === "formatted"}
               onClick={() => setMode("formatted")}
-              class={`px-1.5 py-0.5 text-[10.5px] transition ${
+              class={`rounded px-1.5 py-0.5 transition ${
                 mode() === "formatted"
                   ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
@@ -287,7 +291,7 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
               type="button"
               aria-pressed={mode() === "raw"}
               onClick={() => setMode("raw")}
-              class={`px-1.5 py-0.5 text-[10.5px] transition ${
+              class={`rounded px-1.5 py-0.5 transition ${
                 mode() === "raw"
                   ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
@@ -302,7 +306,7 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
       <Show
         when={mode() === "formatted" && props.parsed}
         fallback={
-          <pre class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+          <pre class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono leading-relaxed text-[var(--text-secondary)]">
             {props.raw}
           </pre>
         }
@@ -314,11 +318,11 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
                 const cmd = () => args() as Extract<ParsedToolArgs, { kind: "command" }>;
                 return (
                   <div class="space-y-1.5">
-                    <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)]">
+                    <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono leading-relaxed text-[var(--text-primary)]">
                       $ {cmd().command}
                     </pre>
                     <Show when={cmd().background || cmd().timeoutSecs !== null}>
-                      <div class="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                      <div class="flex flex-wrap items-center gap-1.5 font-mono text-[var(--text-muted)]">
                         <Show when={cmd().background}>
                           <span class="rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[var(--accent)]">
                             {t("tool.command.background")}
@@ -339,10 +343,10 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
               {(() => {
                 const git = () => args() as Extract<ParsedToolArgs, { kind: "git" }>;
                 return (
-                  <div class="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 font-mono text-[11.5px] text-[var(--text-primary)]">
+                  <div class="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 font-mono text-[var(--text-primary)]">
                     <span>$ {git().command}</span>
                     <Show when={git().maxCount !== null}>
-                      <span class="text-[10.5px] text-[var(--text-muted)]">
+                      <span class="text-[var(--text-muted)]">
                         --max-count={git().maxCount}
                       </span>
                     </Show>
@@ -357,10 +361,10 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
               <div class="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)]">
                 <For each={(args() as Extract<ParsedToolArgs, { kind: "questions" }>).questions}>
                   {(q) => (
-                    <div class="space-y-1 px-2.5 py-2 text-[11.5px]">
+                    <div class="space-y-1 px-2.5 py-2">
                       <div class="flex flex-wrap items-baseline gap-2">
                         <Show when={q.header}>
-                          <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                          <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[var(--text-secondary)]">
                             {q.header}
                           </span>
                         </Show>
@@ -370,7 +374,7 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
                         <div class="flex flex-wrap gap-1">
                           <For each={q.options}>
                             {(opt) => (
-                              <span class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)]">
+                              <span class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[var(--text-muted)]">
                                 {opt}
                               </span>
                             )}
@@ -638,14 +642,14 @@ export function DiffPreview(props: { text: string; maxHeightClass?: string }) {
   });
 
   return (
-    <div class={`${props.maxHeightClass ?? "max-h-80"} overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1.5 font-mono text-[11.5px] leading-relaxed`}>
+    <div class={`tool-diff text-meta ${props.maxHeightClass ?? "max-h-80"} overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1.5 font-mono leading-relaxed`}>
       <For each={visibleRows()}>
         {(row) => (
           <div class={`flex min-w-max ${diffRowClass(row.kind)}`}>
-            <span class="w-9 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-muted)]">
+            <span class="min-w-[5ch] shrink-0 select-none whitespace-nowrap pl-1 text-right text-[var(--text-muted)]">
               {row.oldLine ?? ""}
             </span>
-            <span class="w-9 shrink-0 select-none px-1.5 text-right text-[10px] text-[var(--text-muted)]">
+            <span class="min-w-[5ch] shrink-0 select-none whitespace-nowrap pl-1 text-right text-[var(--text-muted)]">
               {row.newLine ?? ""}
             </span>
             <span
@@ -667,7 +671,7 @@ export function DiffPreview(props: { text: string; maxHeightClass?: string }) {
         <button
           type="button"
           onClick={() => setShowAll(true)}
-          class="sticky bottom-0 flex w-full items-center justify-center border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[11px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+          class="sticky bottom-0 left-0 flex w-full items-center justify-center border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
         >
           {t("tool.output.expand", { count: rows().length })}
         </button>
@@ -676,36 +680,50 @@ export function DiffPreview(props: { text: string; maxHeightClass?: string }) {
   );
 }
 
-function CategoryBadgeIcon(props: { category: ToolCategory }) {
-  switch (props.category) {
-    case "shell":
-      return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]">
-          <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 5 3 3-3 3M8 11h4.5" />
-        </svg>
-      );
-    case "edit":
-      return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]">
-          <path stroke-linecap="round" stroke-linejoin="round" d="m11.2 2.8 2 2-7.4 7.4-2.6.6.6-2.6 7.4-7.4Z" />
-        </svg>
-      );
-    case "search":
-      return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]">
-          <circle cx="7.2" cy="7.2" r="4.2" />
-          <path stroke-linecap="round" d="m10.5 10.5 3 3" />
-        </svg>
-      );
-    case "read":
-      return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M4 2.5h5.2l2.8 2.8v8.2a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" />
-        </svg>
-      );
-    default:
-      return null;
-  }
+function ToolStepHeading(props: {
+  status: string;
+  label: string;
+  toolName?: string;
+  detail: string | null;
+  isPath: boolean;
+  children?: JSX.Element;
+}) {
+  return (
+    <>
+      <span class="grid w-5 shrink-0 place-items-center" aria-hidden="true">
+        <StatusIcon status={props.status} />
+      </span>
+      <span class="flex min-w-0 flex-1 items-baseline gap-2">
+        <span
+          class="tool-step-label truncate font-medium text-[var(--text-primary)]"
+          data-status={props.status}
+          title={props.toolName && props.label !== props.toolName ? `${props.label} · ${props.toolName}` : props.label}
+        >
+          {props.label}
+        </span>
+        <Show when={props.detail}>
+          {(line) => (
+            <span
+              class="min-w-0 flex-1 truncate text-left font-mono text-meta text-[var(--text-muted)]"
+              dir={props.isPath ? "rtl" : undefined}
+              title={line()}
+            >
+              <bdi dir={props.isPath ? "ltr" : "auto"}>{line()}</bdi>
+            </span>
+          )}
+        </Show>
+      </span>
+      {props.children}
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 16 16"
+        fill="currentColor"
+        class="tool-step-arrow h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-200"
+      >
+        <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
+      </svg>
+    </>
+  );
 }
 
 export function StatusIcon(props: { status: string }) {
@@ -719,17 +737,17 @@ export function StatusIcon(props: { status: string }) {
         <span class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
       </Match>
       <Match when={props.status === "success"}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4 shrink-0 text-[var(--ok)]">
           <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
         </svg>
       </Match>
       <Match when={props.status === "failure"}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5 shrink-0 text-[var(--danger)]">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4 shrink-0 text-[var(--danger)]">
           <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 4.5 7 7m0-7-7 7" />
         </svg>
       </Match>
       <Match when={props.status === "cancelled"}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-3.5 w-3.5 shrink-0 text-[var(--warn)]">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-4 w-4 shrink-0 text-[var(--warn)]">
           <circle cx="8" cy="8" r="5.5" />
           <path stroke-linecap="round" d="m5.5 10.5 5-5" />
         </svg>
@@ -953,7 +971,7 @@ function toggleDetail(
   };
 }
 
-function isFileChange(tool: ToolCardItem): boolean {
+export function isFileChange(tool: ToolCardItem): boolean {
   return tool.name === "edit__apply_patch" || tool.name === "fs__write" || tool.name === "fs__append";
 }
 
@@ -1070,85 +1088,30 @@ export function ToolCard(props: {
     <div
       ref={rootRef}
       data-tool-flip
-      class={`overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors hover:border-[var(--border-strong)] ${
-        entering ? "tool-enter" : ""
-      }`}
+      class={`tool-step ${entering ? "tool-enter" : ""}`}
     >
       <button
         ref={headerRef}
         type="button"
         onClick={toggle}
         aria-expanded={expanded()}
-        class="flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]"
+        class="tool-step-trigger text-ui"
       >
-        <div class="flex min-w-0 items-center gap-2">
-          <StatusIcon status={props.tool.status} />
-          <CategoryBadgeIcon category={category()} />
-          <Show
-            when={title()}
-            fallback={
-              <>
-                <span
-                  class="shrink-0 font-mono text-[11.5px] font-semibold text-[var(--text-primary)]"
-                  title={props.tool.name}
-                >
-                  {displayName()}
-                </span>
-                <Show when={headline()}>
-                  {(line) => (
-                    <span class="truncate font-mono text-[11.5px] text-[var(--text-muted)]">
-                      {line()}
-                    </span>
-                  )}
-                </Show>
-              </>
-            }
-          >
-            {(label) => (
-              <>
-                <span class="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
-                  {label()}
-                </span>
-                <Show
-                  when={headline()}
-                  fallback={
-                    <span
-                      class="hidden shrink-0 text-[11px] text-[var(--text-muted)] sm:inline"
-                      title={props.tool.name}
-                    >
-                      {displayName()}
-                    </span>
-                  }
-                >
-                  {(line) => (
-                    <span class="hidden max-w-[40%] shrink truncate font-mono text-[11px] text-[var(--text-muted)] sm:inline">
-                      {line()}
-                    </span>
-                  )}
-                </Show>
-              </>
-            )}
-          </Show>
-        </div>
-
-        <div class="flex shrink-0 items-center gap-2">
-          <span class={`text-[11px] font-medium ${meta().color}`}>
+        <ToolStepHeading
+          status={props.tool.status}
+          label={title() ?? displayName()}
+          toolName={props.tool.name}
+          detail={headline() || (title() ? displayName() : null)}
+          isPath={headline() === toolPath(argsObj())}
+        >
+          <span class={props.tool.status === "success" ? "sr-only" : `shrink-0 text-meta font-medium ${meta().color}`}>
             {meta().label}
           </span>
-          <svg
-            viewBox="0 0 16 16"
-            fill="currentColor"
-            class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-200 ${
-              expanded() ? "rotate-90" : ""
-            }`}
-          >
-            <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
-          </svg>
-        </div>
+        </ToolStepHeading>
       </button>
 
       <div ref={detailRef} hidden={detailHidden()}>
-        <div class="space-y-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-3 text-xs">
+        <div class="tool-step-body space-y-2.5 text-meta">
             <Show
               when={isFileEdit()}
               fallback={
@@ -1156,29 +1119,29 @@ export function ToolCard(props: {
                   <Show when={sendTool()}>
                     <Show when={sendTo()}>
                       <div>
-                        <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                        <div class="mb-1.5 font-medium text-[var(--text-muted)]">
                           {t("tool.sendTo")}
                         </div>
-                        <div class="break-all font-mono text-[11.5px] text-[var(--text-secondary)]">
+                        <div class="break-all font-mono text-[var(--text-secondary)]">
                           {sendTo()}
                         </div>
                       </div>
                     </Show>
                     <div>
-                      <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                      <div class="mb-1.5 font-medium text-[var(--text-muted)]">
                         {t("tool.sendMessage")}
                       </div>
-                      <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                      <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono leading-relaxed text-[var(--text-secondary)]">
                         {sendBody()}
                       </pre>
                     </div>
                     <Show when={sendOutcome()}>
                       <div>
-                        <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                        <div class="mb-1.5 font-medium text-[var(--text-muted)]">
                           {t("tool.sendResult")}
                         </div>
                         <div
-                          class={`whitespace-pre-wrap break-words font-mono text-[11.5px] ${
+                          class={`whitespace-pre-wrap break-words font-mono ${
                             props.tool.status === "failure"
                               ? "text-[var(--danger)]"
                               : "text-[var(--text-secondary)]"
@@ -1193,7 +1156,7 @@ export function ToolCard(props: {
                   <Show when={patchText()}>
                     {(patch) => (
                       <div>
-                        <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                        <div class="mb-1.5 font-medium text-[var(--text-muted)]">
                           {t("tool.arguments")}
                         </div>
                         <DiffPreview text={patch()} />
@@ -1207,7 +1170,7 @@ export function ToolCard(props: {
 
                   <Show when={sendTool() && rawOutput()}>
                     <details>
-                      <summary class="cursor-pointer text-[11px] text-[var(--text-muted)]">{t("tool.output.raw")}</summary>
+                      <summary class="cursor-pointer text-[var(--text-muted)]">{t("tool.output.raw")}</summary>
                       <div class="mt-2"><ToolOutput toolName={props.tool.name} output={rawOutput()} /></div>
                     </details>
                   </Show>
@@ -1271,11 +1234,14 @@ export function ToolGroup(props: {
   const cancelled = () => props.tools.filter((tool) => tool.status === "cancelled").length;
   const status = () =>
     active() ? "running" : failed() > 0 ? "failure" : cancelled() > 0 ? "cancelled" : "success";
-  const latestHeadline = () => {
+  const latestDetail = createMemo(() => {
     const tool = latest();
-    if (!tool) return "";
-    return extractHeadline(tool, classifyTool(tool.name), parseArgsObject(tool.arguments)) ?? "";
-  };
+    if (!tool) return null;
+    const args = parseArgsObject(tool.arguments);
+    const name = toolDisplayName(tool.name, args);
+    const line = extractHeadline(tool, classifyTool(tool.name), args);
+    return { text: line ? `${name} ${line}` : name, isPath: line === toolPath(args) };
+  });
 
   function toggle(event: MouseEvent) {
     rememberToolOpen(groupKey(), !open());
@@ -1296,56 +1262,37 @@ export function ToolGroup(props: {
     <div
       ref={rootRef}
       data-tool-flip
-      class={`overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors hover:border-[var(--border-strong)] ${
-        entering ? "tool-enter" : ""
-      }`}
+      class={`tool-step ${entering ? "tool-enter" : ""}`}
     >
       <button
         ref={headerRef}
         type="button"
         onClick={toggle}
         aria-expanded={open()}
-        class="flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs transition hover:bg-[var(--bg-surface-hover)]"
+        class="tool-step-trigger text-ui"
       >
-        <div class="flex min-w-0 items-center gap-2">
-          <StatusIcon status={status()} />
-          <span class="shrink-0 font-mono text-[11.5px] font-semibold text-[var(--text-primary)]">
-            {t("tool.group", { count: props.tools.length })}
-          </span>
-          <Show when={latest()}>
-            {(tool) => (
-              <span class="min-w-0 truncate text-[11px] text-[var(--text-muted)]">
-                {toolDisplayName(tool().name, parseArgsObject(tool().arguments))}
-                <Show when={latestHeadline()}>{(line) => <> {line()}</>}</Show>
-              </span>
-            )}
-          </Show>
-        </div>
-        <div class="flex shrink-0 items-center gap-2">
-          <Show when={failed() > 0}>
-            <span class="text-[11px] font-medium text-[var(--danger)]">
-              {t("tool.groupFailed", { count: failed() })}
+        <ToolStepHeading
+          status={status()}
+          label={t("tool.group", { count: props.tools.length })}
+          detail={latestDetail()?.text ?? null}
+          isPath={latestDetail()?.isPath ?? false}
+        >
+          <span class="sr-only">{statusMeta(status()).label}</span>
+          <Show when={failed() || cancelled()}>
+            <span class="flex max-w-[45%] shrink-0 flex-wrap justify-end gap-x-2 text-meta font-medium">
+              <Show when={failed() > 0}>
+                <span class="text-[var(--danger)]">{t("tool.groupFailed", { count: failed() })}</span>
+              </Show>
+              <Show when={cancelled() > 0}>
+                <span class="text-[var(--warn)]">{t("tool.groupCancelled", { count: cancelled() })}</span>
+              </Show>
             </span>
           </Show>
-          <Show when={cancelled() > 0}>
-            <span class="text-[11px] font-medium text-[var(--warn)]">
-              {t("tool.groupCancelled", { count: cancelled() })}
-            </span>
-          </Show>
-          <svg
-            viewBox="0 0 16 16"
-            fill="currentColor"
-            class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-200 ${
-              open() ? "rotate-90" : ""
-            }`}
-          >
-            <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
-          </svg>
-        </div>
+        </ToolStepHeading>
       </button>
 
       <div ref={detailRef} hidden={detailHidden()}>
-        <div class="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
+        <div class="tool-trace tool-step-nested">
           <For each={props.tools}>
             {(tool) => <ToolCard tool={tool} onInspectSubagent={props.onInspectSubagent} />}
           </For>
@@ -1364,7 +1311,7 @@ export function ToolList(props: {
       when={props.tools.length > 1 && (processMode() === "compact" ||
         (processMode() === "result" && !props.tools.some(isFileChange)))}
       fallback={
-        <div class="space-y-1.5">
+        <div class="tool-trace">
           <For each={props.tools}>
             {(tool) => <ToolCard tool={tool} onInspectSubagent={props.onInspectSubagent} />}
           </For>

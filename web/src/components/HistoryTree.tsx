@@ -156,7 +156,7 @@ export function HistoryTree(props: HistoryTreeProps) {
       <header class="border-b border-[var(--border-subtle)] px-5 py-4">
         <div class="flex items-start justify-between gap-4">
           <div class="min-w-0">
-            <h2 id="history-title" class="text-[15px] font-semibold tracking-[-0.015em]">
+            <h2 id="history-title" class="text-body font-semibold tracking-[-0.015em]">
               {t("history.title")}
             </h2>
             <p class="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
@@ -168,7 +168,7 @@ export function HistoryTree(props: HistoryTreeProps) {
             disabled={busy()}
             onClick={() => requestClose()}
             aria-label={t("history.close")}
-            class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            class="press-scale flex size-11 shrink-0 sm:size-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
             <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
               <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />

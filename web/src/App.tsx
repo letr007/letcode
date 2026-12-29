@@ -3,6 +3,7 @@ import { setCommandOrigin } from "./components/commandOrigin";
 import { useModalExit } from "./components/useModalExit";
 import { AgentsModal } from "./components/AgentsModal";
 import { Composer, type ComposerRecall } from "./components/Composer";
+import { ChangeReview } from "./components/ChangeReview";
 import { HelpModal } from "./components/HelpModal";
 import { UsageModal } from "./components/UsageModal";
 import { HistoryTree } from "./components/HistoryTree";
@@ -173,9 +174,7 @@ export function App() {
     store.messages.length === 0 &&
     (store.snapshot?.shells.length ?? 0) === 0 &&
     !store.snapshot?.active_turn &&
-    (store.snapshot?.pending_questions.length ?? 0) === 0 &&
-    (store.snapshot?.todos.length ?? 0) === 0 &&
-    (store.snapshot?.tasks.length ?? 0) === 0 &&
+    !hasDockedTray() &&
     store.compactionPreview === null;
 
   function firstSendDuration(keyboard: boolean): number {
@@ -305,17 +304,18 @@ export function App() {
       }
     >
       <div
-        style={{ height: viewportHeight() }}
+        style={{ height: viewportHeight(), "--viewport-height": viewportHeight() }}
         class="flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
       >
         <aside
+          inert={sidebarCollapsed()}
           class={`sidebar-shell hidden shrink-0 overflow-hidden bg-[var(--bg-sidebar)] lg:block ${
             sidebarCollapsed()
               ? "w-0 border-r-0 opacity-0"
-              : "w-[264px] border-r border-[var(--border-subtle)] opacity-100"
+              : "w-sidebar border-r border-[var(--border-subtle)] opacity-100"
           }`}
         >
-          <div class="h-full w-[264px]">
+          <div class="h-full w-sidebar">
             <SessionSidebar open={!sidebarCollapsed()} onCollapseDesktop={toggleDesktopSidebar} onOpenHistory={openHistory} />
           </div>
         </aside>
@@ -330,8 +330,8 @@ export function App() {
         </MobileSessions>
 
         <div class="flex min-w-0 flex-1 flex-col">
-          <header class="flex h-[50px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 sm:px-5">
-            <div class="flex min-w-0 items-center gap-2">
+          <header class="session-bar flex shrink-0 items-center justify-between gap-1 border-b border-[var(--border-subtle)] px-1 sm:gap-3 sm:px-5">
+            <div class="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
               <button
                 ref={drawerTrigger}
                 type="button"
@@ -339,7 +339,7 @@ export function App() {
                   setDrawerKeyboard(event.detail === 0);
                   setDrawerOpen(true);
                 }}
-                class="press-scale flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:hidden"
+                class="press-scale session-bar-action lg:hidden"
                 aria-label={t("app.openSessions")}
               >
                 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-[18px] w-[18px]">
@@ -352,7 +352,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={toggleDesktopSidebar}
-                  class="press-scale hidden h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:flex"
+                  class="press-scale session-bar-action hidden lg:flex"
                   title={t("app.toggleSidebar")}
                   aria-label={t("app.toggleSidebar")}
                 >
@@ -363,11 +363,11 @@ export function App() {
                 </button>
               </Show>
 
-              <div class={sidebarCollapsed() ? "shrink-0" : "shrink-0 lg:hidden"}>
+              <div class="shrink-0" classList={{ "lg:hidden": !sidebarCollapsed(), "max-sm:hidden": !!store.snapshot }}>
                 <WorkspaceSwitcher variant="header" />
               </div>
 
-              <div class="flex min-w-0 items-center gap-2.5">
+              <div class="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
                 <Show when={store.snapshot || store.sessionTransition?.kind === "switch"}>
                   <SessionHeading />
                 </Show>
@@ -378,17 +378,21 @@ export function App() {
                       type="button"
                       onClick={() => reconnectNow()}
                       title={t("app.reconnectNow")}
-                      class="press-scale shrink-0 rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--warn)] transition hover:opacity-85"
+                      aria-label={`${label()} · ${t("app.reconnectNow")}`}
+                      class="press-scale flex size-11 shrink-0 items-center justify-center rounded-lg text-meta text-[var(--warn)] hover:opacity-85 sm:h-auto sm:w-auto sm:bg-[var(--warn-soft)] sm:px-2 sm:py-1"
                     >
-                      {label()}
+                      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" class="size-4 sm:hidden" aria-hidden="true">
+                        <path d="M16.5 8a6.7 6.7 0 1 0-.5 5.3M16.5 3v5h-5" />
+                      </svg>
+                      <span class="hidden max-w-[20vw] truncate sm:inline">{label()}</span>
                     </button>
                   )}
                 </Show>
 
                 <Show when={sessionStatus() !== "idle"}>
-                  <span class="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-[var(--text-muted)]">
+                  <span class="inline-flex shrink-0 items-center gap-1.5 text-meta text-[var(--text-muted)]">
                     <span class="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
-                    <span>
+                    <span class="max-sm:sr-only">
                       {sessionStatus() === "compacting"
                         ? t("app.status.compacting")
                         : t("app.status.running")}
@@ -398,7 +402,10 @@ export function App() {
               </div>
             </div>
 
-            <div class="flex shrink-0 items-center gap-1">
+            <div class="flex shrink-0 items-center sm:gap-1">
+              <Show when={store.snapshot?.session.id} keyed>
+                <ChangeReview />
+              </Show>
               <Show when={store.childSessions.length > 0}>
                 <button
                   type="button"
@@ -407,15 +414,15 @@ export function App() {
                     openSubagents(null);
                   }}
                   title={t("subagents.title")}
-                  class="press-scale inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  class="press-scale session-bar-action gap-1 px-1 text-meta font-medium sm:gap-1.5 sm:px-2.5"
                 >
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0">
                     <rect x="2.2" y="2.5" width="4.8" height="4.5" rx="1" />
                     <rect x="9" y="9" width="4.8" height="4.5" rx="1" />
                     <path stroke-linecap="round" d="M7 4.8h2.5a1.5 1.5 0 0 1 1.5 1.5V9M4.6 7v2.5A1.5 1.5 0 0 0 6.1 11H9" />
                   </svg>
-                  <span class="hidden sm:inline">{t("subagents.title")}</span>
-                  <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
+                  <span class="max-sm:sr-only">{t("subagents.title")}</span>
+                  <span class="font-mono text-meta text-[var(--text-muted)]">
                     {store.childSessions.length}
                   </span>
                 </button>
@@ -425,7 +432,7 @@ export function App() {
                 onClick={toggleTheme}
                 title={t("app.toggleTheme")}
                 aria-label={t("app.toggleTheme")}
-                class="press-scale flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="press-scale session-bar-action hidden sm:flex"
               >
                 <Show
                   when={resolvedTheme() === "dark"}
@@ -445,7 +452,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setLocale(locale() === "zh-CN" ? "en" : "zh-CN")}
-                class="press-scale flex h-8 items-center justify-center rounded-lg px-2 text-[12px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="press-scale session-bar-action hidden px-2 text-meta font-medium sm:flex"
                 title={t("settings.language")}
               >
                 {locale() === "zh-CN" ? "EN" : "中文"}
@@ -454,7 +461,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => openSettings("model")}
-                class="press-scale flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="press-scale session-bar-action"
                 title={t("app.settings")}
                 aria-label={t("app.settings")}
               >
@@ -515,7 +522,7 @@ export function App() {
                 data-open={isEmptySession() ? "true" : "false"}
               >
                 <div class="accordion-inner">
-                  <div class="mx-auto flex max-w-[780px] flex-col items-center px-4 pb-7 pt-4 text-center">
+                  <div class="mx-auto flex max-w-thread flex-col items-center px-4 pb-7 pt-4 text-center">
                     <div ref={introLogoRef} class={logoExit() ? "stage-logo-out pointer-events-none fixed z-30" : undefined}
                       style={logoExit() ? {
                         left: `${logoExit()!.rect.left}px`, top: `${logoExit()!.rect.top}px`,
@@ -528,7 +535,7 @@ export function App() {
               </div>
 
               <div ref={composerDockRef} class="shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-1 pt-2 sm:px-6">
-                <div class="mx-auto w-full max-w-[780px]">
+                <div class="mx-auto w-full max-w-thread">
                   <div
                     class="accordion-grid"
                     data-open={hasDockedTray() ? "true" : "false"}
@@ -536,8 +543,8 @@ export function App() {
                   >
                     <div class="accordion-inner">
                       <Show when={dockedTrayExit.mounted() && store.snapshot?.instance_id} keyed>
-                        <div class="overflow-hidden rounded-t-xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)]">
-                          <div class="divide-y divide-[var(--border-subtle)]">
+                        <div class="overflow-hidden rounded-t-2xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)]">
+                          <div class="operation-tray divide-y divide-[var(--border-subtle)]">
                             <InteractionCards />
                             <QuestionPanels />
                             <TaskTray onInspectSubagent={openSubagents} />

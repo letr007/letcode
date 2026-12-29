@@ -35,7 +35,7 @@ function applyTheme(mode: ThemeMode): void {
   root.dataset.theme = resolved;
   root.classList.toggle("dark", resolved === "dark");
   document.querySelector('meta[name="theme-color"]')
-    ?.setAttribute("content", resolved === "dark" ? "#0b0b0b" : "#f5f5f5");
+    ?.setAttribute("content", getComputedStyle(root).getPropertyValue("--bg-canvas").trim());
   batch(() => {
     setThemeSignal(mode);
     setResolvedTheme(resolved);

@@ -1,0 +1,73 @@
+.settings-groups > section + section {
+  margin-top: 1.25rem;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 1.25rem;
+}
+
+.settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.settings-row > :first-child {
+  flex: 1 1 10rem;
+}
+
+.settings-swatch-dark {
+  background: light-dark(var(--text-primary), var(--bg-canvas));
+}
+
+.settings-swatch-light {
+  background: light-dark(var(--bg-canvas), var(--text-primary));
+}
+
+.settings-form label {
+  color: var(--text-secondary);
+  font-size: var(--text-ui);
+  font-weight: 500;
+}
+
+.settings-form :where(input:not([type="checkbox"]), textarea, [role="combobox"]) {
+  min-width: 0;
+  min-height: 2.375rem;
+  font-size: var(--text-ui);
+}
+
+.settings-form [role="radio"] {
+  padding-inline: 0.375rem;
+  font-size: var(--text-meta);
+  white-space: normal;
+}
+
+.provider-settings :where([data-model-title], h3[aria-live], input[type="search"], [role="combobox"]) {
+  font-size: var(--text-ui);
+}
+
+.provider-settings :where(h3 ~ span, h4, p, thead),
+.provider-settings [data-model-title] + span,
+.provider-settings [data-row-content] > span:last-child > span {
+  font-size: var(--text-meta);
+}
+
+@media (max-width: 30rem) {
+  .settings-groups > section + section {
+    margin-top: 1rem;
+    padding-top: 1rem;
+  }
+
+  .provider-settings [data-row-content] {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+
+  .provider-settings [data-row-content] > span:first-child {
+    flex: 1 1 10rem;
+  }
+
+  .provider-settings [data-row-content] > span:last-child {
+    margin-inline-start: auto;
+  }
+}

@@ -18,6 +18,7 @@ import {
 import type { ConnectRemoteWorkspaceRequest, RemoteClientView, WorkspaceStatus, WorkspaceView } from "../types";
 import { compactWorkspacePath } from "../workspace/path";
 import { DirectoryPicker } from "./DirectoryPicker";
+import { pickerDuration, setPickerMotion } from "./pickerMotion";
 import { RemoteWorkspaceModal } from "./RemoteWorkspaceModal";
 
 function remoteHostLabel(url?: string | null): string | null {
@@ -202,35 +203,11 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
       finishClose();
       return;
     }
-    const from = triggerButton.getBoundingClientRect();
-    const to = panel.getBoundingClientRect();
-    if (!from.width || !from.height || !to.width || !to.height) {
+    const duration = pickerDuration(expanded, keyboard, touch);
+    if (!setPickerMotion(panel, triggerButton, duration, expanded)) {
       panel.dataset.expanded = String(expanded);
       if (!expanded && change === menuChange) finishClose();
       return;
-    }
-    const duration = keyboard ? 180 : touch ? 340 : 240;
-    panel.style.setProperty("--picker-time", `${duration}ms`);
-    panel.style.setProperty(
-      "--picker-from",
-      `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`,
-    );
-    const radius = parseFloat(getComputedStyle(triggerButton).borderTopLeftRadius) || 6;
-    panel.style.setProperty(
-      "--picker-radius",
-      `${(radius * to.width) / from.width}px / ${(radius * to.height) / from.height}px`,
-    );
-    if (expanded) {
-      const list = panel.querySelector<HTMLElement>("[data-picker-list]");
-      const bounds = list?.getBoundingClientRect();
-      let index = 0;
-      for (const row of panel.querySelectorAll<HTMLElement>("[data-picker-row]")) {
-        if (list && bounds && list.contains(row)) {
-          const rect = row.getBoundingClientRect();
-          if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) continue;
-        }
-        row.style.setProperty("--picker-stagger", `${Math.min(index++, 6) * 50}ms`);
-      }
     }
     // Commit starting geometry before enabling CSS transitions.
     void getComputedStyle(surface).transform;
@@ -546,12 +523,12 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
               aria-hidden="true"
             />
             <span class="min-w-0 flex-1">
-              <span class="block truncate text-[13px] font-semibold leading-tight tracking-[-0.015em] text-[var(--text-primary)]">
+              <span class="block truncate text-ui font-semibold leading-tight tracking-[-0.015em] text-[var(--text-primary)]">
                 {name()}
               </span>
               <Show when={shortPath()}>
                 <span
-                  class="block truncate font-mono text-[10px] leading-tight text-[var(--text-muted)]"
+                  class="mt-0.5 block truncate font-mono text-[11px] leading-tight text-[var(--text-muted)]"
                   title={fullPath()}
                 >
                   {shortPath()}
@@ -566,7 +543,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
               fill="none"
               stroke="currentColor"
               stroke-width="1.6"
-              class="h-3 w-3 shrink-0 text-[var(--text-muted)]"
+              class="picker-chevron h-3 w-3 shrink-0 text-[var(--text-muted)]"
             >
               <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 6 3.5 3.5L11.5 6" />
             </svg>
@@ -582,14 +559,14 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
           aria-expanded={open()}
           data-picker-active={mounted() ? "" : undefined}
           aria-haspopup="dialog"
-          class="press-scale inline-flex h-7 max-w-[140px] items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)] sm:max-w-[180px]"
+          class="press-scale inline-flex h-11 max-w-[24vw] items-center gap-1 rounded-lg px-1 text-meta font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] sm:h-8 sm:max-w-[180px] sm:gap-1.5 sm:px-2"
         >
           <span
             class={`h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(activeStatus())}`}
             aria-hidden="true"
           />
           <Show when={active()?.remote_url}>
-            <span class="shrink-0 rounded bg-[var(--accent-soft)] px-1 py-px font-mono text-[9.5px] text-[var(--accent)]">
+            <span class="max-w-[55%] shrink-0 truncate rounded bg-[var(--accent-soft)] px-1 py-px font-mono text-[11px] text-[var(--accent)]">
               {active()?.remote_client_name || "remote"}
             </span>
           </Show>
@@ -602,7 +579,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                 fill="none"
                 stroke="currentColor"
                 stroke-width="1.6"
-                class="h-3 w-3 shrink-0 text-[var(--text-muted)]"
+                class="picker-chevron h-3 w-3 shrink-0 text-[var(--text-muted)]"
               >
                 <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 6 3.5 3.5L11.5 6" />
               </svg>
@@ -898,7 +875,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                 type="button"
                                 onClick={() => void runConfirmedAction()}
                                 disabled={pendingActionId() !== null}
-                                class="inline-flex items-center gap-1 rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-45"
+                                class="inline-flex items-center gap-1 rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-medium text-[var(--bg-canvas)] disabled:opacity-45"
                               >
                                 <Show when={pendingActionId() === item.id}>
                                   <span class="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-white/35 border-t-white" />

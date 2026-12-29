@@ -66,14 +66,14 @@ const TRI_STATE_KEYS = [
 ] as const;
 
 const inputClass =
-  "w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[12.5px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none disabled:opacity-50";
+  "w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-ui text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none disabled:opacity-50";
 const readOnlyInputClass =
-  "w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 font-mono text-[12.5px] text-[var(--text-secondary)] focus:outline-none";
-const labelClass = "mb-1.5 block text-[11.5px] font-medium text-[var(--text-secondary)]";
-const hintClass = "mt-1 text-[11px] text-[var(--text-muted)]";
-const errorClass = "mt-1 text-[11px] text-[var(--danger)]";
+  "w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 font-mono text-ui text-[var(--text-secondary)] focus:outline-none";
+const labelClass = "mb-1.5 block text-ui font-medium text-[var(--text-secondary)]";
+const hintClass = "mt-1 text-meta text-[var(--text-muted)]";
+const errorClass = "mt-1 text-meta text-[var(--danger)]";
 const clearButtonClass =
-  "press-scale absolute inset-y-px end-px rounded-md px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-auto";
+  "press-scale absolute inset-y-px end-px rounded-md px-2 text-meta text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-auto";
 
 type OptionalTextKey =
   | "displayName"
@@ -216,7 +216,7 @@ function TriStateField(props: {
         disabled={props.disabled}
         onChange={props.onChange}
       />
-      <p id={`${props.id}-desc`} class="mt-1.5 text-[11px] leading-relaxed text-[var(--text-muted)]">
+      <p id={`${props.id}-desc`} class="mt-1.5 text-meta leading-normal text-[var(--text-muted)]">
         {props.description}
       </p>
     </div>
@@ -403,13 +403,13 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
   return (
     <form
       onSubmit={submit}
-      class="@container min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-xs sm:p-5"
+      class="settings-form @container min-w-0 text-ui"
     >
       <fieldset disabled={props.busy} class="m-0 min-w-0 border-0 p-0">
         <div class="mb-4 grid gap-1">
           <span
             data-editor-title
-            class="inline-block w-fit max-w-full text-base font-semibold text-[var(--text-primary)]"
+            class="inline-block w-fit max-w-full text-body font-semibold text-[var(--text-primary)]"
           >
             {props.mode === "create"
               ? t("settings.providers.newModel")
@@ -511,7 +511,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
           >
             <div
               id={fieldId("capabilities")}
-              class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
+              class="mb-3 text-ui font-semibold text-[var(--text-primary)]"
             >
               {t("settings.providers.capabilities")}
             </div>
@@ -616,12 +616,12 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
           </div>
         </div>
 
-        <div class="mt-4 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/35">
+        <div class="mt-4 border-t border-[var(--border-subtle)]">
           <button
             type="button"
             aria-expanded={advancedOpen()}
             onClick={() => setAdvancedOpen((v) => !v)}
-            class="flex min-h-10 w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)]/50 hover:text-[var(--text-primary)]"
+            class="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg py-2 text-left text-ui font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)]/50 hover:text-[var(--text-primary)]"
           >
             <span>{t("settings.providers.advancedOptions")}</span>
             <svg
@@ -642,7 +642,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
             inert={!advancedOpen() ? true : undefined}
           >
             <div class="accordion-inner">
-              <div class="space-y-4 border-t border-[var(--border-subtle)] p-3.5">
+              <div class="space-y-4 px-px pt-2 pb-px">
                 <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
                   <TextField
                     id={fieldId("metadata-model")}
@@ -700,7 +700,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                 </div>
 
                 <div class="border-t border-[var(--border-subtle)] pt-3.5">
-                  <div class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
                     {t("settings.providers.generationGroup")}
                   </div>
                   <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
@@ -773,7 +773,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                 </div>
 
                 <div class="border-t border-[var(--border-subtle)] pt-3.5">
-                  <div class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
                     {t("settings.providers.cacheGroup")}
                   </div>
                   <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
@@ -817,7 +817,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
 
                 <Show when={hasProtocolAdvanced()}>
                   <div class="border-t border-[var(--border-subtle)] pt-3.5">
-                    <div class="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
                       {t("settings.providers.protocolGroup")}
                     </div>
                     <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
@@ -1070,14 +1070,14 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
             type="button"
             disabled={props.busy}
             onClick={props.onCancel}
-            class="press-scale rounded-lg px-3 py-1.5 text-xs text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            class="press-scale rounded-lg px-3 py-1.5 text-ui text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
             {t("sidebar.cancel")}
           </button>
           <button
             type="submit"
             disabled={props.busy}
-            class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
+            class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-ui font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
           >
             <Show when={props.busy}>
               <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />

@@ -13,6 +13,7 @@ import {
   undo,
 } from "../store";
 import type { SessionSummaryView } from "../types";
+import { LetcodeLogo } from "./LetcodeLogo";
 import { captureSessionTitleTransition } from "./SessionHeading";
 import { SessionTitle } from "./SessionTitle";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
@@ -373,17 +374,10 @@ export function SessionSidebar(props: SessionSidebarProps) {
   }
 
   return (
-    <div class="flex h-full flex-col bg-[var(--bg-sidebar)] text-[var(--text-primary)]">
-      <div class="px-3 pb-2.5 pt-3">
-        <div class="flex items-center justify-between gap-2 px-0.5">
-          <div data-workspace-anchor class="flex min-w-0 flex-1 items-center gap-2">
-            <img
-              src="/icon.svg"
-              alt="letcode"
-              class="h-7 w-7 shrink-0 rounded-lg border border-[var(--border-subtle)]"
-            />
-            <WorkspaceSwitcher onSwitch={props.onCloseMobile} />
-          </div>
+    <div class="flex h-full flex-col overflow-y-auto bg-[var(--bg-sidebar)] px-3 text-ui text-[var(--text-primary)]">
+      <div class="shrink-0">
+        <div class="flex h-14 items-center justify-between gap-2 pl-[11px] lg:h-[60px]">
+          <LetcodeLogo class="h-[18px] w-[102px] select-none" />
 
           <Show when={props.onCollapseDesktop}>
             <button
@@ -391,7 +385,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
               onClick={props.onCollapseDesktop}
               title={t("sidebar.collapse")}
               aria-label={t("sidebar.collapse")}
-              class="press-scale hidden h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:flex"
+              class="press-scale hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:flex"
             >
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-4 w-4">
                 <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2.5" />
@@ -405,13 +399,17 @@ export function SessionSidebar(props: SessionSidebarProps) {
               type="button"
               onClick={props.onCloseMobile}
               aria-label={t("sidebar.close")}
-              class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:hidden"
+              class="press-scale flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] lg:hidden"
             >
               <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
                 <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
               </svg>
             </button>
           </Show>
+        </div>
+
+        <div data-workspace-anchor class="flex min-w-0 items-center px-1 py-2">
+          <WorkspaceSwitcher onSwitch={props.onCloseMobile} />
         </div>
 
         <button
@@ -423,25 +421,29 @@ export function SessionSidebar(props: SessionSidebarProps) {
             void startNewSession();
             props.onCloseMobile?.();
           }}
-          class="press-scale mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[12px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+          class="press-scale my-1 flex h-11 w-full items-center gap-2.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 font-medium hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45 lg:h-9"
         >
-          <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4 text-[var(--accent)]">
-            <path d="M10.75 4.75a.75.75 0 0 0-1.5 0v4.5h-4.5a.75.75 0 0 0 0 1.5h4.5v4.5a.75.75 0 0 0 1.5 0v-4.5h4.5a.75.75 0 0 0 0-1.5h-4.5v-4.5Z" />
-          </svg>
-          <Show when={store.sessionTransition?.kind === "create"}>
-            <span class="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+          <Show
+            when={store.sessionTransition?.kind === "create"}
+            fallback={
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4" aria-hidden="true">
+                <path d="M9 3H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4M15 2.5a1.77 1.77 0 0 1 2.5 2.5L10 12.5 7 13l.5-3Z" />
+              </svg>
+            }
+          >
+            <span class="h-4 w-4 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
           </Show>
           <span>{t("sidebar.newSession")}</span>
         </button>
 
         <Show when={store.sessions.length > 0}>
-          <div class="relative mt-2">
+          <div class="relative">
             <svg
               viewBox="0 0 20 20"
               fill="none"
               stroke="currentColor"
               stroke-width="1.6"
-              class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+              class="pointer-events-none absolute left-[11px] top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]"
             >
               <circle cx="9" cy="9" r="5.5" />
               <path stroke-linecap="round" d="m13.2 13.2 3.3 3.3" />
@@ -451,14 +453,15 @@ export function SessionSidebar(props: SessionSidebarProps) {
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
               placeholder={t("sidebar.searchPlaceholder")}
-              class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] py-1.5 pl-8 pr-7 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
+              aria-label={t("sidebar.searchPlaceholder")}
+              class="h-11 w-full rounded-lg border border-transparent bg-transparent pl-9 pr-11 text-base placeholder:text-ui placeholder:text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] focus:border-[var(--accent-border)] focus:bg-[var(--bg-input)] focus:outline-none lg:h-9 lg:pr-9 lg:text-ui"
             />
             <Show when={query().length > 0}>
               <button
                 type="button"
                 onClick={() => setQuery("")}
                 aria-label={t("sidebar.clearSearch")}
-                class="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                class="absolute inset-y-0 right-0 flex w-11 items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] lg:w-9"
               >
                 <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3">
                   <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
@@ -469,20 +472,20 @@ export function SessionSidebar(props: SessionSidebarProps) {
         </Show>
       </div>
 
-      <div ref={listRef} class="flex-1 overflow-y-auto px-2 pb-3 pt-1">
+      <div ref={listRef} class="min-h-24 flex-1 overflow-y-auto pb-4 pt-5">
         <Show
           when={store.sessions.length > 0}
           fallback={
             <Show
               when={!store.workspaceTransition}
               fallback={
-                <div class="flex items-center justify-center gap-2 px-3 py-6 text-xs text-[var(--text-muted)]">
+                <div class="flex items-center justify-center gap-2 px-3 py-6 text-meta text-[var(--text-muted)]">
                   <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
                   <span>{t("messages.loading")}</span>
                 </div>
               }
             >
-              <div class="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
+              <div class="px-3 py-6 text-center text-meta text-[var(--text-muted)]">
                 {workspaceRunning() ? t("sidebar.empty") : t("workspace.inactiveSessions")}
               </div>
             </Show>
@@ -491,18 +494,17 @@ export function SessionSidebar(props: SessionSidebarProps) {
           <Show
             when={filteredGroups().length > 0}
             fallback={
-              <div class="px-3 py-6 text-center text-xs text-[var(--text-muted)]">
+              <div class="px-3 py-6 text-center text-meta text-[var(--text-muted)]">
                 {t("sidebar.noMatches")}
               </div>
             }
           >
-            <div class="space-y-3.5">
+            <div class="space-y-6">
               <Index each={filteredGroups()}>
                 {(group) => (
                   <div>
-                    <div class="flex items-center gap-2 px-2 pb-1.5 font-mono text-[10px] font-medium uppercase tracking-[0.04em] text-[var(--text-muted)]">
-                      <span>{t(group().labelKey)}</span>
-                      <span class="h-px flex-1 bg-[var(--border-subtle)]" aria-hidden="true" />
+                    <div class="px-2.5 pb-1.5 text-meta font-medium text-[var(--text-muted)]">
+                      {t(group().labelKey)}
                     </div>
                     <div class="space-y-0.5">
                       <For each={group().items}>
@@ -541,21 +543,23 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                 suppressClickUntil = performance.now() + 700;
                               }}
                               onTouchCancel={clearLongPress}
-                              class={`relative rounded-lg px-2.5 py-2 transition ${
+                              class={`relative rounded-lg transition-colors ${
                                 isEditing()
                                   ? "bg-[var(--bg-surface)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--border-strong)]"
                                   : isActive() || isTargetPending()
-                                    ? "bg-[var(--session-active-bg)] text-[var(--session-active-fg)]"
+                                    ? "bg-[var(--session-active-bg)] font-medium text-[var(--session-active-fg)]"
                                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                               }`}
                             >
                               <Show
                                 when={isEditing()}
                                 fallback={
-                                  <div class="flex items-center justify-between gap-1.5">
+                                  <div class="flex h-11 items-stretch lg:h-9">
                                     <button
                                       type="button"
                                       data-session-trigger={item.id}
+                                      title={item.title || t("sidebar.untitled")}
+                                      aria-current={isActive() ? "true" : undefined}
                                       aria-haspopup="menu"
                                       onKeyDown={(event) => {
                                         if (event.key === "F2") {
@@ -578,61 +582,59 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                         }
                                         props.onCloseMobile?.();
                                       }}
-                                      class="min-w-0 flex-1 text-left"
+                                      class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left leading-5 focus-visible:outline-offset-[-2px]"
                                       aria-busy={isTargetPending()}
                                     >
-                                      <div class="flex items-center gap-1.5">
-                                        <Show when={isActive() || isTargetPending()}>
-                                          <span class="shrink-0 font-mono text-[11px] font-bold" aria-hidden="true">
-                                            &gt;
-                                          </span>
-                                        </Show>
-                                        <Show when={isTargetPending() || isItemBusy()}>
-                                          <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-current/25 border-t-current" />
-                                        </Show>
-                                        <SessionTitle
-                                          ref={(el) => {
-                                            titleEl = el;
-                                          }}
-                                          sessionId={item.id}
-                                          title={item.title}
-                                          placeholder={t("sidebar.untitled")}
-                                          class="text-[12.5px] font-medium leading-snug"
-                                        />
-                                        <Show when={!isActive() && pendingCount() > 0}>
-                                          <span class="ml-auto shrink-0 rounded-full border border-[var(--warn-border)] bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-[var(--warn)]">
-                                            {pendingCount()}
-                                          </span>
-                                        </Show>
-                                      </div>
-                                      <div
-                                        class={`mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] ${
-                                          isActive() || isTargetPending()
-                                            ? "text-[var(--session-active-muted)]"
-                                            : "text-[var(--text-muted)]"
-                                        }`}
+                                      <Show
+                                        when={isTargetPending() || isItemBusy()}
+                                        fallback={
+                                          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+                                            class={`h-3.5 w-3.5 shrink-0 ${isActive() ? "" : "text-[var(--text-muted)]"}`}
+                                          >
+                                            <path d={item.is_empty_draft
+                                              ? "M10 2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-4M15 3a1.77 1.77 0 0 1 2.5 2.5L10 13l-3 .5.5-3Z"
+                                              : "M5 3h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H7l-4 3V5a2 2 0 0 1 2-2Z"} />
+                                          </svg>
+                                        }
                                       >
-                                        <Show when={item.updated_at_ms}>
-                                          <span class="truncate">
-                                            {formatRelativeTime(item.updated_at_ms)}
-                                          </span>
-                                        </Show>
-                                        <Show when={item.archived}>
-                                          <span>· {t("sidebar.archived")}</span>
-                                        </Show>
-                                      </div>
+                                        <span class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-[1.5px] border-current/25 border-t-current" />
+                                      </Show>
+                                      <SessionTitle
+                                        ref={(el) => {
+                                          titleEl = el;
+                                        }}
+                                        sessionId={item.id}
+                                        title={item.title}
+                                        placeholder={t("sidebar.untitled")}
+                                        class="flex-1 text-ui leading-5"
+                                      />
+                                      <Show when={!isActive() && pendingCount() > 0}>
+                                        <span class="shrink-0 rounded border border-[var(--warn-border)] bg-[var(--warn-soft)] px-1 text-meta font-medium leading-4 text-[var(--warn)]">
+                                          {pendingCount()}
+                                        </span>
+                                      </Show>
+                                      <Show when={item.updated_at_ms || item.archived}>
+                                        <span
+                                          class={`flex shrink-0 flex-col items-end text-meta font-normal leading-4 ${
+                                            isActive() || isTargetPending()
+                                              ? "text-[var(--session-active-muted)]"
+                                              : "text-[var(--text-muted)]"
+                                          }`}
+                                        >
+                                          <Show when={item.updated_at_ms}>
+                                            <span class="font-mono">{formatRelativeTime(item.updated_at_ms)}</span>
+                                          </Show>
+                                          <Show when={item.archived}>
+                                            <span>{t("sidebar.archived")}</span>
+                                          </Show>
+                                        </span>
+                                      </Show>
                                     </button>
-
                                   </div>
                                 }
                               >
-                                <form onSubmit={submitRename} class="min-w-0">
-                                  <div class="flex items-center gap-1.5">
-                                    <Show when={isActive()}>
-                                      <span class="shrink-0 font-mono text-[11px] font-bold text-[var(--text-muted)]" aria-hidden="true">
-                                        &gt;
-                                      </span>
-                                    </Show>
+                                <form onSubmit={submitRename} class="min-w-0 py-1 pl-2.5 pr-1">
+                                  <div class="flex items-center gap-1">
                                     <input
                                       ref={(el) => {
                                         queueMicrotask(() => {
@@ -662,7 +664,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                           cancelRename(true);
                                         }
                                       }}
-                                      class="min-w-0 flex-1 bg-transparent p-0 text-[12.5px] font-medium leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
+                                      class="min-w-0 flex-1 bg-transparent p-0 text-base font-medium leading-5 text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60 lg:text-ui"
                                     />
                                     <Show
                                       when={!renaming()}
@@ -676,7 +678,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                           onMouseDown={(e) => e.preventDefault()}
                                           title={t("sidebar.save")}
                                           aria-label={t("sidebar.save")}
-                                          class="press-scale flex h-5 w-5 items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                                          class="press-scale flex h-10 w-10 items-center justify-center rounded lg:h-7 lg:w-7 text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                                         >
                                           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3 w-3">
                                             <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
@@ -688,7 +690,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                           onClick={() => cancelRename(true)}
                                           title={t("sidebar.cancel")}
                                           aria-label={t("sidebar.cancel")}
-                                          class="press-scale flex h-5 w-5 items-center justify-center rounded text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                                          class="press-scale flex h-10 w-10 items-center justify-center rounded lg:h-7 lg:w-7 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                                         >
                                           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3 w-3">
                                             <path stroke-linecap="round" d="m4.5 4.5 7 7m0-7-7 7" />
@@ -697,7 +699,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
                                       </div>
                                     </Show>
                                   </div>
-                                  <div class="mt-0.5 flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                                  <div class="flex items-center gap-1.5 text-meta leading-4 text-[var(--text-muted)]">
                                     <Show when={item.updated_at_ms}>
                                       <span class="truncate">
                                         {formatRelativeTime(item.updated_at_ms)}
@@ -722,35 +724,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
         </Show>
       </div>
 
-      <div class="border-t border-[var(--border-subtle)] p-2.5">
-        <div class="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            disabled={!isIdle()}
-            onClick={() => void undo()}
-            title={t("sidebar.undo")}
-            class="press-scale flex items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M3.5 6.5h6a3.5 3.5 0 1 1 0 7H8M6 4 3.5 6.5 6 9" />
-            </svg>
-            <span>{t("sidebar.undo")}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!isIdle()}
-            onClick={() => void redo()}
-            title={t("sidebar.redo")}
-            class="press-scale flex items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M12.5 6.5h-6a3.5 3.5 0 1 0 0 7H8M10 4l2.5 2.5L10 9" />
-            </svg>
-            <span>{t("sidebar.redo")}</span>
-          </button>
-
-        </div>
+      <div class="flex shrink-0 items-center gap-1 border-t border-[var(--border-subtle)] py-3">
         <button
           type="button"
           disabled={!isIdle()}
@@ -758,15 +732,39 @@ export function SessionSidebar(props: SessionSidebarProps) {
             props.onOpenHistory();
             props.onCloseMobile?.();
           }}
-          class="press-scale mt-1.5 flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+          class="press-scale flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 enabled:hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-40 lg:h-9"
         >
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0 text-[var(--text-muted)]">
             <circle cx="4.5" cy="3.5" r="1.5" />
             <circle cx="4.5" cy="12.5" r="1.5" />
             <circle cx="11.5" cy="8" r="1.5" />
             <path stroke-linecap="round" d="M4.5 5v6M4.5 9.5c0-1.5 2-1.5 5.5-1.5" />
           </svg>
-          <span>{t("history.title")}</span>
+          <span class="truncate">{t("history.title")}</span>
+        </button>
+        <button
+          type="button"
+          disabled={!isIdle()}
+          onClick={() => void undo()}
+          title={t("sidebar.undo")}
+          aria-label={t("sidebar.undo")}
+          class="press-scale flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40 lg:h-9 lg:w-9"
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3.5 6.5h6a3.5 3.5 0 1 1 0 7H8M6 4 3.5 6.5 6 9" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          disabled={!isIdle()}
+          onClick={() => void redo()}
+          title={t("sidebar.redo")}
+          aria-label={t("sidebar.redo")}
+          class="press-scale flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40 lg:h-9 lg:w-9"
+        >
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12.5 6.5h-6a3.5 3.5 0 1 0 0 7H8M10 4l2.5 2.5L10 9" />
+          </svg>
         </button>
       </div>
 

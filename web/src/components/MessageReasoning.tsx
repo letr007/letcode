@@ -50,7 +50,7 @@ export function MessageReasoning(props: {
                   : t("messages.reasoning")}
               </span>
               <Show when={props.compactTitle}>
-                <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                <span class="min-w-0 truncate font-mono text-meta text-[var(--text-muted)]">
                   · {props.compactTitle}
                 </span>
               </Show>
@@ -127,7 +127,7 @@ function ReasoningBlock(props: {
   };
 
   return (
-    <div class="border-l-2 border-[var(--border-strong)] pl-3">
+    <div class="reasoning-step min-w-0">
       <button
         type="button"
         onClick={() => {
@@ -135,7 +135,8 @@ function ReasoningBlock(props: {
           setOpen(next);
           rememberReasoningOpen(props.cacheKey, next);
         }}
-        class="group flex w-full min-w-0 items-center gap-1.5 py-1 text-left text-xs text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+        aria-expanded={open()}
+        class="group flex min-h-11 w-full min-w-0 items-center gap-2 rounded-lg px-1 py-1 text-left text-ui text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] sm:min-h-8"
       >
         <svg
           viewBox="0 0 16 16"
@@ -156,12 +157,12 @@ function ReasoningBlock(props: {
             : t("messages.reasoning")}
         </span>
         <Show when={displayTitle()}>
-          <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
+          <span class="min-w-0 truncate font-mono text-meta text-[var(--text-muted)]">
             · {displayTitle()}
           </span>
         </Show>
         <Show when={formattedDuration()}>
-          <span class="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+          <span class="shrink-0 font-mono text-meta tabular-nums text-[var(--text-muted)]">
             {formattedDuration()}
           </span>
         </Show>
@@ -170,7 +171,7 @@ function ReasoningBlock(props: {
       <Show when={!open() && peekText()}>
         <pre
           ref={peekRef}
-          class="reasoning-peek max-h-20 overflow-hidden whitespace-pre-wrap break-words py-1 font-mono text-[11.5px] leading-relaxed text-[var(--text-muted)]"
+          class="reasoning-peek max-h-20 overflow-hidden whitespace-pre-wrap break-words py-1 pl-6 text-ui leading-relaxed text-[var(--text-secondary)]"
         >
           {peekText()}
         </pre>
@@ -178,7 +179,7 @@ function ReasoningBlock(props: {
 
       <div class="accordion-grid" data-open={open() ? "true" : "false"}>
         <div class="accordion-inner">
-          <pre class="max-h-72 overflow-auto pb-1.5 pt-1 whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+          <pre class="max-h-72 overflow-auto pb-1.5 pt-1 whitespace-pre-wrap break-words pl-6 text-ui leading-relaxed text-[var(--text-secondary)]">
             {props.text.trim() || props.text}
           </pre>
         </div>

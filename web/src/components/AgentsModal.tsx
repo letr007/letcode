@@ -296,7 +296,7 @@ export function AgentsModal(props: AgentsModalProps) {
                   <button
                     type="button"
                     onClick={confirmDiscard}
-                    class="press-scale rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+                    class="press-scale rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-semibold text-[var(--bg-canvas)] hover:opacity-90"
                   >
                     {t("settings.discardChanges")}
                   </button>

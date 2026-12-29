@@ -922,16 +922,16 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
         <form
           ref={(el) => (formEl = el)}
           onSubmit={(e) => void submitProvider(e)}
-          class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-xs"
+          class="settings-form @container min-w-0 text-ui"
         >
-          <fieldset disabled={busy()} class="m-0 min-w-0 space-y-3 border-0 p-0">
-            <legend class="mb-3 text-base font-semibold">
+          <fieldset disabled={busy()} class="m-0 min-w-0 space-y-4 border-0 p-0">
+            <legend class="mb-3 text-body font-semibold">
               <span class="inline-block">
                 {chatgptAccount() ? t("settings.providers.fetchModels") : creating() ? t("settings.providers.add") : t("settings.providers.connection")}
               </span>
             </legend>
             <Show when={!chatgptAccount()}>
-            <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
               <div>
                 <label for={pFieldId("name")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
                   {t("settings.providers.name")}
@@ -1006,19 +1006,19 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                   />
                 )}
               </Show>
-              <p class="mt-1 text-[10.5px] text-[var(--text-muted)]">
+              <p class="mt-1 text-meta text-[var(--text-muted)]">
                 {t("settings.providers.defaultScopeHint")}
               </p>
             </div>
 
-            <div class="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 p-2.5">
+            <div class="space-y-2 border-t border-[var(--border-subtle)] pt-4">
               <div class="flex flex-wrap items-center gap-2">
-                <span class="text-[11px] text-[var(--text-muted)]">
+                <span class="text-ui font-semibold text-[var(--text-primary)]">
                   {t("settings.providers.credentialTitle")}
                 </span>
                 <Show when={editingProv()}>
                   {(prov) => (
-                    <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
+                    <span class="font-mono text-meta text-[var(--text-muted)]">
                       {credentialSourceLabel(prov())}
                     </span>
                   )}
@@ -1071,7 +1071,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     })}
                     class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
                   />
-                  <p class="mt-1 text-[10.5px] text-[var(--text-muted)]">
+                  <p class="mt-1 text-meta text-[var(--text-muted)]">
                     {t("settings.providers.credentialEnvHint")}
                   </p>
                 </div>
@@ -1084,7 +1084,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     <button
                       type="button"
                       onClick={() => setClearStoredKey(true)}
-                      class="press-scale rounded border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--danger-border)] hover:text-[var(--danger)]"
+                      class="press-scale rounded border border-[var(--border-subtle)] px-2 py-1 text-meta text-[var(--text-secondary)] transition hover:border-[var(--danger-border)] hover:text-[var(--danger)]"
                     >
                       {t("settings.providers.clearStoredKey")}
                     </button>
@@ -1092,41 +1092,41 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 >
                   <div class="anim-inline-in space-y-1">
                     <div class="flex flex-wrap items-center gap-2">
-                      <span class="text-[10.5px] text-[var(--danger)]">
+                      <span class="text-meta text-[var(--danger)]">
                         {t("settings.providers.clearStoredKeyPending")}
                       </span>
                       <button
                         type="button"
                         onClick={() => setClearStoredKey(false)}
-                        class="press-scale rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                        class="press-scale rounded px-1.5 py-0.5 text-meta text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
                       >
                         {t("sidebar.cancel")}
                       </button>
                     </div>
-                    <p class="text-[10.5px] text-[var(--text-muted)]">
+                    <p class="text-meta text-[var(--text-muted)]">
                       {t("settings.providers.clearStoredKeyHint")}
                     </p>
                   </div>
                 </Show>
               </Show>
 
-              <p class="text-[10.5px] text-[var(--text-muted)]">
+              <p class="text-meta text-[var(--text-muted)]">
                 {t("settings.providers.credentialPriorityHint")}
               </p>
             </div>
 
             </Show>
             <div class="overflow-hidden">
-            <div ref={animateParentHeight} class="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 p-2.5">
+            <div ref={animateParentHeight} class="space-y-3">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <p class="min-w-0 flex-1 text-[10.5px] text-[var(--text-muted)]">
+                <p class="min-w-0 flex-[1_1_12rem] text-meta text-[var(--text-muted)]">
                   {chatgptAccount() ? t("chatgpt.import_hint") : t("settings.providers.fetchModelsHint")}
                 </p>
                 <button
                   type="button"
                   disabled={!canFetchModels()}
                   onClick={() => void fetchRemoteModels()}
-                  class="press-scale inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+                  class="press-scale inline-flex min-h-9 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-ui font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
                 >
                   <Show when={remoteLoading()}>
                     <span class="h-3 w-3 animate-spin motion-reduce:animate-none rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
@@ -1145,7 +1145,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 {(message) => (
                   <div
                     role="alert"
-                    class="anim-inline-in break-words rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] text-[var(--danger)]"
+                    class="anim-inline-in break-words rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-meta text-[var(--danger)]"
                   >
                     {message()}
                   </div>
@@ -1158,7 +1158,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     <Show
                       when={models().length > 0}
                       fallback={
-                        <p class="text-[11px] text-[var(--text-muted)]">
+                        <p class="text-meta text-[var(--text-muted)]">
                           {t("settings.providers.remoteEmpty")}
                         </p>
                       }
@@ -1170,16 +1170,16 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                           onInput={(e) => setRemoteQuery(e.currentTarget.value)}
                           placeholder={t("settings.providers.remoteSearch")}
                           aria-label={t("settings.providers.remoteSearch")}
-                          class="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--text-muted)] focus:outline-none"
+                          class="min-w-0 flex-[1_1_11rem] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-ui text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--text-muted)] focus:outline-none"
                         />
-                        <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+                        <span class="shrink-0 font-mono text-meta text-[var(--text-muted)]">
                           {t("settings.providers.remoteSelected", { count: importIds().length })}
                         </span>
                         <button
                           type="button"
                           disabled={visibleRemoteModels().every((model) => configuredIds().has(model.id))}
                           onClick={toggleShownImports}
-                          class="press-scale shrink-0 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                          class="press-scale shrink-0 rounded-md px-2 py-1 text-meta font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
                         >
                           {visibleRemoteModels()
                             .filter((model) => !configuredIds().has(model.id))
@@ -1193,7 +1193,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                         <For
                           each={visibleRemoteModels()}
                           fallback={
-                            <p class="px-3 py-4 text-center text-[11px] text-[var(--text-muted)]">
+                            <p class="px-3 py-4 text-center text-meta text-[var(--text-muted)]">
                               {t("settings.providers.remoteNoMatches")}
                             </p>
                           }
@@ -1203,8 +1203,8 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                             const checked = () => configured() || importIds().includes(model.id);
                             const isDefault = () => formDefaultModel().trim() === model.id;
                             return (
-                              <div class="group flex items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-1.5 last:border-b-0 hover:bg-[var(--bg-surface-hover)]">
-                                <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                              <div class="group flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] px-2.5 py-2 last:border-b-0 hover:bg-[var(--bg-surface-hover)]">
+                                <label class="flex min-w-0 flex-[1_1_10rem] cursor-pointer items-center gap-2">
                                   <input
                                     type="checkbox"
                                     checked={checked()}
@@ -1213,18 +1213,18 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                                     class="h-3.5 w-3.5 shrink-0 accent-[var(--text-primary)]"
                                   />
                                   <span class="min-w-0 flex-1">
-                                    <span class="block truncate font-mono text-[12px] text-[var(--text-primary)]">
+                                    <span class="block truncate font-mono text-ui text-[var(--text-primary)]">
                                       {model.id}
                                     </span>
                                     <Show when={model.display_name && model.display_name !== model.id}>
-                                      <span class="block truncate text-[10.5px] text-[var(--text-muted)]">
+                                      <span class="block truncate text-meta text-[var(--text-muted)]">
                                         {model.display_name}
                                       </span>
                                     </Show>
                                   </span>
                                 </label>
                                 <Show when={configured()}>
-                                  <span class="shrink-0 text-[10.5px] text-[var(--text-muted)]">
+                                  <span class="shrink-0 text-meta text-[var(--text-muted)]">
                                     {t("settings.providers.remoteAdded")}
                                   </span>
                                 </Show>
@@ -1234,13 +1234,13 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                                     <button
                                       type="button"
                                       onClick={() => makeDefault(model.id)}
-                                      class="shrink-0 rounded px-2 py-1 text-[11px] text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+                                      class="shrink-0 rounded px-2 py-1 text-meta text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
                                     >
                                       {t("settings.providers.remoteMakeDefault")}
                                     </button>
                                   )}
                                 >
-                                  <span class="shrink-0 rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]">
+                                  <span class="shrink-0 rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 text-meta font-medium text-[var(--text-secondary)]">
                                     {t("settings.providers.remoteDefault")}
                                   </span>
                                 </Show>
@@ -1257,12 +1257,12 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
             </div>
 
             <Show when={!chatgptAccount()}>
-            <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/35">
+            <div class="border-t border-[var(--border-subtle)]">
               <button
                 type="button"
                 aria-expanded={providerAdvancedOpen()}
                 onClick={() => setProviderAdvancedOpen((v) => !v)}
-                class="flex min-h-10 w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)]/50 hover:text-[var(--text-primary)]"
+                class="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg py-2 text-left text-ui font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)]/50 hover:text-[var(--text-primary)]"
               >
                 <span>{t("settings.providers.advancedOptions")}</span>
                 <svg
@@ -1283,8 +1283,8 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 inert={!providerAdvancedOpen() ? true : undefined}
               >
                 <div class="accordion-inner">
-                  <div class="space-y-3.5 border-t border-[var(--border-subtle)] p-3">
-                    <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div class="space-y-4 px-px pt-2 pb-px">
+                    <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
                       <div>
                         <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
                           {t("settings.providers.authType")}
@@ -1356,10 +1356,10 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     </div>
 
                     <div class="border-t border-[var(--border-subtle)] pt-3">
-                      <div class="mb-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
                         {t("settings.providers.cacheGroup")}
                       </div>
-                      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      <div class="grid grid-cols-1 gap-3.5 @min-[28rem]:grid-cols-3">
                         <div>
                           <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
                             {t("settings.providers.cacheEnabled")}
@@ -1398,10 +1398,10 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     </div>
 
                     <div class="border-t border-[var(--border-subtle)] pt-3">
-                      <div class="mb-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
                         {t("settings.providers.retryGroup")}
                       </div>
-                      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
                         <div>
                           <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
                             {t("settings.providers.retryEnabled")}
@@ -1500,10 +1500,10 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     </div>
 
                     <div class="border-t border-[var(--border-subtle)] pt-3">
-                      <div class="mb-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
                         {t("settings.providers.endpointsGroup")}
                       </div>
-                      <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
                         <div>
                           <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
                             responses path
@@ -1577,7 +1577,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                       </div>
                     </div>
 
-                    <div class="grid grid-cols-1 gap-2.5 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-2">
+                    <div class="grid grid-cols-1 gap-3.5 border-t border-[var(--border-subtle)] pt-3 @min-[24rem]:grid-cols-2">
                       <div>
                         <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
                           {t("settings.providers.extraHeaders")}
@@ -1609,18 +1609,18 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
             </div>
             </Show>
 
-            <div class="flex justify-end gap-2 pt-1">
+            <div class="flex flex-wrap justify-end gap-2">
               <button
                 type="button"
                 onClick={(e) => closeForm(false, e.detail === 0)}
-                class="press-scale rounded-lg px-3 py-1.5 text-[11.5px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="press-scale rounded-lg px-3 py-1.5 text-ui text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
               >
                 {t("sidebar.cancel")}
               </button>
               <button
                 type="submit"
                 disabled={busy() || importPending()}
-                class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
+                class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-ui font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
               >
                 <Show when={busy()}>
                   <span class="h-3 w-3 animate-spin motion-reduce:animate-none rounded-full border-[1.5px] border-current border-t-transparent" />
@@ -1716,12 +1716,12 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                       {current().model.label || current().model.id}
                     </h3>
                     <Show when={isDefault()}>
-                      <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                      <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-meta text-[var(--text-muted)]">
                         {t("settings.providers.providerDefault")}
                       </span>
                     </Show>
                   </div>
-                  <p class="break-all font-mono text-[11px] text-[var(--text-muted)]">
+                  <p class="break-all font-mono text-meta text-[var(--text-muted)]">
                     {current().provider.name}/{current().model.id}
                   </p>
                 </div>

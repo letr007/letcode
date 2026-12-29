@@ -17,6 +17,7 @@ import {
 import { useLeavingList } from "./useLeavingList";
 import { setCommandOrigin } from "./commandOrigin";
 import { animateParentHeight } from "./heightMotion";
+import { pickerDuration, setPickerMotion } from "./pickerMotion";
 import {
   type ProcessDisplayMode,
   setDiffMode,
@@ -51,6 +52,7 @@ import {
 import type { HistoryDraft, ModelOptionView, QueuedPromptView } from "../types";
 import type { UnsentMessage } from "../session/submissions";
 import type { SettingsTab } from "./SettingsModal";
+import "./Composer.css";
 
 export type ComposerRecall = (content: QueuedPromptView | HistoryDraft) => void;
 
@@ -350,28 +352,11 @@ export function Composer(props: ComposerProps) {
     if (open && keyboard && kind !== "model") {
       (panel.querySelector<HTMLElement>('button[aria-pressed="true"]') ?? panel.querySelector('button'))?.focus({ preventScroll: true });
     }
-    const from = trigger.getBoundingClientRect();
-    const to = panel.getBoundingClientRect();
-    if (!from.width || !from.height || !to.width || !to.height) {
+    const duration = pickerDuration(open, keyboard, touch);
+    if (!setPickerMotion(panel, trigger, duration, open)) {
       panel.dataset.expanded = String(open);
       if (!open) finishPopoverClose();
       return;
-    }
-    const duration = keyboard ? 180 : touch ? 390 : 260;
-    panel.style.setProperty("--picker-time", `${duration}ms`);
-    panel.style.setProperty("--picker-from", `translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width}, ${from.height / to.height})`);
-    const radius = parseFloat(getComputedStyle(trigger).borderTopLeftRadius);
-    panel.style.setProperty("--picker-radius", `${radius * to.width / from.width}px / ${radius * to.height / from.height}px`);
-    if (open && kind === "model" && modelList) {
-      const bounds = modelList.getBoundingClientRect();
-      let index = 0;
-      for (const row of modelList.querySelectorAll<HTMLElement>("[data-model-option]")) {
-        const rect = row.getBoundingClientRect();
-        if (rect.top >= bounds.bottom) break;
-        if (rect.bottom > bounds.top) {
-          row.style.setProperty("--picker-stagger", `${index++ * 25}ms`);
-        }
-      }
     }
     // Commit the measured starting style before asking CSS to transition to its other endpoint.
     void getComputedStyle(surface).transform;
@@ -1259,10 +1244,7 @@ export function Composer(props: ComposerProps) {
   }
 
   return (
-    <div
-      ref={rootRef}
-      class={props.dockedTop ? "relative" : "relative"}
-    >
+    <div ref={rootRef} class="composer relative">
       <div class="relative space-y-2">
         <div class="max-h-36 space-y-1 overflow-y-auto empty:hidden" aria-live="polite">
           <For each={unsentMessages()}>
@@ -1306,7 +1288,7 @@ export function Composer(props: ComposerProps) {
                 type="button"
                 onClick={() => setUploadError(null)}
                 aria-label={t("app.dismiss")}
-                class="shrink-0 rounded p-0.5 text-[var(--danger)] opacity-75 transition hover:opacity-100"
+                class="inline-flex shrink-0 items-center justify-center rounded p-0.5 text-[var(--danger)] opacity-75 transition hover:opacity-100"
               >
                 <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5">
                   <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
@@ -1395,10 +1377,10 @@ export function Composer(props: ComposerProps) {
                     setModelFilter(e.currentTarget.value);
                   }}
                   placeholder={t("composer.modelSearch")}
-                  class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
+                  class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-ui text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
                 />
               </div>
-              <div ref={modelList} class="relative max-h-72 overflow-y-auto rounded-b-[inherit] p-1.5" onPointerLeave={() => { if (modelHighlight) modelHighlight.hidden = true; }}>
+              <div ref={modelList} data-picker-list class="relative max-h-72 overflow-y-auto rounded-b-[inherit] p-1.5" onPointerLeave={() => { if (modelHighlight) modelHighlight.hidden = true; }}>
                 <div ref={modelHighlight} hidden aria-hidden="true" class="model-picker-highlight pointer-events-none absolute left-0 top-0 rounded-xl bg-[var(--bg-surface-hover)]" />
                 <div ref={animateParentHeight}>
                 <Show
@@ -1412,7 +1394,7 @@ export function Composer(props: ComposerProps) {
                   <For each={groupedModels()}>
                     {(group) => (
                       <div class="mb-1.5 last:mb-0">
-                        <div class="model-picker-detail px-2.5 py-1 font-mono text-[10px] tracking-wider text-[var(--text-muted)]">
+                        <div class="model-picker-detail px-2.5 py-1 text-meta font-medium text-[var(--text-muted)]">
                           {providerDisplayName(group.provider)}
                         </div>
                         <For each={group.items}>
@@ -1422,6 +1404,7 @@ export function Composer(props: ComposerProps) {
                               <button
                                 type="button"
                                 data-model-option
+                                data-picker-row
                                 onPointerMove={(e) => highlightModel(e.currentTarget)}
                                 onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) highlightModel(e.currentTarget); }}
                                 onBlur={() => { if (modelHighlight) modelHighlight.hidden = true; }}
@@ -1430,7 +1413,7 @@ export function Composer(props: ComposerProps) {
                                   void patchSettings({ model_id: model.id });
                                   setPickerOpen("model", false, e, true);
                                 }}
-                                class={`model-picker-detail relative flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs ${
+                                class={`model-picker-detail relative flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-ui ${
                                   active()
                                     ? "text-[var(--text-primary)]"
                                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1440,13 +1423,13 @@ export function Composer(props: ComposerProps) {
                                   <div class="truncate font-medium text-[var(--text-primary)]">
                                     {model.label}
                                   </div>
-                                  <div class="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                                  <div class="truncate font-mono text-meta text-[var(--text-muted)]">
                                     {model.id}
                                   </div>
                                 </div>
                                 <div class="flex shrink-0 items-center gap-1.5">
                                   <Show when={model.context_window_tokens}>
-                                    <span class="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                                    <span class="font-mono text-meta text-[var(--text-muted)]">
                                       {formatCtx(model.context_window_tokens)}
                                     </span>
                                   </Show>
@@ -1481,22 +1464,22 @@ export function Composer(props: ComposerProps) {
             class="model-picker absolute z-30 w-48 max-w-full rounded-2xl border border-transparent p-1"
           >
             <div class="model-picker-surface" aria-hidden="true" />
-            <div class="model-picker-detail px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+            <div class="model-picker-detail px-2.5 py-1 text-meta font-medium text-[var(--text-muted)]">
               {t("settings.reasoning")}
             </div>
             <For each={reasoningChoices()}>
-              {(level, index) => {
+              {(level) => {
                 const active = () => settings()?.reasoning_effort === level;
                 return (
                   <button
                     type="button"
                     aria-pressed={active()}
-                    style={`--picker-stagger:${index() * 25}ms`}
+                    data-picker-row
                     onClick={(e) => {
                       setPickerOpen("reasoning", false, e, true);
                       void patchSettings({ reasoning_effort: level });
                     }}
-                    class={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 font-mono text-xs transition ${
+                    class={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-ui transition ${
                       active()
                         ? "text-[var(--text-primary)] font-semibold"
                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
@@ -1526,17 +1509,17 @@ export function Composer(props: ComposerProps) {
             class="model-picker absolute z-30 w-[17rem] max-w-full rounded-2xl border border-transparent p-1"
           >
             <div class="model-picker-surface" aria-hidden="true" />
-            <div class="model-picker-detail px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+            <div class="model-picker-detail px-2.5 py-1 text-meta font-medium text-[var(--text-muted)]">
               {t("settings.permissionMode")}
             </div>
             <For each={PERMISSION_OPTIONS}>
-              {(opt, index) => {
+              {(opt) => {
                 const active = () => settings()?.permission_mode === opt.value;
                 return (
                   <button
                     type="button"
                     aria-pressed={active()}
-                    style={`--picker-stagger:${index() * 25}ms`}
+                    data-picker-row
                     onClick={(e) => {
                       setPickerOpen("permission", false, e, true);
                       void patchSettings({ permission_mode: opt.value });
@@ -1549,7 +1532,7 @@ export function Composer(props: ComposerProps) {
                   >
                     <div class="min-w-0">
                       <div
-                        class={`text-xs font-medium ${
+                        class={`text-ui font-medium ${
                           active()
                             ? "text-[var(--text-primary)] font-semibold"
                             : "text-[var(--text-secondary)]"
@@ -1557,7 +1540,7 @@ export function Composer(props: ComposerProps) {
                       >
                         {t(opt.labelKey)}
                       </div>
-                      <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                      <div class="mt-0.5 text-meta leading-snug text-[var(--text-muted)]">
                         {t(opt.descKey)}
                       </div>
                     </div>
@@ -1580,18 +1563,16 @@ export function Composer(props: ComposerProps) {
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={handleDrop}
-          class={`relative border bg-[var(--bg-surface)] shadow-[var(--shadow-composer)] transition-[border-color,border-radius,background-color] duration-200 ${
-            props.dockedTop ? "rounded-b-xl rounded-t-none border-t-[var(--border-subtle)]" : "rounded-xl"
+          class={`relative border transition-[border-color,border-radius,background-color] duration-200 ${
+            props.dockedTop ? "rounded-b-[13px]" : "rounded-[13px]"
           } ${
             dragging()
               ? "border-dashed border-[var(--accent)] bg-[var(--accent-soft)]"
-              : props.dockedTop
-                ? "border-[var(--border-strong)]"
-                : "border-[var(--border-strong)] focus-within:border-[var(--accent)]"
+              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] focus-within:border-[var(--text-muted)]"
           }`}
         >
           <Show when={dragging()}>
-            <div class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-[var(--bg-canvas)]/75 text-xs font-medium text-[var(--accent)] backdrop-blur-[1px]">
+            <div class="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[inherit] bg-[var(--bg-canvas)]/75 text-ui font-medium text-[var(--accent)] backdrop-blur-[1px]">
               {t("composer.dropHint")}
             </div>
           </Show>
@@ -1610,7 +1591,7 @@ export function Composer(props: ComposerProps) {
                       type="button"
                       onClick={() => detachSkill(skill)}
                       aria-label={t("composer.skillRemove")}
-                      class="rounded p-0.5 opacity-75 transition hover:opacity-100"
+                      class="inline-flex items-center justify-center rounded p-0.5 opacity-75 transition hover:opacity-100"
                     >
                       <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3">
                         <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
@@ -1664,7 +1645,7 @@ export function Composer(props: ComposerProps) {
                           type="button"
                           onClick={() => removeAttachment(att.attachment_id)}
                           aria-label={t("composer.removeAttachment")}
-                          class="press-scale absolute -right-1.5 -top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-sm transition hover:border-[var(--danger)] hover:bg-[var(--danger)] hover:text-white"
+                          class="composer-remove-file press-scale absolute -right-1.5 -top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-sm transition hover:border-[var(--danger)] hover:bg-[var(--danger)] hover:text-[var(--bg-canvas)]"
                         >
                           <svg viewBox="0 0 16 16" fill="currentColor" class="h-2.5 w-2.5">
                             <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
@@ -1685,7 +1666,7 @@ export function Composer(props: ComposerProps) {
                           type="button"
                           onClick={() => removeAttachment(att.attachment_id)}
                           aria-label={t("composer.removeAttachment")}
-                          class="press-scale absolute -right-1.5 -top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-sm transition hover:border-[var(--danger)] hover:bg-[var(--danger)] hover:text-white"
+                          class="composer-remove-file press-scale absolute -right-1.5 -top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-sm transition hover:border-[var(--danger)] hover:bg-[var(--danger)] hover:text-[var(--bg-canvas)]"
                         >
                           <svg viewBox="0 0 16 16" fill="currentColor" class="h-2.5 w-2.5">
                             <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
@@ -1815,17 +1796,17 @@ export function Composer(props: ComposerProps) {
                   ? t("composer.placeholderRunning")
                   : t("composer.placeholder")
             }
-            class={`block max-h-44 w-full resize-none bg-transparent px-4 pb-2 ${shellMode() ? "pt-2 font-mono text-[13px]" : "pt-3.5 text-[14.5px]"} leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none`}
+            class={`block min-h-[66px] max-h-44 w-full resize-none bg-transparent px-[17px] pb-1.5 ${shellMode() ? "pt-2 font-mono text-ui" : "pt-3.5 text-body"} leading-[23px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none`}
           />
 
-          <div class="flex items-center justify-between gap-2 px-2.5 pb-2.5 pt-1">
+          <div class="composer-toolbar flex items-center gap-2 px-[13px] pb-[13px] text-meta">
             <div onScroll={() => {
               const kind = openPopover();
               if (!kind) return;
               const panel = rootRef?.querySelector<HTMLElement>(`[data-picker="${kind}"]`);
               const trigger = rootRef?.querySelector<HTMLElement>(`[data-picker-trigger="${kind}"]`);
               if (panel && trigger) positionPicker(panel, trigger);
-            }} class="flex min-w-0 flex-nowrap items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            }} class="composer-controls flex min-w-0 flex-1 items-center gap-1 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
               <input
                 ref={fileInputRef}
                 type="file"
@@ -1844,9 +1825,9 @@ export function Composer(props: ComposerProps) {
                 onClick={() => fileInputRef?.click()}
                 title={t("composer.attach")}
                 aria-label={t("composer.attach")}
-                class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                class="press-scale shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-[18px] w-[18px]">
                   <path stroke-linecap="round" d="M10 4.5v11M4.5 10h11" />
                 </svg>
               </button>
@@ -1856,18 +1837,18 @@ export function Composer(props: ComposerProps) {
                 onClick={() => props.onOpenSkills?.()}
                 title={t("skills.title")}
                 aria-label={t("skills.title")}
-                class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-[11px] font-medium transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] ${
+                class={`press-scale shrink-0 ${
                   store.attachedSkills.length > 0
-                    ? "text-[var(--text-primary)]"
+                    ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6 8 2.2Z" />
                 </svg>
-                <span class="hidden sm:inline">{t("composer.skillsButton")}</span>
+                <span class="composer-control-label">{t("composer.skillsButton")}</span>
                 <Show when={store.attachedSkills.length > 0}>
-                  <span class="font-mono text-[10.5px]">{store.attachedSkills.length}</span>
+                  <span class="tabular-nums">{store.attachedSkills.length}</span>
                 </Show>
               </button>
 
@@ -1883,13 +1864,13 @@ export function Composer(props: ComposerProps) {
                       aria-haspopup="dialog"
                       aria-expanded={openPopover() === "model"}
                       onClick={(e) => setPickerOpen("model", openPopover() !== "model", e, openPopover() === "model")}
-                      class={`press-scale inline-flex h-7 max-w-[118px] shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-[11px] font-medium transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] sm:max-w-[190px] ${
-                        openPopover() === "model"
-                          ? "border-[var(--border-strong)] text-[var(--text-primary)]"
-                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      }`}
+                      title={s().model_label}
+                      class="press-scale min-w-11 max-w-[220px] text-ui font-medium text-[var(--text-primary)]"
                     >
-                      <span class="truncate font-mono">{s().model_label}</span>
+                      <span class="truncate">{s().model_label}</span>
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" class="picker-chevron h-3 w-3 shrink-0 text-[var(--text-muted)]">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="m4 6 4 4 4-4" />
+                      </svg>
                     </button>
 
                     <Show when={reasoningChoices().length > 0}>
@@ -1901,6 +1882,7 @@ export function Composer(props: ComposerProps) {
                         aria-haspopup="dialog"
                         aria-expanded={openPopover() === "reasoning"}
                         aria-label={`${t("settings.reasoning")}: ${s().reasoning_effort ?? ""}`}
+                        title={`${t("settings.reasoning")}: ${s().reasoning_effort ?? ""}`}
                         onClick={(e) => {
                           const current = openPopover();
                           if (current === "reasoning") {
@@ -1910,7 +1892,7 @@ export function Composer(props: ComposerProps) {
                             setPickerOpen("reasoning", true, e);
                           }
                         }}
-                        class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-[11px] font-medium transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] ${
+                        class={`press-scale shrink-0 ${
                           openPopover() === "reasoning" ||
                           (s().reasoning_effort &&
                             s().reasoning_effort !== "none" &&
@@ -1922,10 +1904,10 @@ export function Composer(props: ComposerProps) {
                         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
                           <path stroke-linecap="round" stroke-linejoin="round" d="M8 2.2v2M8 11.8v2M3.9 3.9l1.4 1.4M10.7 10.7l1.4 1.4M2.2 8h2M11.8 8h2M3.9 12.1l1.4-1.4M10.7 5.3l1.4-1.4" />
                         </svg>
-                        <span class="hidden sm:inline">{t("composer.reasoningLabel")}</span>
+                        <span class="composer-control-label text-[var(--text-secondary)]">{t("composer.reasoningLabel")}</span>
                         <Show when={s().reasoning_effort}>
                           {(effort) => (
-                            <span class="font-mono text-[11px]">{effort()}</span>
+                            <span class="composer-effort max-w-20 truncate">{effort()}</span>
                           )}
                         </Show>
                       </button>
@@ -1938,6 +1920,8 @@ export function Composer(props: ComposerProps) {
                       data-picker-active={mountedPopover() === "permission" ? "" : undefined}
                       aria-haspopup="dialog"
                       aria-expanded={openPopover() === "permission"}
+                      aria-label={`${t("settings.permissionMode")}: ${permissionLabel(s().permission_mode)}`}
+                      title={`${t("settings.permissionMode")}: ${permissionLabel(s().permission_mode)}`}
                       onClick={(e) => {
                         const current = openPopover();
                         if (current === "permission") {
@@ -1947,18 +1931,16 @@ export function Composer(props: ComposerProps) {
                           setPickerOpen("permission", true, e);
                         }
                       }}
-                      class={`press-scale inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-[11px] font-medium transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] ${
-                        openPopover() === "permission"
-                          ? "border-[var(--border-strong)] text-[var(--text-primary)]"
-                          : s().permission_mode === "yolo"
-                            ? "border-[var(--warn-border)] bg-[var(--warn-soft)] text-[var(--warn)]"
-                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      class={`press-scale shrink-0 ${
+                        s().permission_mode === "yolo"
+                          ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       }`}
                     >
                       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M8 2.2 12.8 4v3.8c0 2.8-1.9 4.8-4.8 5.7-2.9-.9-4.8-2.9-4.8-5.7V4L8 2.2Z" />
                       </svg>
-                      <span>{permissionLabel(s().permission_mode)}</span>
+                      <span class="composer-permission-label">{permissionLabel(s().permission_mode)}</span>
                     </button>
                   </>
                 )}
@@ -1966,7 +1948,7 @@ export function Composer(props: ComposerProps) {
             </div>
 
             <Show when={store.settingsPending.length}>
-              <span role="status" class="shrink-0 text-[11px] text-[var(--text-muted)]">{t("queue.submitting")}</span>
+              <span role="status" class="shrink-0 text-[var(--text-muted)] max-sm:sr-only">{t("queue.submitting")}</span>
             </Show>
 
             <div class="flex shrink-0 items-center">
@@ -1979,12 +1961,12 @@ export function Composer(props: ComposerProps) {
                     onClick={(e) => void handleSubmit(e.detail === 0)}
                     title={t("composer.send")}
                     aria-label={t("composer.send")}
-                    class="press-scale flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-25"
+                    class="press-scale flex h-8 w-8 items-center justify-center rounded-[8px] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-25"
                   >
                     <Show
                       when={sending()}
                       fallback={
-                        <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
+                        <svg viewBox="0 0 20 20" fill="currentColor" class="h-[19px] w-[19px]">
                           <path
                             fill-rule="evenodd"
                             d="M10 17a.75.75 0 0 1-.75-.75V5.612L5.29 9.77a.75.75 0 0 1-1.08-1.04l5.25-5.5a.75.75 0 0 1 1.08 0l5.25 5.5a.75.75 0 1 1-1.08 1.04l-3.96-4.158V16.25A.75.75 0 0 1 10 17Z"
@@ -2004,7 +1986,7 @@ export function Composer(props: ComposerProps) {
                   onClick={() => void handleInterrupt()}
                   title={t("composer.stop")}
                   aria-label={t("composer.stop")}
-                  class="press-scale flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--danger)] text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                  class="press-scale flex h-8 w-8 items-center justify-center rounded-[8px] bg-[var(--danger)] text-[var(--bg-canvas)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Show
                     when={stopping()}

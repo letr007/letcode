@@ -1,0 +1,79 @@
+.composer {
+  container: composer / inline-size;
+}
+
+.composer-controls > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding-inline: 7px;
+  border-radius: var(--radius-lg);
+  outline-offset: -2px;
+}
+
+.composer-controls > button:is(:hover:not(:disabled), [aria-expanded="true"]) {
+  background-color: var(--bg-surface-hover);
+}
+
+@container composer (max-width: 600px) {
+  .composer-control-label {
+    display: none;
+  }
+}
+
+@container composer (max-width: 430px) {
+  .composer-permission-label {
+    display: none;
+  }
+}
+
+@container composer (max-width: 360px) {
+  .composer-effort {
+    display: none;
+  }
+
+  .composer-controls > button {
+    gap: 4px;
+    padding-inline: 4px;
+  }
+}
+
+@media (max-width: 700px), (pointer: coarse) {
+  .composer textarea,
+  .composer input[type="text"] {
+    font-size: 16px;
+  }
+
+  .composer button:not(.composer-remove-file),
+  .composer input[type="text"] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .composer-remove-file::after {
+    content: "";
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (max-width: 700px) {
+  .composer textarea {
+    min-height: 52px;
+    padding: 12px 14px 6px;
+  }
+
+  .composer-toolbar {
+    padding: 0 9px 6px;
+    gap: 0;
+  }
+
+  .composer-controls {
+    gap: 0;
+  }
+}

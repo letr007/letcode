@@ -1,5 +1,6 @@
 import { Show, createSignal, onMount } from "solid-js";
 import { locale, setLocale, t } from "../i18n";
+import { LetcodeLogo } from "./LetcodeLogo";
 import { clearAuthError, login, retryInitConnection, store } from "../store";
 
 export function LoginScreen() {
@@ -27,7 +28,7 @@ export function LoginScreen() {
   }
 
   return (
-    <div class="relative flex min-h-dvh items-center justify-center bg-[var(--bg-canvas)] px-4 py-10 text-[var(--text-primary)]">
+    <div class="relative flex h-dvh items-start justify-center overflow-y-auto bg-[var(--bg-canvas)] px-6 pb-8 pt-16 text-[var(--text-primary)]">
       <div class="absolute right-4 top-4">
         <button
           type="button"
@@ -38,20 +39,11 @@ export function LoginScreen() {
         </button>
       </div>
 
-      <div class="anim-modal w-full max-w-[380px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-7 shadow-[var(--shadow-elevated)]">
-        <div class="mb-6 flex items-center gap-3.5">
-          <img
-            src="/icon.svg"
-            alt="letcode"
-            class="h-10 w-10 rounded-xl border border-[var(--border-subtle)]"
-          />
-          <div>
-            <h1 class="text-lg font-semibold tracking-[-0.02em] text-[var(--text-primary)]">
-              letcode
-            </h1>
-            <p class="text-xs text-[var(--text-muted)]">{t("login.subtitle")}</p>
-          </div>
-        </div>
+      <div class="anim-fade-up my-auto w-full max-w-[360px]">
+        <h1 class="mb-8 text-center">
+          <LetcodeLogo class="mx-auto h-8 w-auto select-none" />
+          <span class="mt-4 block text-sm text-[var(--text-secondary)]">{t("login.subtitle")}</span>
+        </h1>
 
         <Show when={store.authError}>
           {(err) => (
@@ -93,13 +85,13 @@ export function LoginScreen() {
                   setToken(e.currentTarget.value);
                   if (store.authError) clearAuthError();
                 }}
-                class="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-input)] py-2.5 pl-3.5 pr-10 font-mono text-sm text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                class="min-h-11 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] py-2.5 pl-3.5 pr-11 font-mono text-base text-[var(--text-primary)] transition-colors placeholder:font-sans placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none sm:text-sm"
               />
               <button
                 type="button"
                 onClick={() => setShowToken((v) => !v)}
                 aria-label={showToken() ? t("login.hideToken") : t("login.showToken")}
-                class="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                class="absolute right-0 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-lg text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
               >
                 <Show
                   when={showToken()}
@@ -121,7 +113,7 @@ export function LoginScreen() {
           <button
             type="submit"
             disabled={!token().trim() || submitting()}
-            class="press-scale w-full rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+            class="press-scale min-h-11 w-full rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             {submitting() ? t("login.connecting") : t("login.signIn")}
           </button>

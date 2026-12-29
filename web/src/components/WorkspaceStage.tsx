@@ -43,7 +43,7 @@ export function WorkspaceStage() {
   }
 
   return (
-    <div class="flex flex-1 flex-col items-center justify-center px-5 py-10">
+    <div class="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-5 py-10 [&>*]:my-auto [&>*]:shrink-0">
       <Show
         when={!store.workspaceTransition}
         fallback={
@@ -62,7 +62,7 @@ export function WorkspaceStage() {
                 </div>
               )}
             </Show>
-            <p class="mt-2 text-[12px] text-[var(--text-secondary)]">
+            <p class="mt-2 text-ui text-[var(--text-secondary)]">
               {t("workspace.startingWorkspace")}
             </p>
           </div>
@@ -73,10 +73,10 @@ export function WorkspaceStage() {
             when={active()}
             fallback={
               <>
-                <div class="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                <div class="text-body font-semibold text-[var(--text-primary)]">
                   {t("workspace.noneTitle")}
                 </div>
-                <p class="mt-1 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                <p class="mt-1 text-ui leading-relaxed text-[var(--text-secondary)]">
                   {t("workspace.noneHint")}
                 </p>
                 <div class="mt-4 flex flex-wrap gap-2">
@@ -84,7 +84,7 @@ export function WorkspaceStage() {
                     ref={openButton}
                     type="button"
                     onClick={triggerPicker}
-                    class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-2 text-[12px] font-medium text-[var(--btn-primary-fg)]"
+                    class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-2 text-ui font-medium text-[var(--btn-primary-fg)]"
                   >
                     {t("workspace.openDirectory")}
                   </button>
@@ -94,7 +94,7 @@ export function WorkspaceStage() {
                       clearWorkspaceError();
                       setRemoteModalOpen(true);
                     }}
-                    class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                    class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-ui font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
                   >
                     {t("workspace.addRemote")}
                   </button>
@@ -126,7 +126,7 @@ export function WorkspaceStage() {
                     <span
                       class={`h-2 w-2 shrink-0 rounded-full ${workspaceDotClass(workspace().status)}`}
                     />
-                    <h2 class="min-w-0 flex-1 truncate text-[14.5px] font-semibold text-[var(--text-primary)]">
+                    <h2 class="min-w-0 flex-1 truncate text-body font-semibold text-[var(--text-primary)]">
                       {workspace().name}
                     </h2>
                     <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
@@ -144,7 +144,7 @@ export function WorkspaceStage() {
                   <Show
                     when={errorDetail()}
                     fallback={
-                      <p class="mt-2.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                      <p class="mt-2.5 text-ui leading-relaxed text-[var(--text-secondary)]">
                         {running() ? t("workspace.chooseSession") : t("workspace.stoppedHint")}
                       </p>
                     }
@@ -164,7 +164,7 @@ export function WorkspaceStage() {
                       type="button"
                       disabled={!!store.sessionTransition || workspace().status === "stopping"}
                       onClick={() => running() ? void startNewSession() : void startActiveWorkspace()}
-                      class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-2 text-[12px] font-medium text-[var(--btn-primary-fg)]"
+                      class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-2 text-ui font-medium text-[var(--btn-primary-fg)]"
                     >
                       {running() ? t("sidebar.newSession") : failed() || errorDetail()
                         ? t("workspace.retryStart")
@@ -174,7 +174,7 @@ export function WorkspaceStage() {
                       ref={openButton}
                       type="button"
                       onClick={triggerPicker}
-                      class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-[12px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                      class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-ui font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
                     >
                       {t("workspace.openOther")}
                     </button>
@@ -200,7 +200,7 @@ export function WorkspaceStage() {
                       <span
                         class={`h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(item.status)}`}
                       />
-                      <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--text-primary)]">
+                      <span class="min-w-0 flex-1 truncate text-ui font-medium text-[var(--text-primary)]">
                         {item.remote_url && `${item.remote_client_name || item.remote_url} · `}{item.name}
                       </span>
                       <span

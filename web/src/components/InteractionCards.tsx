@@ -213,19 +213,19 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
   };
 
   return (
-    <div class="anim-fade-up bg-[var(--bg-sidebar)] text-xs">
+    <div class="anim-fade-up bg-[var(--bg-elevated)] text-meta">
       <div class="space-y-2 px-3.5 pb-2.5 pt-2.5">
         <div class="flex items-center justify-between gap-2">
           <div class="flex min-w-0 flex-wrap items-center gap-1.5">
             <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--warn)]" aria-hidden="true" />
-            <span class="shrink-0 text-[11.5px] font-medium text-[var(--text-secondary)]">
+            <span class="shrink-0 text-ui font-medium text-[var(--warn)]">
               {t("interaction.permissionShort")}
             </span>
             <span class="select-none text-[var(--border-strong)]" aria-hidden="true">
               ·
             </span>
             <span
-              class="min-w-0 truncate text-[12.5px] font-semibold text-[var(--text-primary)]"
+              class="min-w-0 break-words text-ui font-semibold text-[var(--text-primary)]"
               title={props.perm.tool_name}
             >
               {view().headline}
@@ -239,7 +239,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
             </Show>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-[var(--text-muted)]">
+          <div class="flex shrink-0 items-center gap-1.5 font-mono text-meta text-[var(--text-muted)]">
             <Show when={view().meta.length > 0}>
               <span>{view().meta.join(" · ")}</span>
             </Show>
@@ -248,7 +248,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
                 type="button"
                 aria-expanded={rawOpen()}
                 onClick={() => setRawOpen((v) => !v)}
-                class="rounded-md px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="rounded-md px-1.5 py-0.5 font-mono text-meta text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
               >
                 {rawOpen() ? t("interaction.hideRawArgs") : t("interaction.rawArgs")}
               </button>
@@ -280,7 +280,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
                 type="button"
                 aria-expanded={detailOpen()}
                 onClick={() => setDetailOpen((v) => !v)}
-                class="press-scale inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="press-scale inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono text-meta text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
               >
                 <svg
                   viewBox="0 0 16 16"
@@ -315,7 +315,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
                     <Show
                       when={detail().kind === "diff"}
                       fallback={
-                        <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                        <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 font-mono text-meta leading-relaxed text-[var(--text-secondary)]">
                           {detail().text}
                         </pre>
                       }
@@ -338,7 +338,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
             inert={!rawOpen() ? true : undefined}
           >
             <div class="accordion-inner">
-              <pre class="max-h-44 overflow-auto border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-3.5 py-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              <pre class="max-h-44 overflow-auto border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-3.5 py-2.5 font-mono text-meta leading-relaxed text-[var(--text-secondary)]">
                 {raw()}
               </pre>
             </div>
@@ -352,7 +352,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
           fallback={
             <Show when={customRationale()}>
               {(rationale) => (
-                <div class="flex min-w-[140px] max-w-full flex-1 items-center text-[11px] text-[var(--text-muted)]">
+                <div class="flex min-w-[140px] max-w-full flex-1 items-center text-meta text-[var(--text-muted)]">
                   <span class="truncate" title={rationale()}>
                     {rationale()}
                   </span>
@@ -362,10 +362,10 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
           }
         >
           {(scope) => (
-            <div class="flex min-w-[140px] max-w-full flex-1 items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+            <div class="flex min-w-[140px] max-w-full flex-1 items-center gap-1.5 text-meta text-[var(--text-muted)]">
               <span class="shrink-0">{t("interaction.sessionScope")}</span>
               <code
-                class="min-w-0 truncate font-mono text-[11px] text-[var(--text-secondary)]"
+                class="min-w-0 truncate font-mono text-meta text-[var(--text-secondary)]"
                 title={scope()}
               >
                 {scope()}
@@ -374,12 +374,12 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
           )}
         </Show>
 
-        <div class="ml-auto flex shrink-0 items-center gap-1.5">
+        <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
           <button
             type="button"
             disabled={busy()}
             onClick={() => void decide("deny")}
-            class="press-scale rounded-md border border-transparent px-2.5 py-1 text-[11.5px] font-medium text-[var(--danger)] transition hover:border-[var(--danger-border)] hover:bg-[var(--danger-soft)] disabled:opacity-50"
+            class="press-scale rounded-md border border-transparent px-2.5 py-1 text-ui font-medium text-[var(--danger)] transition hover:border-[var(--danger-border)] hover:bg-[var(--danger-soft)] disabled:opacity-50"
           >
             {t("interaction.deny")}
           </button>
@@ -388,7 +388,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
               type="button"
               disabled={busy()}
               onClick={() => void decide("allow_always")}
-              class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+              class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-ui font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
             >
               {t("interaction.allowAlways")}
             </button>
@@ -397,7 +397,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
             type="button"
             disabled={busy()}
             onClick={() => void decide("allow_once")}
-            class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-50"
+            class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-ui font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-50"
           >
             {t("interaction.allowOnce")}
           </button>
@@ -475,14 +475,14 @@ function QuestionCard(props: {
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      class="anim-fade-up space-y-3 bg-[var(--bg-sidebar)] p-3.5 text-xs"
+      class="anim-fade-up space-y-3 bg-[var(--bg-elevated)] p-3.5 text-ui"
     >
       <div class="flex flex-wrap items-center gap-2">
-        <span class="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+        <span class="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-meta font-semibold text-[var(--accent)]">
           {t("interaction.question")}
         </span>
         <Show when={props.question.child_session_id}>
-          <span class="font-mono text-[11px] text-[var(--text-muted)]">
+          <span class="font-mono text-meta text-[var(--text-muted)]">
             {t("interaction.subagent")}
           </span>
         </Show>
@@ -496,7 +496,7 @@ function QuestionCard(props: {
                   aria-selected={index() === currentIndex()}
                   disabled={busy()}
                   onClick={() => setCurrentIndex(index())}
-                  class={`press-scale flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50 ${
+                  class={`press-scale flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-meta font-medium transition disabled:opacity-50 ${
                     index() === currentIndex()
                       ? "bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
@@ -520,7 +520,7 @@ function QuestionCard(props: {
           {(spec, index) => (
             <div class="question-page space-y-2.5" role="tabpanel" aria-label={spec.header || spec.question}
               data-side={Math.sign(index() - currentIndex())} inert={index() !== currentIndex()}>
-              <div class="text-[13px] font-medium leading-snug text-[var(--text-primary)]">
+              <div class="text-sm font-semibold leading-relaxed text-[var(--text-primary)]">
                 {spec.question}
               </div>
               <div class="grid gap-1.5 sm:grid-cols-2">
@@ -558,7 +558,7 @@ function QuestionCard(props: {
                             {opt.label}
                           </div>
                           <Show when={opt.description}>
-                            <div class="mt-0.5 text-[11px] leading-snug text-[var(--text-muted)]">
+                            <div class="mt-0.5 text-meta leading-snug text-[var(--text-muted)]">
                               {opt.description}
                             </div>
                           </Show>
@@ -582,7 +582,7 @@ function QuestionCard(props: {
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+        <span class="font-mono text-meta tabular-nums text-[var(--text-muted)]">
           {currentIndex() + 1}/{specs().length}
         </span>
         <div class="flex items-center gap-1.5">
@@ -590,7 +590,7 @@ function QuestionCard(props: {
             type="button"
             disabled={busy()}
             onClick={() => void handleCancel()}
-            class="press-scale rounded-md border border-transparent px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            class="press-scale rounded-md border border-transparent px-2.5 py-1 text-ui font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             {t("interaction.cancel")}
           </button>
@@ -599,7 +599,7 @@ function QuestionCard(props: {
               type="button"
               disabled={busy()}
               onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-              class="anim-inline-in press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+              class="anim-inline-in press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-ui font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
             >
               {t("interaction.prevQuestion")}
             </button>
@@ -614,7 +614,7 @@ function QuestionCard(props: {
                   const next = nextStepIndex();
                   if (next !== null) setCurrentIndex(next);
                 }}
-                class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-50"
+                class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-ui font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-50"
               >
                 {t("interaction.nextQuestion")}
               </button>
@@ -623,7 +623,7 @@ function QuestionCard(props: {
             <button
               type="submit"
               disabled={busy() || !allAnswered()}
-              class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-40"
+              class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-ui font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-40"
             >
               {t("interaction.submit")}
             </button>
@@ -666,7 +666,7 @@ export function QuestionPanels() {
 
   return (
     <Show when={rendered().length > 0}>
-      <div class="max-h-[48dvh] overflow-y-auto bg-[var(--bg-sidebar)]">
+      <div class="bg-[var(--bg-sidebar)]">
         <Show when={questions().length > 1}>
           <div class="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-2">
             <For each={questions()}>
@@ -676,7 +676,7 @@ export function QuestionPanels() {
                   aria-pressed={activeId() === question.request_id}
                   onClick={() => setActiveId(question.request_id)}
                   aria-label={panelLabel(question, index())}
-                  class={`press-scale max-w-[220px] truncate rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                  class={`press-scale max-w-[220px] truncate rounded-full border px-2.5 py-1 text-meta font-medium transition ${
                     activeId() === question.request_id
                       ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"

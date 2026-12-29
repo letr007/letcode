@@ -51,7 +51,7 @@ export function TaskTray(props: TaskTrayProps) {
 
   return (
     <Show when={rows().length > 0}>
-      <div class="text-xs">
+      <div class="text-ui">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
@@ -105,15 +105,15 @@ export function TaskTray(props: TaskTrayProps) {
                           onClick={toggle}
                           class="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
-                          <span class="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                          <span class="max-w-[40%] shrink-0 truncate font-mono text-meta text-[var(--text-secondary)]">
                             {task.kind === "subagent" ? task.name : t("tasks.shell")}
                           </span>
-                          <span class="truncate text-[12px] text-[var(--text-primary)]">
+                          <span class="truncate text-ui text-[var(--text-primary)]">
                             {task.title}
                           </span>
                         </button>
                         <div class="flex shrink-0 items-center gap-1.5">
-                          <span role="status" class="text-[10.5px] text-[var(--text-secondary)]">
+                          <span role="status" class="text-meta text-[var(--text-secondary)]">
                             {t(`tasks.state.${status()}`)}
                           </span>
                           <Show when={task.kind === "subagent"}>
@@ -124,7 +124,7 @@ export function TaskTray(props: TaskTrayProps) {
                                 setCommandOrigin(e.currentTarget.getBoundingClientRect());
                                 props.onInspectSubagent?.(task.child_session_id ?? null);
                               }}
-                              class="press-scale rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                              class="press-scale rounded-md px-2 py-1 text-meta font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                             >
                               {t("tasks.inspect")}
                             </button>

@@ -119,7 +119,7 @@ export function TodoTray(props: TodoTrayProps) {
           </div>
         }
       >
-        <div class="text-xs">
+        <div class="text-ui">
           <button
             type="button"
             onClick={() => props.onToggle()}
@@ -145,7 +145,7 @@ export function TodoTray(props: TodoTrayProps) {
 
               <Show when={!props.open && stats().activeItem}>
                 {(active) => (
-                  <span class="hidden min-w-0 truncate text-[11.5px] text-[var(--text-secondary)] sm:inline">
+                  <span class="min-w-0 truncate text-meta text-[var(--text-secondary)]">
                     · {active().content}
                   </span>
                 )}
@@ -161,7 +161,7 @@ export function TodoTray(props: TodoTrayProps) {
             <div class="flex shrink-0 items-center gap-2.5">
               <div class="h-1 w-14 overflow-hidden rounded-full bg-[var(--border-subtle)]">
                 <div
-                  class="h-full rounded-full bg-[var(--text-secondary)] origin-left transition-transform duration-300 motion-reduce:transition-none"
+                  class={`h-full origin-left rounded-full transition-transform duration-300 motion-reduce:transition-none ${stats().allDone ? "bg-[var(--ok)]" : "bg-[var(--text-secondary)]"}`}
                   style={{ transform: `scaleX(${stats().pct / 100})` }}
                 />
               </div>

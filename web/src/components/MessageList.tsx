@@ -39,7 +39,7 @@ function CopyButton(props: { text: string }) {
       type="button"
       onClick={copy}
       title={t("messages.copyMessage")}
-      class={`press-scale inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition ${
+      class={`press-scale inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-meta transition ${
         copied()
           ? "text-[var(--ok)]"
           : "text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
@@ -72,6 +72,15 @@ function markStreamKeySeen(key?: string | null) {
     const first = seenStreamKeys.values().next().value;
     if (first !== undefined) seenStreamKeys.delete(first);
   }
+}
+
+function AssistantHeading() {
+  return (
+    <div class="assistant-heading">
+      <img src="/icon.svg" alt="" width="22" height="22" />
+      letcode
+    </div>
+  );
 }
 
 function MessageRow(props: {
@@ -109,7 +118,7 @@ function MessageRow(props: {
           data-tool-flip
           class="anim-fade-up rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-secondary)]"
         >
-          <div class="mb-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+          <div class="mb-1.5 text-meta font-medium text-[var(--text-muted)]">
             {t("messages.contextSummary")}
           </div>
           <MarkdownBlock content={props.message.text ?? ""} />
@@ -119,14 +128,15 @@ function MessageRow(props: {
       <Show
         when={props.message.role === "user"}
         fallback={
-          <div data-tool-flip class={`${alreadyAnimated ? "" : "anim-fade-up "}group space-y-3`}>
+          <div data-tool-flip class={`${alreadyAnimated ? "" : "anim-fade-up "}assistant-row group flex flex-col gap-2`}>
+            <AssistantHeading />
             <MessageReasoning
               text={props.message.reasoning}
               compactTitle={props.compactTitle}
               cacheKey={props.message.stream_key ?? props.message.id}
             />
             <Show when={stream.text().trim().length > 0}>
-              <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
+              <div class="text-body text-[var(--text-prose)]">
                 <MarkdownBlock content={stream.text()} streaming={stream.pending()} />
               </div>
               <div class="user-message-actions flex items-center gap-1">
@@ -139,7 +149,7 @@ function MessageRow(props: {
           </div>
         }
       >
-        <div data-tool-flip class="anim-fade-up group flex flex-col items-stretch gap-1">
+        <div data-tool-flip class="user-row anim-fade-up group flex flex-col items-stretch gap-1">
           <UserMessageActions
             message={props.message}
             accessory={
@@ -149,16 +159,13 @@ function MessageRow(props: {
             }
           >
             {(content) => (
-              <div class="grid w-full grid-cols-[auto_minmax(0,1fr)] items-start gap-2.5 rounded-xl border border-[var(--border-user-bubble)] bg-[var(--bg-user-bubble)] px-3.5 py-2.5 text-[14.5px] leading-relaxed text-[var(--text-primary)] focus-within:border-[var(--accent-border)]">
-                <span class="select-none pt-px font-mono text-[12px] font-bold leading-[inherit] text-[var(--accent)]" aria-hidden="true">
-                  $
-                </span>
-                <div class="min-w-0">
+              <div class="user-bubble text-body text-[var(--text-primary)]">
+                <div class="min-w-0 space-y-1.5">
                   <Show when={props.message.selected_skills?.length}>
                     <div class="flex flex-wrap gap-1.5">
                       <For each={props.message.selected_skills}>
                         {(name) => (
-                          <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                          <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-meta text-[var(--text-secondary)]">
                             [Skill: {name}]
                           </span>
                         )}
@@ -166,13 +173,13 @@ function MessageRow(props: {
                     </div>
                   </Show>
                   <Show when={attachments().length > 0}>
-                    <div class="mb-2 flex flex-wrap gap-1.5">
+                    <div class="flex flex-wrap gap-1.5">
                       <For each={attachments()}>
                         {(att) => (
                           <Show
                             when={att.mime.startsWith("image/") && attachmentUrl(att).length > 0}
                             fallback={
-                              <span class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                              <span class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-meta text-[var(--text-secondary)]">
                                 <Show
                                   when={att.mime.startsWith("audio/")}
                                   fallback={
@@ -264,7 +271,8 @@ function ActiveStepRow(props: {
   const stream = useStreamText(() => props.step.stream_key ?? null, () => props.step.assistant_text);
   const showCaret = () => props.last && props.step.tools.length === 0;
   return (
-    <div data-tool-flip class="anim-fade-up space-y-3">
+    <div data-tool-flip class="assistant-row anim-fade-up flex flex-col gap-2">
+      <AssistantHeading />
       <MessageReasoning
         text={props.step.reasoning}
         compactTitle={props.compactTitle}
@@ -272,7 +280,7 @@ function ActiveStepRow(props: {
         cacheKey={props.step.stream_key ?? undefined}
       />
       <Show when={stream.text().length > 0}>
-        <div class="text-[15px] leading-relaxed text-[var(--text-primary)]">
+        <div class="text-body text-[var(--text-prose)]">
           <MarkdownBlock content={stream.text()} streaming={stream.pending()} />
           <Show when={showCaret()}>
             <span class="stream-caret" aria-hidden="true" />
@@ -482,9 +490,9 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
         onScroll={handleScroll}
         onWheel={stopProgrammaticScroll}
         onTouchStart={stopProgrammaticScroll}
-        class="h-full overflow-y-auto overscroll-y-contain px-4 py-6 sm:px-6"
+        class="h-full overflow-y-auto overscroll-y-contain px-3.5 pb-4 pt-6 sm:px-6 sm:pt-8"
       >
-        <div class="mx-auto max-w-[780px] space-y-6" data-tool-flip-scope>
+        <div class="thread mx-auto max-w-thread" data-process-mode={processMode()} data-tool-flip-scope>
           <Show when={showSkeleton()}>
             <div class="space-y-5" aria-hidden="true">
               <div class="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]" />
@@ -542,7 +550,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
                 <span class="tui-scanner-cell" style={{ "--i": "2" }} />
                 <span class="tui-scanner-cell" style={{ "--i": "3" }} />
               </span>
-              <span class="font-mono text-[11.5px] text-[var(--text-muted)]">
+              <span class="font-mono text-meta text-[var(--text-muted)]">
                 {t("messages.running")}
               </span>
             </div>
@@ -550,7 +558,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
 
           <Show when={store.compactionPreview !== null}>
             <div class="anim-fade-up rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
-              <div class="mb-1.5 flex items-center gap-2 font-mono text-[11.5px] text-[var(--text-secondary)]">
+              <div class="mb-1.5 flex items-center gap-2 font-mono text-meta text-[var(--text-secondary)]">
                 <span class="tui-scanner inline-flex items-center gap-[2px]" aria-hidden="true">
                   <span class="tui-scanner-cell" style={{ "--i": "0" }} />
                   <span class="tui-scanner-cell" style={{ "--i": "1" }} />
@@ -561,7 +569,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
               </div>
               <Show when={store.compactionPreview}>
                 {(preview) => (
-                  <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--text-secondary)]">
+                  <pre class="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-meta text-[var(--text-secondary)]">
                     {preview()}
                   </pre>
                 )}

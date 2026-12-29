@@ -74,7 +74,7 @@ function CopyFullButton(props: { text: string }) {
       type="button"
       onClick={copy}
       title={t("activity.copyFull")}
-      class={`press-scale inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition ${
+      class={`press-scale inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-meta transition ${
         copied()
           ? "text-[var(--ok)]"
           : "text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
@@ -196,13 +196,13 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
       data-tool-flip
       data-activity-id={props.message.id}
       data-agent-activity={result() ? "completion" : "message"}
-      class="anim-fade-up overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+      class="anim-fade-up overflow-hidden rounded-xl bg-[var(--bg-surface)]"
     >
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open()}
-        class="flex w-full items-center gap-2 px-3 py-2 text-left transition hover:bg-[var(--bg-surface-hover)]"
+        class="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left transition hover:bg-[var(--bg-surface-hover)] focus-visible:-outline-offset-2 sm:min-h-9"
       >
         <svg
           viewBox="0 0 16 16"
@@ -224,17 +224,17 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
             <path stroke-linecap="round" d="M13 3.2v9.6" />
           </Show>
         </svg>
-        <span class="shrink-0 font-mono text-[11.5px] font-semibold text-[var(--text-primary)]">
+        <span class="max-w-[45%] shrink-0 truncate text-ui font-semibold text-[var(--text-primary)]">
           {result() ? t("activity.completed") : t("activity.received")}
         </span>
-        <span class="min-w-0 truncate font-mono text-[11px] text-[var(--text-muted)]">
+        <span class="min-w-0 truncate font-mono text-meta text-[var(--text-muted)]">
           {result() ? resultIdentity() : route()}
         </span>
         <span class="ml-auto flex shrink-0 items-center gap-1.5">
           <Show when={result()}>
             {(value) => (
               <span
-                class={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] uppercase ${statusClass(value().status)}`}
+                class={`rounded border px-1.5 py-0.5 font-mono text-[11px] ${statusClass(value().status)}`}
               >
                 {value().status}
               </span>
@@ -291,7 +291,7 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
                   <For each={sections()}>
                     {(section) => (
                       <div>
-                        <div class="mb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                        <div class="mb-1 text-meta font-medium text-[var(--text-muted)]">
                           {t(section.label)}
                         </div>
                         <div class="space-y-1">
@@ -322,7 +322,7 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
                   <button
                     type="button"
                     onClick={() => props.onInspectSubagent?.(id())}
-                    class="press-scale rounded-md px-1.5 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                    class="press-scale rounded-md px-1.5 py-1 text-meta text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                   >
                     {t("activity.openSession")}
                   </button>

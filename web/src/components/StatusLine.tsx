@@ -5,6 +5,7 @@ import { copyText } from "../clipboard";
 import { store } from "../store";
 import type { TokenUsageView } from "../types";
 import type { SettingsTab } from "./SettingsModal";
+import "./StatusLine.css";
 
 interface StatusLineProps {
   onOpenSettings?: (tab?: SettingsTab) => void;
@@ -505,15 +506,15 @@ export function StatusLine(props: StatusLineProps) {
     todos().filter((item) => item.status === "completed").length;
 
   return (
-    <div class="shrink-0 px-3.5 pb-[max(0.65rem,env(safe-area-inset-bottom))] pt-1 sm:px-6">
-      <div ref={lineRef} class="mx-auto flex min-h-6 max-w-[780px] flex-nowrap items-center justify-between gap-x-2 whitespace-nowrap px-1 text-[11px] text-[var(--text-muted)]">
-      <div ref={leftRef} class="flex min-w-0 flex-1 items-center gap-2">
+    <div class="status-footer shrink-0 px-3.5 sm:px-6">
+      <div ref={lineRef} class="status-line mx-auto flex min-h-6 max-w-thread flex-nowrap items-center justify-between gap-x-1 whitespace-nowrap px-1 text-meta tabular-nums text-[var(--text-muted)] sm:gap-x-3">
+      <div ref={leftRef} class="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5">
         <Show
           when={status() === "running" || status() === "compacting"}
           fallback={
             <Show when={hasPendingApproval()}>
               <span
-                class="font-mono text-[10.5px] font-semibold text-[var(--warn)]"
+                class="font-mono font-semibold text-[var(--warn)]"
                 title={t("interaction.permission")}
               >
                 [!]
@@ -559,7 +560,7 @@ export function StatusLine(props: StatusLineProps) {
               onClick={() => props.onOpenSettings?.("model")}
               data-status-priority="3"
               style={{ display: "none" }}
-              class="inline-flex shrink-0 items-center gap-1 rounded bg-[var(--warn-soft)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--warn)] transition hover:opacity-85"
+              class="inline-flex shrink-0 items-center gap-1 px-1 font-medium text-[var(--warn)] transition"
             >
               <span>⚡</span>
               <span>{fast()}</span>
@@ -573,9 +574,9 @@ export function StatusLine(props: StatusLineProps) {
             onClick={() => props.onOpenSettings?.("safety")}
             data-status-priority="4"
             style={{ display: "none" }}
-            class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            class="inline-flex shrink-0 items-center gap-1 px-1 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
           >
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 shrink-0 text-[var(--text-muted)]">
               <path stroke-linecap="round" stroke-linejoin="round" d="M8 2 3 4v3.8c0 3.1 2.1 5.6 5 6.4 2.9-.8 5-3.3 5-6.4V4L8 2Z" />
             </svg>
             <span>{redactLabel()}</span>
@@ -590,7 +591,7 @@ export function StatusLine(props: StatusLineProps) {
               title={t("status.fake", { client: fake() })}
               data-status-priority="5"
               style={{ display: "none" }}
-              class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+              class="inline-flex shrink-0 items-center gap-1 px-1 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
             >
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" class="h-3 w-3 shrink-0 text-[var(--text-muted)]">
                 <path
@@ -610,7 +611,7 @@ export function StatusLine(props: StatusLineProps) {
           <button
             type="button"
             onClick={() => props.onToggleTodos?.()}
-            class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            class="inline-flex shrink-0 items-center gap-1 px-1 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
           >
             <span class="text-[var(--ok)]">✓</span>
             <span>{doneTodos()}/{todos().length}</span>
@@ -624,18 +625,18 @@ export function StatusLine(props: StatusLineProps) {
             title={snapshot()?.session.id}
             data-status-priority="9"
             style={{ display: "none" }}
-            class="inline-flex shrink-0 font-mono text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+            class="inline-flex shrink-0 items-center px-1 font-mono transition hover:text-[var(--text-primary)]"
           >
             {copiedId() ? t("messages.copied") : `#${shortSessionId()}`}
           </button>
         </Show>
       </div>
 
-      <div ref={rightRef} class="flex shrink-0 items-center gap-2.5 font-mono text-[11px] tabular-nums">
+      <div ref={rightRef} class="flex shrink-0 items-center gap-1 font-mono sm:gap-1.5">
         <Show
           when={status() !== "compacting"}
           fallback={
-            <span class="shimmer-text font-sans text-[11px] font-medium">
+            <span class="shimmer-text font-sans font-medium">
               {t("messages.compacting")}
             </span>
           }
@@ -668,7 +669,7 @@ export function StatusLine(props: StatusLineProps) {
                       window: formatCompact(u().context_window_tokens),
                       pct: seg().usedPct,
                     })}
-                    class="flex items-center gap-2 rounded-md px-1 py-0.5 transition hover:bg-[var(--bg-surface-hover)]"
+                    class="flex items-center gap-1 px-1 transition sm:gap-2"
                   >
                     <Show when={u().context_window_tokens > 0}>
                       <span data-status-priority="7" style={{ display: "none" }} class="inline-flex">
@@ -692,7 +693,7 @@ export function StatusLine(props: StatusLineProps) {
 
                     <Show when={store.outputTokenRate}>
                       {(rate) => (
-                        <span data-status-priority="2" style={{ display: "none" }} class="font-mono text-[10.5px] text-[var(--ok)]">
+                        <span data-status-priority="2" style={{ display: "none" }} class="text-[var(--text-secondary)]">
                           {rate()} tok/s
                         </span>
                       )}
@@ -701,7 +702,7 @@ export function StatusLine(props: StatusLineProps) {
                     <Show when={u().context_window_tokens > 0}>
                       <Show when={seg().cacheHitPct !== null}>
                         <span
-                          class="font-mono text-[10.5px] text-[var(--warn)]"
+                          class="text-[var(--warn)]"
                           title={t("status.contextCacheHit")}
                         >
                           {seg().cacheHitPct!.toFixed(1)}%
@@ -712,8 +713,8 @@ export function StatusLine(props: StatusLineProps) {
                         ref={contextPctRef}
                         class={
                           seg().usedPct >= 85
-                            ? "text-[var(--danger)]"
-                            : "text-[var(--text-secondary)]"
+                            ? "font-medium text-[var(--danger)]"
+                            : "font-medium text-[var(--text-secondary)]"
                         }
                       >
                         {seg().usedPct}%
@@ -732,12 +733,12 @@ export function StatusLine(props: StatusLineProps) {
                         }}
                       >
                       <div class="flex items-baseline justify-between gap-3">
-                        <span class="font-sans text-[12px] font-semibold text-[var(--text-primary)]">
+                        <span class="font-sans text-ui font-semibold text-[var(--text-primary)]">
                           {t("status.contextUsage")}
                         </span>
                         <span
                           ref={tokenTotalRef}
-                          class="font-mono text-[11px] text-[var(--text-secondary)]"
+                          class="font-mono text-meta text-[var(--text-secondary)]"
                         >
                           {formatCompact(u().used_tokens)}
                           {u().context_window_tokens > 0
@@ -766,7 +767,7 @@ export function StatusLine(props: StatusLineProps) {
                         </Show>
                       </Show>
 
-                      <div class="mt-2.5 space-y-1 border-t border-[var(--border-subtle)] pt-2 font-sans text-[11px]">
+                      <div class="mt-2.5 space-y-1 border-t border-[var(--border-subtle)] pt-2 font-sans text-meta">
                         <For each={composition()}>
                           {(segment, index) => (
                             <div
@@ -818,12 +819,12 @@ export function StatusLine(props: StatusLineProps) {
           </Show>
         </Show>
 
-        <span data-status-priority="10" style={{ display: "none" }} class="inline-flex items-center gap-2.5">
+        <span data-status-priority="10" style={{ display: "none" }} class="inline-flex items-center gap-1.5">
           <span class="opacity-35">·</span>
           <button
             type="button"
             onClick={() => props.onOpenHelp?.()}
-            class="text-[10.5px] text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+            class="px-1 font-sans transition hover:text-[var(--text-primary)]"
           >
             / commands
           </button>

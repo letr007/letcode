@@ -5,10 +5,10 @@ import { canActOnMessage, continueFromMessage, retryMessage } from "../store";
 import type { HistoryMessageView } from "../types";
 
 const ACTION_CLASS =
-  "press-scale inline-flex items-center rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-40";
+  "press-scale inline-flex items-center rounded-md px-2 py-1 text-meta text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-40";
 
 const PRIMARY_CLASS =
-  "press-scale inline-flex items-center rounded-md bg-[var(--btn-primary-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--btn-primary-fg)] disabled:pointer-events-none disabled:opacity-40";
+  "press-scale inline-flex items-center rounded-md bg-[var(--btn-primary-bg)] px-2.5 py-1 text-meta font-medium text-[var(--btn-primary-fg)] disabled:pointer-events-none disabled:opacity-40";
 
 export function UserMessageActions(props: {
   message: HistoryMessageView;
@@ -100,7 +100,7 @@ export function UserMessageActions(props: {
             resizeEditor(event.currentTarget);
           }}
           aria-label={t("messages.actions.edit")}
-          class="block max-h-64 w-full resize-none bg-transparent p-0 text-[16px] leading-[inherit] text-inherit outline-none sm:text-[14.5px]"
+          class="block max-h-64 w-full resize-none bg-transparent p-0 text-[16px] leading-[inherit] text-inherit outline-none sm:text-body"
         />
         <div class="mt-2 flex flex-wrap items-center justify-end gap-1.5">
           <button

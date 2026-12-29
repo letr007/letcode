@@ -130,7 +130,7 @@ export function ConfigFieldsSection(props: Props) {
     const id = `config-field-${keyOf(field.path).replace(/[^a-zA-Z0-9]+/g, "-")}`;
     return (
       <div class="min-w-0">
-        <label for={id} class="mb-1 block text-[11px] text-[var(--text-muted)]">
+        <label for={id} class="mb-1.5 block text-ui font-medium text-[var(--text-secondary)]">
           {t(field.label)}
         </label>
         <Show
@@ -164,7 +164,7 @@ export function ConfigFieldsSection(props: Props) {
                 void save();
               }
             }}
-            class={`w-full rounded-lg border bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60 ${
+            class={`w-full rounded-lg border bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-ui text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60 ${
               invalid(field)
                 ? "border-[var(--danger-border)]"
                 : "border-[var(--border-subtle)] focus:border-[var(--text-muted)]"
@@ -173,7 +173,7 @@ export function ConfigFieldsSection(props: Props) {
         </Show>
         <Show when={field.hint}>
           {(hint) => (
-            <p class="mt-1 text-[10.5px] leading-snug text-[var(--text-muted)]">{t(hint())}</p>
+            <p class="mt-1 text-meta leading-normal text-[var(--text-muted)]">{t(hint())}</p>
           )}
         </Show>
       </div>
@@ -184,17 +184,15 @@ export function ConfigFieldsSection(props: Props) {
   const advanced = () => props.fields.filter((field) => field.advanced);
 
   return (
-    <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
-      <div class="border-b border-[var(--border-subtle)] px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-        {t(props.title)}
-      </div>
-      <div class="space-y-3 p-4">
+    <section class="settings-form @container">
+      <h3 class="mb-2 text-sm font-semibold">{t(props.title)}</h3>
+      <div class="space-y-3">
         <Show when={props.description}>
           {(description) => (
-            <p class="text-[11px] leading-snug text-[var(--text-muted)]">{t(description())}</p>
+            <p class="text-meta leading-normal text-[var(--text-muted)]">{t(description())}</p>
           )}
         </Show>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
           <For each={basic()}>{renderField}</For>
         </div>
         <Show when={advanced().length > 0}>
@@ -202,7 +200,7 @@ export function ConfigFieldsSection(props: Props) {
             type="button"
             aria-expanded={showAdvanced()}
             onClick={() => setShowAdvanced((open) => !open)}
-            class="press-scale inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            class="press-scale inline-flex min-h-8 items-center gap-1 text-ui font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             <svg
               viewBox="0 0 16 16"
@@ -216,7 +214,7 @@ export function ConfigFieldsSection(props: Props) {
             {t("settings.config.more")}
           </button>
           <Show when={showAdvanced()}>
-            <div class="anim-inline-in grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div class="anim-inline-in grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
               <For each={advanced()}>{renderField}</For>
             </div>
           </Show>
@@ -225,14 +223,14 @@ export function ConfigFieldsSection(props: Props) {
           {(message) => (
             <div
               role="alert"
-              class="anim-inline-in break-words rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] text-[var(--danger)]"
+              class="anim-inline-in break-words rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-meta text-[var(--danger)]"
             >
               {message()}
             </div>
           )}
         </Show>
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-[10.5px] text-[var(--text-muted)]">
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <span class="me-auto text-meta text-[var(--text-muted)]">
             <Show
               when={hasInvalid()}
               fallback={props.fields.some((field) => field.kind !== "bool") ? t("settings.config.emptyMeansDefault") : ""}
@@ -244,7 +242,7 @@ export function ConfigFieldsSection(props: Props) {
             type="button"
             disabled={saving() || changed().length === 0 || hasInvalid()}
             onClick={() => void save()}
-            class="press-scale inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
+            class="press-scale inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--btn-primary-bg)] px-3 py-1.5 text-ui font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
           >
             <Show when={saving()}>
               <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />

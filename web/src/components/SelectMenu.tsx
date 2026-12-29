@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 import { Portal } from "solid-js/web";
 import { createTabIndicator, prefersReducedMotion } from "./createTabIndicator";
+import { pickerDuration } from "./pickerMotion";
 import "./SelectMenu.css";
 
 export interface SelectOption {
@@ -30,8 +31,6 @@ export interface SelectMenuProps {
   ariaLabel?: string;
   class?: string;
 }
-
-const MAX_STAGGER_ROWS = 6;
 
 export function SelectMenu(props: SelectMenuProps) {
   const uid = createUniqueId();
@@ -125,29 +124,13 @@ export function SelectMenu(props: SelectMenuProps) {
 
     clearCloseTimer();
     const reduced = prefersReducedMotion();
-    const openMs = reduced ? 140 : keyboard ? 180 : touch ? 360 : 240;
-    const closeMs = reduced ? 140 : keyboard ? 140 : touch ? 240 : 170;
-    panel.style.setProperty("--menu-open-ms", `${openMs}ms`);
-    panel.style.setProperty("--menu-close-ms", `${closeMs}ms`);
+    const duration = reduced ? 100 : pickerDuration(nextOpen, keyboard, touch);
+    panel.style.setProperty("--picker-time", `${duration}ms`);
 
     if (nextOpen) {
       const fresh = panel.style.visibility === "hidden";
       if (fresh) panel.dataset.instant = "true";
       positionPanel(panel, trigger);
-      if (listRef) {
-        const bounds = listRef.getBoundingClientRect();
-        let staggerIndex = 0;
-        for (const row of listRef.querySelectorAll<HTMLElement>("[data-option-index]")) {
-          const rect = row.getBoundingClientRect();
-          if (rect.top >= bounds.bottom) break;
-          if (rect.bottom > bounds.top) {
-            row.style.setProperty(
-              "--menu-stagger",
-              `${Math.min(staggerIndex++, MAX_STAGGER_ROWS - 1) * 22}ms`,
-            );
-          }
-        }
-      }
       const idx = Math.max(0, activeIndex());
       const activeRow = listRef?.querySelector<HTMLElement>(`[data-option-index="${idx}"]`);
       activeRow?.scrollIntoView({ block: "nearest" });
@@ -178,7 +161,7 @@ export function SelectMenu(props: SelectMenuProps) {
     if (animations.length > 0) {
       void Promise.allSettled(animations.map((animation) => animation.finished)).then(finish);
     }
-    closeTimer = window.setTimeout(finish, closeMs + 40);
+    closeTimer = window.setTimeout(finish, duration + 40);
   }
 
   function setMenuOpen(
@@ -367,9 +350,7 @@ export function SelectMenu(props: SelectMenuProps) {
           stroke="currentColor"
           stroke-width="1.6"
           aria-hidden="true"
-          class={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-200 motion-reduce:transition-none ${
-            open() ? "rotate-180" : ""
-          }`}
+          class="picker-chevron h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
         >
           <path stroke-linecap="round" stroke-linejoin="round" d="m4.25 6.25 3.75 3.5 3.75-3.5" />
         </svg>
@@ -388,6 +369,7 @@ export function SelectMenu(props: SelectMenuProps) {
             <div class="select-menu-surface" aria-hidden="true" />
             <div
               ref={(el) => (listRef = el)}
+              inert={!open()}
               id={listboxId}
               role="listbox"
               tabIndex={-1}

@@ -10,12 +10,15 @@
   will-change: transform, opacity;
 }
 
-.settings-tab-indicator[data-variant="vertical"] {
+[data-settings-tabs] .settings-tab-indicator {
   z-index: 0;
+  border-radius: var(--radius-lg);
+  background: var(--accent-soft);
 }
 
-.settings-tab-indicator[data-variant="horizontal"] {
-  border: 1px solid var(--accent-border);
+[data-settings-tab]:focus-visible {
+  outline: 2px solid var(--accent-border);
+  outline-offset: -2px;
 }
 
 .settings-tab-indicator[data-variant="segment"] {

@@ -63,7 +63,7 @@ export function SessionHeading() {
     window.visualViewport?.addEventListener("resize", reset);
     onCleanup(() => { window.removeEventListener("resize", reset); window.visualViewport?.removeEventListener("resize", reset); reset(); });
   });
-  return <h1 ref={heading} tabindex="-1" class="relative origin-left truncate font-mono text-[13px] font-semibold tracking-[-0.01em] text-[var(--text-primary)]">
+  return <h1 ref={heading} tabindex="-1" class="relative min-w-0 origin-left truncate text-ui font-semibold leading-5 tracking-[-0.01em] text-[var(--text-primary)] sm:text-sm">
     <SessionTitle
       sessionId={requested()?.sessionId ?? store.snapshot?.session.id}
       title={displayed()}
