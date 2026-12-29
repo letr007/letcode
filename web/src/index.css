@@ -175,6 +175,10 @@
     box-sizing: content-box;
   }
 
+  @media (max-width: 639px) {
+    .session-bar { min-height: 3rem; }
+  }
+
   .session-bar-action {
     display: flex;
     flex: none;

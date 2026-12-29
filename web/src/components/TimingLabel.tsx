@@ -3,6 +3,7 @@ import { Portal } from "solid-js/web";
 import { locale, t } from "../i18n";
 import type { HistoryMessageView, HistoryToolView, TurnTiming } from "../types";
 import { splitReasoning, type TurnSummary } from "./reasoning";
+import { afterDisclosure } from "./heightMotion";
 import { SHORT_MS, formatDuration, toolRange, turnDurations, useTimingEnd, type TimeRange, type waitingKind } from "./timing";
 
 function Duration(props: { range: TimeRange; tool?: boolean; failed?: boolean; measured?: number }) {
@@ -177,24 +178,44 @@ export function HistoryTime(props: {
 }) {
   const key = () => props.summary.timing.started_at_ms;
   const [open, setOpen] = createSignal(props.expanded.has(key()));
+  const [mounted, setMounted] = createSignal(open());
+  let panel!: HTMLDivElement;
+
   function toggle() {
-    if (open()) props.expanded.delete(key());
-    else props.expanded.add(key());
-    setOpen(!open());
+    const next = !open();
+    if (next) {
+      props.expanded.add(key());
+      setMounted(true);
+    } else {
+      props.expanded.delete(key());
+    }
+    setOpen(next);
+    panel.dispatchEvent(new CustomEvent("toolcard:layout", { bubbles: true }));
+    if (!next) {
+      afterDisclosure(panel, () => {
+        if (!open()) setMounted(false);
+      });
+    }
   }
+
   return (
-    <>
-      <TurnTime
-        timing={props.summary.timing}
-        quiet={props.summary.quiet}
-        expanded={open()}
-        onToggle={props.summary.process.length ? toggle : undefined}
-      />
-      <Show when={open()}>
-        <For each={props.summary.process}>
-          {(row) => props.children(row, row.reasoning ? splitReasoning(row.reasoning).title : undefined)}
-        </For>
-      </Show>
-    </>
+    <Show when={props.summary.process.length > 0} fallback={
+      <TurnTime timing={props.summary.timing} quiet={props.summary.quiet} />
+    }>
+      <div class="turn-history min-w-0">
+        <TurnTime timing={props.summary.timing} expanded={open()} onToggle={toggle} />
+        <div ref={panel} class="accordion-grid tool-disclosure" data-open={open()} inert={!open()}>
+          <div class="accordion-inner min-w-0">
+            <Show when={mounted()}>
+              <div class="turn-process flex min-w-0 flex-col gap-2 pt-2">
+                <For each={props.summary.process}>
+                  {(row) => props.children(row, row.reasoning ? splitReasoning(row.reasoning).title : undefined)}
+                </For>
+              </div>
+            </Show>
+          </div>
+        </div>
+      </div>
+    </Show>
   );
 }

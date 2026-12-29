@@ -3,6 +3,7 @@ import { Portal } from "solid-js/web";
 import { t } from "../i18n";
 import { copyText } from "../clipboard";
 import { useModalExit } from "./useModalExit";
+import { afterDisclosure } from "./heightMotion";
 import { processMode } from "../preferences";
 import { loadEarlierMessages, store } from "../store";
 import { scopedPath } from "../workspace/scope";
@@ -119,7 +120,6 @@ function MessageRow(props: {
           when={props.message.role !== "summary"}
           fallback={
         <div
-          data-tool-flip
           class="anim-fade-up rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-secondary)]"
         >
           <div class="mb-1.5 text-meta font-medium text-[var(--text-muted)]">
@@ -135,7 +135,7 @@ function MessageRow(props: {
       <Show
         when={props.message.role === "user"}
         fallback={
-          <div data-tool-flip class={`${alreadyAnimated ? "" : "anim-fade-up "}assistant-row group flex flex-col gap-2`}>
+          <div class={`${alreadyAnimated ? "" : "anim-fade-up "}assistant-row group flex flex-col gap-2`}>
             <AssistantHeading />
             <Show when={!props.summary?.quiet && props.summary}>
               {(summary) => (
@@ -173,7 +173,7 @@ function MessageRow(props: {
           </div>
         }
       >
-        <div data-tool-flip class="user-row anim-fade-up group flex flex-col items-stretch gap-1">
+        <div class="user-row anim-fade-up group flex flex-col items-stretch gap-1">
           <UserMessageActions
             message={props.message}
             accessory={
@@ -298,7 +298,7 @@ function ActiveStepRow(props: {
   const stream = useStreamText(() => props.step.stream_key ?? null, () => props.step.assistant_text);
   const showCaret = () => props.last && props.step.tools.length === 0;
   return (
-    <div data-tool-flip class="assistant-row anim-fade-up flex flex-col gap-2">
+    <div class="assistant-row anim-fade-up flex flex-col gap-2">
       <AssistantHeading />
       <MessageReasoning
         text={props.step.reasoning}
@@ -441,10 +441,11 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
     });
   }
 
-  function handleToolLayout() {
-    if (pinnedToBottom() && containerRef) {
-      containerRef.scrollTop = containerRef.scrollHeight;
-    }
+  function handleToolLayout(event: Event) {
+    const detail = event.target as HTMLElement;
+    stopProgrammaticScroll();
+    setPinnedToBottom(false);
+    afterDisclosure(detail, handleScroll);
   }
 
   onMount(() => {
@@ -480,7 +481,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
     void progress;
     if (pinnedToBottom() && !scrollingToBottom && containerRef) {
       requestAnimationFrame(() => {
-        if (containerRef && !scrollingToBottom) {
+        if (containerRef && pinnedToBottom() && !scrollingToBottom) {
           containerRef.scrollTop = containerRef.scrollHeight;
         }
       });
@@ -522,7 +523,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
         onTouchStart={stopProgrammaticScroll}
         class="h-full overflow-y-auto overscroll-y-contain px-3.5 pb-4 pt-6 sm:px-6 sm:pt-8"
       >
-        <div class="thread mx-auto max-w-thread" data-process-mode={processMode()} data-tool-flip-scope>
+        <div class="thread mx-auto max-w-thread" data-process-mode={processMode()}>
           <Show when={showSkeleton()}>
             <div class="space-y-5" aria-hidden="true">
               <div class="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]" />

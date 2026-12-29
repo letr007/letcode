@@ -1951,7 +1951,7 @@ export function Composer(props: ComposerProps) {
               <span role="status" class="shrink-0 text-[var(--text-muted)] max-sm:sr-only">{t("queue.submitting")}</span>
             </Show>
 
-            <div class="flex shrink-0 items-center">
+            <div class="composer-submit flex shrink-0 items-center">
               <Show
                 when={showStop()}
                 fallback={

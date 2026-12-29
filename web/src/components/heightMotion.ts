@@ -2,6 +2,15 @@ import { onCleanup } from "solid-js";
 
 const curve = "cubic-bezier(.32,.72,0,1)";
 
+export function afterDisclosure(panel: HTMLElement, done: () => void) {
+  requestAnimationFrame(() => {
+    if (!panel.isConnected) return;
+    void Promise.allSettled(panel.getAnimations().map(a => a.finished)).then(() => {
+      if (panel.isConnected && !panel.getAnimations().length) done();
+    });
+  });
+}
+
 export function animateParentHeight(inner: HTMLElement) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let last = -1;

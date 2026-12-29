@@ -7,11 +7,11 @@ import {
   selectQuestionOption,
   updateQuestionCustomText,
 } from "./questionDraft";
+import { DiffPreview } from "./DiffPreview";
+import { diffStats } from "./diff";
 import {
-  DiffPreview,
   buildFileDiff,
   classifyTool,
-  diffStats,
   extractTitle,
   parseArgsObject,
   toolDisplayName,

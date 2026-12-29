@@ -611,7 +611,7 @@ export function StatusLine(props: StatusLineProps) {
           <button
             type="button"
             onClick={() => props.onToggleTodos?.()}
-            class="inline-flex shrink-0 items-center gap-1 px-1 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+            class="hidden shrink-0 sm:inline-flex items-center gap-1 px-1 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
           >
             <span class="text-[var(--ok)]">✓</span>
             <span>{doneTodos()}/{todos().length}</span>
@@ -669,7 +669,7 @@ export function StatusLine(props: StatusLineProps) {
                       window: formatCompact(u().context_window_tokens),
                       pct: seg().usedPct,
                     })}
-                    class="flex items-center gap-1 px-1 transition sm:gap-2"
+                    class="flex items-center gap-1.5 px-1 transition sm:gap-2"
                   >
                     <Show when={u().context_window_tokens > 0}>
                       <span data-status-priority="7" style={{ display: "none" }} class="inline-flex">
@@ -702,7 +702,7 @@ export function StatusLine(props: StatusLineProps) {
                     <Show when={u().context_window_tokens > 0}>
                       <Show when={seg().cacheHitPct !== null}>
                         <span
-                          class="text-[var(--warn)]"
+                          class="max-sm:hidden text-[var(--warn)]"
                           title={t("status.contextCacheHit")}
                         >
                           {seg().cacheHitPct!.toFixed(1)}%
@@ -768,6 +768,12 @@ export function StatusLine(props: StatusLineProps) {
                       </Show>
 
                       <div class="mt-2.5 space-y-1 border-t border-[var(--border-subtle)] pt-2 font-sans text-meta">
+                        <Show when={seg().cacheHitPct !== null}>
+                          <div class="flex justify-between gap-3 text-[var(--text-muted)] sm:hidden">
+                            <span>{t("status.contextCacheHit")}</span>
+                            <span class="font-mono tabular-nums">{seg().cacheHitPct!.toFixed(1)}%</span>
+                          </div>
+                        </Show>
                         <For each={composition()}>
                           {(segment, index) => (
                             <div

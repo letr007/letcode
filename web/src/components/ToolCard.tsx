@@ -1,6 +1,7 @@
 import { For, type JSX, Match, Show, Switch, createEffect, createMemo, createSignal, on } from "solid-js";
 import { type I18nKey, t } from "../i18n";
-import { type DiffDisplayMode, diffMode, processMode } from "../preferences";
+import { processMode } from "../preferences";
+import { DiffPreview } from "./DiffPreview";
 import { FieldsList, TodosList, ToolOutput } from "./ToolOutput";
 import { ToolTime } from "./TimingLabel";
 import type { HistoryToolView } from "../types";
@@ -392,13 +393,6 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
   );
 }
 
-interface DiffRow {
-  kind: "add" | "del" | "hunk" | "meta" | "context";
-  text: string;
-  oldLine: number | null;
-  newLine: number | null;
-}
-
 function splitDiffLines(text: string): string[] {
   if (!text) return [];
   const lines = text.split("\n");
@@ -510,9 +504,7 @@ export function buildFileDiff(
       const findLines = splitDiffLines(edit.find ?? "");
       const replaceLines = splitDiffLines(edit.replace ?? "");
       chunks.push(`--- a/${editPath}`, `+++ b/${editPath}`);
-      chunks.push(
-        `@@ -${findLines.length > 0 ? 1 : 0},${findLines.length} +${replaceLines.length > 0 ? 1 : 0},${replaceLines.length} @@`,
-      );
+      chunks.push("@@");
       chunks.push(...diffLineHunk(findLines, replaceLines));
     }
     return chunks.length > 0 ? chunks.join("\n") : null;
@@ -524,9 +516,7 @@ export function buildFileDiff(
     const replaceLines = splitDiffLines(newStr ?? "");
     const chunks: string[] = [];
     if (path) chunks.push(`--- a/${path}`, `+++ b/${path}`);
-    chunks.push(
-      `@@ -${findLines.length > 0 ? 1 : 0},${findLines.length} +${replaceLines.length > 0 ? 1 : 0},${replaceLines.length} @@`,
-    );
+    chunks.push("@@");
     chunks.push(...diffLineHunk(findLines, replaceLines));
     return chunks.join("\n");
   }
@@ -542,140 +532,6 @@ export function buildFileDiff(
   return null;
 }
 
-export function diffStats(text: string): { added: number; removed: number; lines: number } {
-  let added = 0;
-  let removed = 0;
-  const rows = parseDiffRows(text);
-  for (const row of rows) {
-    if (row.kind === "add") added += 1;
-    else if (row.kind === "del") removed += 1;
-  }
-  return { added, removed, lines: rows.length };
-}
-
-function parseDiffRows(text: string): DiffRow[] {
-  const rows: DiffRow[] = [];
-  let oldLine = 0;
-  let newLine = 0;
-  for (const line of text.split("\n")) {
-    if (line.startsWith("@@")) {
-      const match = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-      if (match) {
-        oldLine = Number(match[1]);
-        newLine = Number(match[2]);
-      } else {
-        oldLine = 0;
-        newLine = 1;
-      }
-      rows.push({ kind: "hunk", text: line, oldLine: null, newLine: null });
-      continue;
-    }
-    if (
-      line.startsWith("+++") ||
-      line.startsWith("---") ||
-      line.startsWith("*** ") ||
-      line.startsWith("diff --git")
-    ) {
-      rows.push({ kind: "meta", text: line, oldLine: null, newLine: null });
-      continue;
-    }
-    if (line.startsWith("+")) {
-      rows.push({ kind: "add", text: line.slice(1), oldLine: null, newLine: newLine || null });
-      newLine += 1;
-      continue;
-    }
-    if (line.startsWith("-")) {
-      rows.push({ kind: "del", text: line.slice(1), oldLine: oldLine || null, newLine: null });
-      oldLine += 1;
-      continue;
-    }
-    rows.push({
-      kind: "context",
-      text: line.startsWith(" ") ? line.slice(1) : line,
-      oldLine: oldLine || null,
-      newLine: newLine || null,
-    });
-    oldLine += 1;
-    newLine += 1;
-  }
-  return rows;
-}
-
-function diffRowClass(kind: DiffRow["kind"]): string {
-  switch (kind) {
-    case "hunk":
-      return "diff-line-hunk";
-    case "add":
-      return "diff-line-add";
-    case "del":
-      return "diff-line-del";
-    case "meta":
-      return "text-[var(--text-muted)]";
-    default:
-      return "text-[var(--text-secondary)]";
-  }
-}
-
-const DIFF_LIMITS: Record<DiffDisplayMode, number> = {
-  compact: 40,
-  standard: 120,
-  full: Infinity,
-};
-
-export function DiffPreview(props: { text: string; maxHeightClass?: string }) {
-  const [showAll, setShowAll] = createSignal(false);
-  const rows = createMemo(() => parseDiffRows(props.text));
-  const visibleRows = createMemo(() => {
-    const all = rows();
-    return showAll() ? all : all.slice(0, DIFF_LIMITS[diffMode()]);
-  });
-  const clipped = createMemo(() => visibleRows().length < rows().length);
-
-  createEffect(() => {
-    props.text;
-    diffMode();
-    setShowAll(false);
-  });
-
-  return (
-    <div class={`tool-diff text-meta ${props.maxHeightClass ?? "max-h-80"} overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1.5 font-mono leading-relaxed`}>
-      <For each={visibleRows()}>
-        {(row) => (
-          <div class={`flex min-w-max ${diffRowClass(row.kind)}`}>
-            <span class="min-w-[5ch] shrink-0 select-none whitespace-nowrap pl-1 text-right text-[var(--text-muted)]">
-              {row.oldLine ?? ""}
-            </span>
-            <span class="min-w-[5ch] shrink-0 select-none whitespace-nowrap pl-1 text-right text-[var(--text-muted)]">
-              {row.newLine ?? ""}
-            </span>
-            <span
-              class={`w-3 shrink-0 select-none text-center ${
-                row.kind === "add"
-                  ? "text-[var(--ok)]"
-                  : row.kind === "del"
-                    ? "text-[var(--danger)]"
-                    : "text-[var(--text-muted)]"
-              }`}
-            >
-              {row.kind === "add" ? "+" : row.kind === "del" ? "-" : " "}
-            </span>
-            <span class="whitespace-pre px-2">{row.text || " "}</span>
-          </div>
-        )}
-      </For>
-      <Show when={clipped()}>
-        <button
-          type="button"
-          onClick={() => setShowAll(true)}
-          class="sticky bottom-0 left-0 flex w-full items-center justify-center border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
-        >
-          {t("tool.output.expand", { count: rows().length })}
-        </button>
-      </Show>
-    </div>
-  );
-}
-
 function ToolStepHeading(props: {
   status: string;
   label: string;
@@ -684,12 +540,17 @@ function ToolStepHeading(props: {
   isPath: boolean;
   children?: JSX.Element;
 }) {
+  const pathSplit = createMemo(() => {
+    const text = props.detail ?? "";
+    const path = text.replace(/[\\/]+$/, "");
+    return Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  });
   return (
     <>
       <span class="grid w-5 shrink-0 place-items-center" aria-hidden="true">
         <StatusIcon status={props.status} />
       </span>
-      <span class="flex min-w-0 flex-1 items-baseline gap-2">
+      <span class="tool-step-heading flex min-w-0 flex-1 items-baseline gap-2">
         <span
           class="tool-step-label truncate font-medium text-[var(--text-primary)]"
           data-status={props.status}
@@ -704,7 +565,9 @@ function ToolStepHeading(props: {
               dir={props.isPath ? "rtl" : undefined}
               title={line()}
             >
-              <bdi dir={props.isPath ? "ltr" : "auto"}>{line()}</bdi>
+              <Show when={props.isPath} fallback={<bdi>{line()}</bdi>}>
+                <bdi dir="ltr"><span class="tool-path-dir">{line().slice(0, pathSplit())}</span>{line().slice(pathSplit())}</bdi>
+              </Show>
             </span>
           )}
         </Show>
@@ -769,205 +632,13 @@ function statusMeta(status: string): { label: string; color: string } {
   }
 }
 
-const TOUCH_DURATION_MS = 300;
-const MOUSE_DURATION_MS = 200;
-const KEY_DURATION_MS = 140;
-const REDUCED_DURATION_MS = 150;
-const EXIT_FADE_RATIO = 0.3;
-const FLIP_EASING = "cubic-bezier(0.2, 0, 0, 1)";
-const flipAnimations = new WeakMap<HTMLElement, Animation>();
-
-function motionReduced(): boolean {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function prepareToggle(header: HTMLButtonElement, open: boolean) {
+  const panel = header.nextElementSibling;
+  if (open && panel?.contains(document.activeElement)) header.focus({ preventScroll: true });
+  panel?.dispatchEvent(new CustomEvent("toolcard:layout", { bubbles: true }));
 }
 
-function actionDuration(event: MouseEvent): number {
-  if (motionReduced()) return REDUCED_DURATION_MS;
-  if (event.detail === 0) return KEY_DURATION_MS;
-  const pointerType = (event as PointerEvent).pointerType;
-  if (pointerType === "touch" || pointerType === "pen") return TOUCH_DURATION_MS;
-  return MOUSE_DURATION_MS;
-}
-
-function flipScope(node: HTMLElement): HTMLElement {
-  return node.closest<HTMLElement>("[data-tool-flip-scope]") ?? node.parentElement ?? node;
-}
-
-function viewportBounds(node: HTMLElement): { top: number; bottom: number } {
-  let parent = node.parentElement;
-  while (parent) {
-    const overflowY = window.getComputedStyle(parent).overflowY;
-    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
-      const rect = parent.getBoundingClientRect();
-      return { top: rect.top, bottom: rect.bottom };
-    }
-    parent = parent.parentElement;
-  }
-  return { top: 0, bottom: window.innerHeight };
-}
-
-interface FlipSnapshot {
-  scope: HTMLElement;
-  bounds: { top: number; bottom: number };
-  rects: [HTMLElement, { top: number; bottom: number }][];
-}
-
-function captureFlip(scope: HTMLElement): FlipSnapshot {
-  const bounds = viewportBounds(scope);
-  const nodes = Array.from(scope.querySelectorAll<HTMLElement>("[data-tool-flip]"));
-  const rects: FlipSnapshot["rects"] = [];
-  for (const node of nodes) {
-    const rect = node.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) continue;
-    rects.push([node, { top: rect.top, bottom: rect.bottom }]);
-  }
-  for (const node of nodes) {
-    flipAnimations.get(node)?.cancel();
-    flipAnimations.delete(node);
-  }
-  return { scope, bounds, rects };
-}
-
-function settleFlip(snapshot: FlipSnapshot, duration: number): void {
-  if (motionReduced()) return;
-  const moves: [HTMLElement, number, { top: number; bottom: number }, { top: number; bottom: number }][] =
-    [];
-  for (const [node, before] of snapshot.rects) {
-    const after = node.getBoundingClientRect();
-    if (after.width === 0 && after.height === 0) continue;
-    const delta = before.top - after.top;
-    if (Math.abs(delta) >= 0.5) {
-      moves.push([node, delta, before, { top: after.top, bottom: after.bottom }]);
-    }
-  }
-  const moving = new Set(moves.map(([node]) => node));
-  for (const [node, delta, before, after] of moves) {
-    let parent = node.parentElement;
-    while (parent && parent !== snapshot.scope && !moving.has(parent)) {
-      parent = parent.parentElement;
-    }
-    if (parent && parent !== snapshot.scope) continue;
-    const wasVisible =
-      before.bottom > snapshot.bounds.top && before.top < snapshot.bounds.bottom;
-    const isVisible =
-      after.bottom > snapshot.bounds.top && after.top < snapshot.bounds.bottom;
-    if (!wasVisible && !isVisible) continue;
-    const animation = node.animate(
-      [{ transform: `translateY(${delta}px)` }, { transform: "translateY(0)" }],
-      { duration, easing: FLIP_EASING, fill: "none" },
-    );
-    flipAnimations.set(node, animation);
-    animation.onfinish = () => {
-      if (flipAnimations.get(node) === animation) flipAnimations.delete(node);
-    };
-  }
-}
-
-interface DetailMotion {
-  animation?: Animation;
-}
-
-function detailOpacity(node: HTMLElement): number {
-  const value = Number.parseFloat(window.getComputedStyle(node).opacity);
-  return Number.isFinite(value) ? value : 1;
-}
-
-function fadeDetailIn(
-  detail: HTMLElement,
-  duration: number,
-  from: number,
-  resuming: boolean,
-): Animation {
-  if (motionReduced()) {
-    return detail.animate([{ opacity: from }, { opacity: 1 }], {
-      duration: REDUCED_DURATION_MS,
-      easing: "ease-out",
-    });
-  }
-  if (resuming) {
-    return detail.animate([{ opacity: from }, { opacity: 1 }], {
-      duration: Math.max(duration * 0.5, 80),
-      easing: "ease-out",
-    });
-  }
-  return detail.animate(
-    [
-      { opacity: 0, transform: "translateY(-4px)", offset: 0 },
-      { opacity: 0, transform: "translateY(-4px)", offset: 0.5 },
-      { opacity: 1, transform: "translateY(0)", offset: 1 },
-    ],
-    { duration, easing: "ease-out" },
-  );
-}
-
-function fadeDetailOut(detail: HTMLElement, duration: number, from: number): Animation {
-  const exitMs = motionReduced() ? REDUCED_DURATION_MS : duration * EXIT_FADE_RATIO;
-  return detail.animate([{ opacity: from }, { opacity: 0 }], {
-    duration: exitMs,
-    easing: "ease-out",
-    fill: "forwards",
-  });
-}
-
-function toggleDetail(
-  root: HTMLElement | undefined,
-  detail: HTMLElement | undefined,
-  header: HTMLButtonElement | undefined,
-  motion: DetailMotion,
-  hidden: boolean,
-  open: boolean,
-  duration: number,
-  setOpen: (open: boolean) => void,
-  setHidden: (hidden: boolean) => void,
-): void {
-  const next = !open;
-  setOpen(next);
-
-  if (!detail) {
-    setHidden(!next);
-    return;
-  }
-
-  if (next) {
-    const resuming = !hidden;
-    const from = resuming ? detailOpacity(detail) : 0;
-    motion.animation?.cancel();
-    motion.animation = undefined;
-    if (!resuming) {
-      const snapshot = root ? captureFlip(flipScope(root)) : null;
-      setHidden(false);
-      if (root && snapshot) {
-        root.dispatchEvent(new CustomEvent("toolcard:layout", { bubbles: true }));
-        settleFlip(snapshot, duration);
-      }
-    }
-    motion.animation = fadeDetailIn(detail, duration, from, resuming);
-    return;
-  }
-
-  const from = detailOpacity(detail);
-  motion.animation?.cancel();
-  const animation = fadeDetailOut(detail, duration, from);
-  motion.animation = animation;
-  if (header && detail.contains(document.activeElement)) {
-    header.focus();
-  }
-  animation.onfinish = () => {
-    if (motion.animation !== animation) return;
-    motion.animation = undefined;
-    animation.cancel();
-    if (!root) {
-      setHidden(true);
-      return;
-    }
-    const snapshot = captureFlip(flipScope(root));
-    setHidden(true);
-    root.dispatchEvent(new CustomEvent("toolcard:layout", { bubbles: true }));
-    settleFlip(snapshot, duration);
-  };
-}
-
-export function isFileChange(tool: ToolCardItem): boolean {
+function isFileChange(tool: ToolCardItem): boolean {
   return tool.name === "edit__apply_patch" || tool.name === "fs__write" || tool.name === "fs__append";
 }
 
@@ -980,12 +651,7 @@ export function ToolCard(props: {
     (processMode() === "result" && isFileChange(props.tool));
   const initialExpanded = () => toolOpenCache.get(props.tool.call_id) ?? defaultExpanded();
   const [expanded, setExpanded] = createSignal(initialExpanded());
-  const [detailHidden, setDetailHidden] = createSignal(!initialExpanded());
   const entering = toolEntrance(props.tool);
-  const motion: DetailMotion = {};
-  let rootRef: HTMLDivElement | undefined;
-  let detailRef: HTMLDivElement | undefined;
-  let headerRef: HTMLButtonElement | undefined;
 
   createEffect(
     on(
@@ -993,7 +659,6 @@ export function ToolCard(props: {
       (status) => {
         if (status === "failure" && !toolOpenCache.has(props.tool.call_id)) {
           setExpanded(true);
-          setDetailHidden(false);
         }
       },
       { defer: true },
@@ -1005,11 +670,7 @@ export function ToolCard(props: {
       processMode,
       () => {
         toolOpenCache.delete(props.tool.call_id);
-        const open = defaultExpanded();
-        motion.animation?.cancel();
-        motion.animation = undefined;
-        setExpanded(open);
-        setDetailHidden(!open);
+        setExpanded(defaultExpanded());
       },
       { defer: true },
     ),
@@ -1038,6 +699,11 @@ export function ToolCard(props: {
   const formattedArgs = createMemo(() => formatArgs(props.tool.arguments));
   const parsedArgs = createMemo(() => parseToolArgs(props.tool.name, argsObj()));
   const rawOutput = createMemo(() => props.tool.output ?? "");
+  const inlineArgs = () =>
+    props.tool.status === "success" && rawOutput() &&
+    (category() === "read" || category() === "search") && !patchText()
+      ? formattedArgs()
+      : "";
   const skipDuplicateArgs = createMemo(
     () =>
       rawOutput().length > 0 &&
@@ -1055,7 +721,7 @@ export function ToolCard(props: {
     const patch = patchText();
     if (patch) return patch;
     if (props.tool.status === "failure") return null;
-    return outputIsDiff() ? rawOutput().slice(0, FILE_EDIT_PREVIEW_LIMIT) : null;
+    return outputIsDiff() ? rawOutput() : null;
   });
   const fileEditError = createMemo(
     () =>
@@ -1065,29 +731,14 @@ export function ToolCard(props: {
   const meta = createMemo(() => statusMeta(props.tool.status));
 
   function toggle(event: MouseEvent) {
-    const next = !expanded();
-    rememberToolOpen(props.tool.call_id, next);
-    toggleDetail(
-      rootRef,
-      detailRef,
-      headerRef,
-      motion,
-      detailHidden(),
-      expanded(),
-      actionDuration(event),
-      setExpanded,
-      setDetailHidden,
-    );
+    prepareToggle(event.currentTarget as HTMLButtonElement, expanded());
+    rememberToolOpen(props.tool.call_id, !expanded());
+    setExpanded(!expanded());
   }
 
   return (
-    <div
-      ref={rootRef}
-      data-tool-flip
-      class={`tool-step ${entering ? "tool-enter" : ""}`}
-    >
+    <div class={`tool-step ${entering ? "tool-enter" : ""}`}>
       <button
-        ref={headerRef}
         type="button"
         onClick={toggle}
         aria-expanded={expanded()}
@@ -1107,96 +758,103 @@ export function ToolCard(props: {
         </ToolStepHeading>
       </button>
 
-      <div ref={detailRef} hidden={detailHidden()}>
-        <div class="tool-step-body space-y-2.5 text-meta">
-            <Show
-              when={isFileEdit()}
-              fallback={
-                <>
-                  <Show when={sendTool()}>
-                    <Show when={sendTo()}>
+      <div class="accordion-grid tool-disclosure" data-open={expanded()} inert={!expanded()}>
+        <div class="accordion-inner min-w-0">
+          <div class="tool-step-body space-y-2.5 text-meta">
+              <Show when={headline() === toolPath(argsObj()) && /[\\/]/.test(headline() ?? "") && !isFileEdit()}>
+                <div class="break-all font-mono text-[var(--text-muted)] sm:hidden">{headline()}</div>
+              </Show>
+              <Show
+                when={isFileEdit()}
+                fallback={
+                  <>
+                    <Show when={sendTool()}>
+                      <Show when={sendTo()}>
+                        <div>
+                          <div class="mb-1.5 font-medium text-[var(--text-muted)]">
+                            {t("tool.sendTo")}
+                          </div>
+                          <div class="break-all font-mono text-[var(--text-secondary)]">
+                            {sendTo()}
+                          </div>
+                        </div>
+                      </Show>
                       <div>
                         <div class="mb-1.5 font-medium text-[var(--text-muted)]">
-                          {t("tool.sendTo")}
+                          {t("tool.sendMessage")}
                         </div>
-                        <div class="break-all font-mono text-[var(--text-secondary)]">
-                          {sendTo()}
-                        </div>
+                        <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono leading-relaxed text-[var(--text-secondary)]">
+                          {sendBody()}
+                        </pre>
                       </div>
+                      <Show when={sendOutcome()}>
+                        <div>
+                          <div class="mb-1.5 font-medium text-[var(--text-muted)]">
+                            {t("tool.sendResult")}
+                          </div>
+                          <div
+                            class={`whitespace-pre-wrap break-words font-mono ${
+                              props.tool.status === "failure"
+                                ? "text-[var(--danger)]"
+                                : "text-[var(--text-secondary)]"
+                            }`}
+                          >
+                            {sendOutcome()}
+                          </div>
+                        </div>
+                      </Show>
                     </Show>
-                    <div>
-                      <div class="mb-1.5 font-medium text-[var(--text-muted)]">
-                        {t("tool.sendMessage")}
-                      </div>
-                      <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono leading-relaxed text-[var(--text-secondary)]">
-                        {sendBody()}
-                      </pre>
-                    </div>
-                    <Show when={sendOutcome()}>
-                      <div>
-                        <div class="mb-1.5 font-medium text-[var(--text-muted)]">
-                          {t("tool.sendResult")}
+
+                    <Show when={patchText()}>
+                      {(patch) => (
+                        <div>
+                          <div class="mb-1.5 font-medium text-[var(--text-muted)]">
+                            {t("tool.arguments")}
+                          </div>
+                          <DiffPreview text={patch()} />
                         </div>
-                        <div
-                          class={`whitespace-pre-wrap break-words font-mono ${
-                            props.tool.status === "failure"
-                              ? "text-[var(--danger)]"
-                              : "text-[var(--text-secondary)]"
-                          }`}
-                        >
-                          {sendOutcome()}
-                        </div>
-                      </div>
+                      )}
                     </Show>
-                  </Show>
 
-                  <Show when={patchText()}>
-                    {(patch) => (
-                      <div>
-                        <div class="mb-1.5 font-medium text-[var(--text-muted)]">
-                          {t("tool.arguments")}
-                        </div>
-                        <DiffPreview text={patch()} />
-                      </div>
-                    )}
-                  </Show>
+                    <Show when={!sendTool() && !patchText() && !inlineArgs() && !skipDuplicateArgs() && formattedArgs()}>
+                      <ToolArgsBlock parsed={parsedArgs()} raw={formattedArgs()} />
+                    </Show>
 
-                  <Show when={!sendTool() && !patchText() && !skipDuplicateArgs() && formattedArgs()}>
-                    <ToolArgsBlock parsed={parsedArgs()} raw={formattedArgs()} />
-                  </Show>
+                    <Show when={sendTool() && rawOutput()}>
+                      <details>
+                        <summary class="cursor-pointer text-[var(--text-muted)]">{t("tool.output.raw")}</summary>
+                        <div class="mt-2"><ToolOutput toolName={props.tool.name} output={rawOutput()} /></div>
+                      </details>
+                    </Show>
+                    <Show when={!sendTool() && rawOutput()}>
+                      <ToolOutput
+                        toolName={props.tool.name}
+                        output={rawOutput()}
+                        argsObj={argsObj()}
+                        argumentsText={inlineArgs()}
+                        headline={headline()}
+                        diff={(text) => <DiffPreview text={text} />}
+                        onInspectSubagent={props.onInspectSubagent}
+                      />
+                    </Show>
 
-                  <Show when={sendTool() && rawOutput()}>
-                    <details>
-                      <summary class="cursor-pointer text-[var(--text-muted)]">{t("tool.output.raw")}</summary>
-                      <div class="mt-2"><ToolOutput toolName={props.tool.name} output={rawOutput()} /></div>
-                    </details>
-                  </Show>
-                  <Show when={!sendTool() && rawOutput()}>
-                    <ToolOutput
-                      toolName={props.tool.name}
-                      output={rawOutput()}
-                      argsObj={argsObj()}
-                      diff={(text) => <DiffPreview text={text} />}
-                      onInspectSubagent={props.onInspectSubagent}
-                    />
-                  </Show>
-
-                  <Show when={!sendTool() && !formattedArgs() && !rawOutput()}>
-                    <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
-                  </Show>
-                </>
-              }
-            >
-              <Show when={fileDiff()}>
-                {(diff) => <DiffPreview text={diff()} />}
+                    <Show when={!sendTool() && !formattedArgs() && !rawOutput()}>
+                      <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
+                    </Show>
+                  </>
+                }
+              >
+                <Show when={fileDiff()}>
+                  {(diff) => <DiffPreview text={diff()} />}
+                </Show>
+                <Show when={fileEditError()}>
+                  <ToolOutput toolName={props.tool.name} output={rawOutput()} />
+                </Show>
+                <Show when={!fileDiff() && !fileEditError()}>
+                  <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
+                </Show>
               </Show>
-              <Show when={fileEditError()}>
-                <ToolOutput toolName={props.tool.name} output={rawOutput()} />
-              </Show>
-              <Show when={!fileDiff() && !fileEditError()}>
-                <div class="text-[var(--text-muted)]">{t("tool.empty")}</div>
-              </Show>
-            </Show>
+          </div>
         </div>
       </div>
     </div>
@@ -1214,16 +872,11 @@ export function ToolGroup(props: {
     return key ? (toolOpenCache.get(key) ?? false) : false;
   };
   const [open, setOpen] = createSignal(initialOpen());
-  const [detailHidden, setDetailHidden] = createSignal(!initialOpen());
   let enteringGroup = false;
   for (const tool of props.tools) {
     if (toolEntrance(tool)) enteringGroup = true;
   }
   const entering = enteringGroup;
-  const motion: DetailMotion = {};
-  let rootRef: HTMLDivElement | undefined;
-  let detailRef: HTMLDivElement | undefined;
-  let headerRef: HTMLButtonElement | undefined;
   const latest = () => props.tools[props.tools.length - 1];
   const active = () =>
     props.tools.some((tool) => tool.status === "running" || tool.status === "pending");
@@ -1237,32 +890,19 @@ export function ToolGroup(props: {
     const args = parseArgsObject(tool.arguments);
     const name = toolDisplayName(tool.name, args);
     const line = extractHeadline(tool, classifyTool(tool.name), args);
-    return { text: line ? `${name} ${line}` : name, isPath: line === toolPath(args) };
+    const isPath = line === toolPath(args);
+    return { text: isPath ? line : line ? `${name} ${line}` : name, isPath };
   });
 
   function toggle(event: MouseEvent) {
+    prepareToggle(event.currentTarget as HTMLButtonElement, open());
     rememberToolOpen(groupKey(), !open());
-    toggleDetail(
-      rootRef,
-      detailRef,
-      headerRef,
-      motion,
-      detailHidden(),
-      open(),
-      actionDuration(event),
-      setOpen,
-      setDetailHidden,
-    );
+    setOpen(!open());
   }
 
   return (
-    <div
-      ref={rootRef}
-      data-tool-flip
-      class={`tool-step ${entering ? "tool-enter" : ""}`}
-    >
+    <div class={`tool-step ${entering ? "tool-enter" : ""}`}>
       <button
-        ref={headerRef}
         type="button"
         onClick={toggle}
         aria-expanded={open()}
@@ -1289,11 +929,13 @@ export function ToolGroup(props: {
         </ToolStepHeading>
       </button>
 
-      <div ref={detailRef} hidden={detailHidden()}>
-        <div class="tool-trace tool-step-nested">
-          <For each={props.tools}>
-            {(tool) => <ToolCard tool={tool} onInspectSubagent={props.onInspectSubagent} />}
-          </For>
+      <div class="accordion-grid tool-disclosure" data-open={open()} inert={!open()}>
+        <div class="accordion-inner min-w-0">
+          <div class="tool-trace tool-step-nested">
+            <For each={props.tools}>
+              {(tool) => <ToolCard tool={tool} onInspectSubagent={props.onInspectSubagent} />}
+            </For>
+          </div>
         </div>
       </div>
     </div>

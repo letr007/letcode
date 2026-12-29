@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, type JSX } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import { t } from "../i18n";
 import { copyText } from "../clipboard";
 import {
@@ -221,11 +221,11 @@ function ReadRows(props: { view: ReadView; showAll: boolean; onExpand: () => voi
   );
   return (
     <>
-      <div class="max-h-80 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1.5 font-mono leading-relaxed">
+      <div class="tool-read-code max-h-80 overflow-auto py-2 font-mono leading-relaxed">
         <For each={visible()}>
           {(line, index) => (
             <div class="flex min-w-max">
-              <span class="min-w-[6ch] shrink-0 select-none whitespace-nowrap px-1 text-right text-[var(--text-muted)]">
+              <span aria-hidden="true" class="tool-line-number shrink-0 select-none whitespace-nowrap text-right tabular-nums text-[var(--text-muted)]">
                 {props.view.startLine + index()}
               </span>
               <span data-testid="tool-read-line" class="whitespace-pre px-2 text-[var(--text-secondary)]">
@@ -260,24 +260,24 @@ function ReadRows(props: { view: ReadView; showAll: boolean; onExpand: () => voi
   );
 }
 
-function ReadViewBlock(props: { view: ReadView }) {
+function readRange(view: ReadView): string {
+  const end = view.endLine ?? view.startLine + (view.linesRead || splitLines(view.content).length) - 1;
+  if (end < view.startLine) return "";
+  return end === view.startLine
+    ? t("tool.read.single", { line: end })
+    : t("tool.read.summary", { range: `${view.startLine}–${end}` });
+}
+
+function ReadViewBlock(props: { view: ReadView; headline?: string | null }) {
   const [showAll, setShowAll] = createSignal(false);
-  const range = createMemo(() => {
-    const end = props.view.endLine ?? props.view.startLine + props.view.linesRead - 1;
-    return `${props.view.startLine}–${end}`;
-  });
   return (
     <div data-testid="tool-output-formatted">
-      <div class="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span class="min-w-0 font-mono text-[var(--text-secondary)]">
-          {props.view.path}
-        </span>
-        <span class="text-[var(--text-muted)]">
-          {props.view.linesRead > 0
-            ? t("tool.read.summary", { range: range(), lines: props.view.linesRead })
-            : t("tool.read.empty")}
-        </span>
-      </div>
+      <Show when={props.headline !== props.view.path}>
+        <div class="break-all px-3 pt-2 font-mono text-[var(--text-secondary)]">{props.view.path}</div>
+      </Show>
+      <Show when={!props.view.content}>
+        <div class="px-3 pt-2 text-[var(--text-muted)]">{t("tool.read.empty")}</div>
+      </Show>
       <ReadRows view={props.view} showAll={showAll()} onExpand={() => setShowAll(true)} />
     </div>
   );
@@ -1038,14 +1038,20 @@ export function ToolOutput(props: {
   toolName: string;
   output: string;
   argsObj?: Record<string, unknown> | null;
+  argumentsText?: string;
+  headline?: string | null;
   diff?: (text: string) => JSX.Element;
   onInspectSubagent?: (id: string) => void;
 }) {
-  const [mode, setMode] = createSignal<"formatted" | "raw">("formatted");
+  const [mode, setMode] = createSignal<"formatted" | "raw" | "args">("formatted");
   const [showFull, setShowFull] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
 
   const view = createMemo(() => parseToolOutput(props.toolName, props.output, props.argsObj));
+  const read = createMemo(() => {
+    const parsed = view();
+    return parsed?.kind === "read" ? parsed : null;
+  });
   const rawVisible = createMemo(() =>
     showFull() || props.output.length <= RAW_PREVIEW_LIMIT
       ? props.output
@@ -1062,73 +1068,73 @@ export function ToolOutput(props: {
     props.toolName;
     setMode("formatted");
     setShowFull(false);
+  });
+  createEffect(() => {
+    mode();
     setCopied(false);
   });
 
-  function copy() {
-    if (!props.output) return;
-    void copyText(props.output).then((copied) => {
-      if (!copied) return;
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    });
+  const activeMode = () => mode() === "args" && !props.argumentsText ? "formatted" : mode();
+  const copyValue = () => {
+    if (activeMode() === "args") return props.argumentsText;
+    if (activeMode() === "formatted") return read()?.content ?? props.output;
+    return props.output;
+  };
+  let resetCopy: number | undefined;
+  onCleanup(() => window.clearTimeout(resetCopy));
+
+  async function copy() {
+    const text = copyValue();
+    if (!text || !(await copyText(text)) || text !== copyValue()) return;
+    window.clearTimeout(resetCopy);
+    setCopied(true);
+    resetCopy = window.setTimeout(() => setCopied(false), 1600);
   }
 
   return (
-    <div data-testid="tool-output" class="min-w-0 text-meta">
-      <div class="mb-1 flex flex-wrap items-center justify-between gap-x-2 font-medium text-[var(--text-muted)]">
-        <div class="flex items-center gap-2">
-          <span>{t("tool.output")}</span>
-          <Show when={props.output.length > RAW_PREVIEW_LIMIT}>
-            <span class="font-mono">{formatBytes(props.output.length)}</span>
-          </Show>
-        </div>
-        <div class="flex flex-wrap items-center gap-x-1.5">
-          <Show when={view()}>
-            <div class="flex gap-1">
-              <button
-                type="button"
-                data-testid="tool-output-formatted-toggle"
-                aria-pressed={mode() === "formatted"}
-                onClick={() => setMode("formatted")}
-                class={`rounded px-1.5 py-0.5 transition ${
-                  mode() === "formatted"
-                    ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-                }`}
-              >
-                {t("tool.output.formatted")}
-              </button>
-              <button
-                type="button"
-                data-testid="tool-output-raw-toggle"
-                aria-pressed={mode() === "raw"}
-                onClick={() => setMode("raw")}
-                class={`rounded px-1.5 py-0.5 transition ${
-                  mode() === "raw"
-                    ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-                }`}
-              >
-                {t("tool.output.raw")}
-              </button>
-            </div>
-          </Show>
-          <button
-            type="button"
-            onClick={copy}
-            class={`press-scale rounded px-1.5 py-0.5 transition ${
-              copied()
-                ? "text-[var(--ok)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            {copied() ? t("messages.copied") : t("messages.copy")}
+    <div data-testid="tool-output" class="min-w-0 text-meta" classList={{ "tool-reader": !!read() }}>
+      <div class="tool-view-bar">
+        <Show when={view() || props.argumentsText} fallback={<span>{t("tool.output")}</span>}>
+          <button type="button" data-testid="tool-output-formatted-toggle"
+            aria-pressed={activeMode() === "formatted"} onClick={() => setMode("formatted")}>
+            {read() ? t("tool.read.content") : t("tool.output")}
           </button>
-        </div>
+          <Show when={props.argumentsText}>
+            <button type="button" aria-pressed={activeMode() === "args"} onClick={() => setMode("args")}>
+              {t("tool.arguments")}
+            </button>
+          </Show>
+          <Show when={view()}>
+            <button type="button" data-testid="tool-output-raw-toggle"
+              aria-pressed={activeMode() === "raw"} onClick={() => setMode("raw")}>
+              {t("tool.output.raw")}
+            </button>
+          </Show>
+        </Show>
+        <span class="tool-view-meta">
+          <Show when={activeMode() === "formatted" && read()} fallback={
+            activeMode() !== "args" && props.output.length > RAW_PREVIEW_LIMIT ? formatBytes(props.output.length) : ""
+          }>
+            {(file) => readRange(file())}
+          </Show>
+        </span>
+        <button type="button" class="tool-copy press-scale" disabled={!copyValue()} onClick={copy}
+          aria-label={copied() ? t("messages.copied") : t("messages.copy")} title={copied() ? t("messages.copied") : t("messages.copy")}>
+          <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" class="size-3.5">
+            <Show when={copied()} fallback={<>
+              <rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6" />
+              <path stroke-linecap="round" d="M3.5 10.8H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6.3A1.5 1.5 0 0 1 10.8 3v.5" />
+            </>}>
+              <path stroke="var(--ok)" stroke-linecap="round" stroke-linejoin="round" d="m3 8 3 3 7-7" />
+            </Show>
+          </svg>
+        </button>
       </div>
 
-      <Show when={mode() === "raw" || !view()}>
+      <Show when={activeMode() === "args"}>
+        <pre class="tool-args-json max-h-56 overflow-auto whitespace-pre-wrap break-words p-3 font-mono leading-relaxed text-[var(--text-secondary)]">{props.argumentsText}</pre>
+      </Show>
+      <Show when={activeMode() === "raw" || (activeMode() === "formatted" && !view())}>
         <Show
           when={rawAsDiff() && props.diff}
           fallback={
@@ -1153,11 +1159,11 @@ export function ToolOutput(props: {
         </Show>
       </Show>
 
-      <Show when={mode() === "formatted" && view()}>
+      <Show when={activeMode() === "formatted" && view()}>
         {(formatted) => (
           <Switch>
             <Match when={formatted().kind === "read"}>
-              <ReadViewBlock view={formatted() as ReadView} />
+              <ReadViewBlock view={formatted() as ReadView} headline={props.headline} />
             </Match>
             <Match when={formatted().kind === "media"}>
               <MediaViewBlock view={formatted() as MediaView} />

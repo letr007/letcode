@@ -3,7 +3,6 @@ import { setCommandOrigin } from "./components/commandOrigin";
 import { useModalExit } from "./components/useModalExit";
 import { AgentsModal } from "./components/AgentsModal";
 import { Composer, type ComposerRecall } from "./components/Composer";
-import { ChangeReview } from "./components/ChangeReview";
 import { HelpModal } from "./components/HelpModal";
 import { UsageModal } from "./components/UsageModal";
 import { HistoryTree } from "./components/HistoryTree";
@@ -403,9 +402,6 @@ export function App() {
             </div>
 
             <div class="flex shrink-0 items-center sm:gap-1">
-              <Show when={store.snapshot?.session.id} keyed>
-                <ChangeReview />
-              </Show>
               <Show when={store.childSessions.length > 0}>
                 <button
                   type="button"

@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import { useModalExit } from "./useModalExit";
+import { afterDisclosure } from "./heightMotion";
 import { useCommandGrow } from "./useCommandGrow";
 import { animatePanelSwitch, prefersReducedMotion, useNavIndicator } from "./useNavIndicator";
 import * as api from "../api";
@@ -222,6 +223,16 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
     const prev = stack[stack.length - 1];
     setNavStack(stack.slice(0, -1));
     setSelectedId(prev);
+  }
+
+  function bindContent(node: HTMLDivElement) {
+    contentRef = node;
+    const handleLayout = (event: Event) => {
+      setPinnedToBottom(false);
+      afterDisclosure(event.target as HTMLElement, handleContentScroll);
+    };
+    node.addEventListener("toolcard:layout", handleLayout);
+    onCleanup(() => node.removeEventListener("toolcard:layout", handleLayout));
   }
 
   function handleContentScroll() {
@@ -508,7 +519,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                 </For>
               </nav>
 
-              <div ref={contentRef} onScroll={handleContentScroll} class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div ref={bindContent} onScroll={handleContentScroll} class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
                 <Show when={error()}>
                   {(err) => (
                     <div class="anim-inline-in mb-3 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
@@ -525,13 +536,13 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                     </div>
                   }
                 >
-                  <div class="space-y-4" data-tool-flip-scope>
+                  <div class="space-y-4">
                     <Show
                       when={reviewerEntries()}
                       fallback={
                         <For each={filteredHistory().rows}>
                           {(message) => (
-                            <div data-tool-flip class="anim-fade-up space-y-3">
+                            <div class="anim-fade-up space-y-3">
                               <Show when={filteredHistory().summaries.get(message)}>
                                 {(summary) => (
                                   <HistoryTime summary={summary()} expanded={expandedTurns}>
@@ -570,7 +581,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                       {(entries) => (
                         <For each={entries()}>
                           {(entry, idx) => (
-                            <div data-tool-flip class="anim-fade-up space-y-3">
+                            <div class="anim-fade-up space-y-3">
                               <Show
                                 when={entry.kind === "review"}
                                 fallback={
@@ -616,7 +627,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                     </Show>
                     <For each={filteredActive().rows}>
                       {(step) => (
-                        <div data-tool-flip class="anim-fade-up space-y-3">
+                        <div class="anim-fade-up space-y-3">
                           <MessageReasoning
                             text={step.reasoning}
                             compactTitle={filteredActive().titles?.get(step)}

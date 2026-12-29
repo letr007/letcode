@@ -24,12 +24,7 @@
 }
 
 @container composer (max-width: 430px) {
-  .composer-permission-label {
-    display: none;
-  }
-}
-
-@container composer (max-width: 360px) {
+  .composer-permission-label,
   .composer-effort {
     display: none;
   }
@@ -69,11 +64,28 @@
   }
 
   .composer-toolbar {
-    padding: 0 9px 6px;
-    gap: 0;
+    padding: 0 6px 5px;
+    gap: 6px;
   }
 
   .composer-controls {
     gap: 0;
+  }
+
+  .composer-controls > [data-model-trigger] {
+    margin-right: auto;
+    justify-content: flex-start;
+  }
+
+  .composer-controls > [data-picker-trigger="permission"] {
+    background-clip: content-box;
+    padding: 5px;
+    border-radius: 50%;
+  }
+
+  .composer-submit > button {
+    border-radius: 50%;
+    background-clip: content-box;
+    padding: 4px;
   }
 }
