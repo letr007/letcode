@@ -25,6 +25,7 @@ pub(crate) enum SessionTaskStopOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionTask {
     pub id: String,
+    pub started_at_ms: u64,
     pub kind: SessionTaskKind,
     pub status: SessionTaskStatus,
     pub stop_id: Option<String>,
@@ -150,6 +151,7 @@ impl SessionTasks {
                     .unwrap_or_else(|| detail.clone());
                 let view = SessionTask {
                     id: task_id.clone(),
+                    started_at_ms: crate::projection::timing::now_ms(),
                     kind: SessionTaskKind::Shell,
                     status: SessionTaskStatus::Running,
                     stop_id: owner.as_ref().map(|_| task_id.clone()),
@@ -206,6 +208,7 @@ impl SessionTasks {
         let title = crate::session::redact::restore_session_text(session_id, title_raw);
         let view = SessionTask {
             id: event.call_id.clone(),
+            started_at_ms: crate::projection::timing::now_ms(),
             kind: SessionTaskKind::Subagent,
             status: SessionTaskStatus::Running,
             stop_id: None,

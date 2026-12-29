@@ -3746,6 +3746,7 @@ mod integration_tests {
             validation_effects: 0,
             failed_validation_effects: 0,
             validation_advisory_emitted: false,
+            waiting_ms: None,
         })
         .expect("turn finalized");
         drop(rec);

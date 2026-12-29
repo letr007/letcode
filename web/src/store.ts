@@ -39,6 +39,7 @@ import type {
   SettingsSnapshotView,
   TodoItemView,
   TokenUsageView,
+  TurnTiming,
   ConnectRemoteWorkspaceRequest,
   RemoteClientView,
   UpdateSettingsRequest,
@@ -309,6 +310,8 @@ function normalizeHistoryMessage(raw: HistoryMessageView): HistoryMessageView {
   return {
     id: raw.id,
     sequence: raw.sequence,
+    turn_row: raw.turn_row,
+    turn_timing: raw.turn_timing,
     role: raw.role,
     text: raw.text ?? "",
     selected_skills: raw.selected_skills,
@@ -371,7 +374,9 @@ function currentStepForTool(active: ActiveTurnView, eventSeq: number): ActiveTur
 
 let streamKeySeq = 0;
 
-function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, completed = false): void {
+type TurnFinishedPayload = { outcome: string; timing?: TurnTiming };
+
+function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, finish?: TurnFinishedPayload): void {
   const active = s.snapshot?.active_turn;
   if (!active || !Array.isArray(active.steps)) {
     return;
@@ -397,6 +402,9 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, comple
       arguments: tool.arguments ?? null,
       status: tool.status,
       output: tool.output.length > 0 ? tool.output : null,
+      ...(tool.started_at_ms != null && { started_at_ms: tool.started_at_ms }),
+      ...(tool.finished_at_ms != null && { finished_at_ms: tool.finished_at_ms }),
+      ...(tool.duration_ms != null && { duration_ms: tool.duration_ms }),
     }));
     if (existing) {
       for (const tool of tools) {
@@ -404,6 +412,10 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, comple
         if (!prior) existing.tools.push(tool);
         else if (prior.status === "pending" || prior.status === "running") {
           Object.assign(prior, tool, { arguments: tool.arguments ?? prior.arguments });
+        } else {
+          prior.started_at_ms ??= tool.started_at_ms;
+          prior.finished_at_ms ??= tool.finished_at_ms;
+          prior.duration_ms ??= tool.duration_ms;
         }
       }
     }
@@ -427,7 +439,25 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, comple
         : undefined;
     }
   });
-  if (completed && answer) {
+  if (finish?.timing) {
+    for (const message of turn) {
+      message.turn_timing = finish.timing;
+      if (finish.outcome === "completed") continue;
+      for (const tool of message.tools) {
+        if (tool.status !== "running" && tool.status !== "pending") continue;
+        tool.status = "cancelled";
+        if (tool.started_at_ms != null) tool.finished_at_ms ??= finish.timing.finished_at_ms ?? undefined;
+      }
+    }
+    if (!turn.length && finish.outcome !== "completed" && active.user_message_id) {
+      const user = s.messages.find((row) => row.role === "user" && row.id === active.user_message_id);
+      if (user) user.turn_timing = finish.timing;
+      else if (s.sessionTransition) {
+        s.sessionTransition.pendingUserTiming = { id: active.user_message_id, timing: finish.timing };
+      }
+    }
+  }
+  if (finish?.outcome === "completed" && answer) {
     for (const message of turn) {
       message.turn_row = message === answer ? { kind: "answer", text: lastMessage } : { kind: "process" };
     }
@@ -468,15 +498,18 @@ function resetOutputRate(): void {
   setStore("outputTokenRate", null);
 }
 
+type InteractionTiming = { turn_timing?: TurnTiming };
+
 function applyEnvelope(envelope: ServerEventEnvelope): void {
   switch (envelope.type) {
     case "turn_started": {
+      const p = envelope.payload as { timing?: TurnTiming };
       resetOutputRate();
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
           s.snapshot.session.status = "running";
-          s.snapshot.active_turn = { steps: [] };
+          s.snapshot.active_turn = { steps: [], timing: p?.timing };
           s.retryBanner = null;
         }),
       );
@@ -490,6 +523,8 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         text: string;
         selected_skills?: string[];
         attachments?: HistoryAttachmentView[];
+        previous_turn_timing?: TurnTiming;
+        next_turn_timing?: TurnTiming;
       };
       submissions.confirm(envelope, p.submission_id);
       pendingQueueEdits.delete(p.submission_id);
@@ -501,6 +536,13 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
               (item) => item.submission_id !== p.submission_id,
             );
           }
+          if (p.next_turn_timing && s.snapshot?.active_turn) {
+            commitActiveTurnToMessages(s, `turn-${envelope.seq}`, {
+              outcome: "completed",
+              timing: p.previous_turn_timing,
+            });
+            s.snapshot.active_turn = { steps: [], timing: p.next_turn_timing };
+          }
           const provisional = s.messages.findIndex((message) => message.id === p.submission_id);
           const recorded = id === p.submission_id ? undefined : s.messages.find((message) => message.id === id);
           const existing = recorded ?? s.messages[provisional];
@@ -511,9 +553,9 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             existing.selected_skills = p.selected_skills;
             existing.attachments = p.attachments ?? [];
           } else {
-            commitActiveTurnToMessages(s, `turn-${envelope.seq}`);
-            if (s.snapshot?.active_turn) {
-              s.snapshot.active_turn = { steps: [] };
+            if (!p.next_turn_timing) {
+              commitActiveTurnToMessages(s, `turn-${envelope.seq}`);
+              if (s.snapshot?.active_turn) s.snapshot.active_turn.steps = [];
             }
             s.messages.push({
               id,
@@ -526,6 +568,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
               tools: [],
             });
           }
+          if (s.snapshot?.active_turn) s.snapshot.active_turn.user_message_id = id;
         }),
       );
       break;
@@ -815,6 +858,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         name: string;
         summary: string;
         arguments?: string | null;
+        started_at_ms?: number;
       };
       setStore(
         produce((s) => {
@@ -827,6 +871,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
             existing.summary = p.summary;
             existing.arguments = p.arguments ?? null;
             existing.status = "running";
+            if (p.started_at_ms != null) existing.started_at_ms = p.started_at_ms;
           } else {
             const step = currentStepForTool(active, envelope.seq);
             step.tools.push({
@@ -834,6 +879,7 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
               name: p.name,
               summary: p.summary,
               arguments: p.arguments ?? null,
+              started_at_ms: p.started_at_ms,
               status: "running",
               output: "",
               live: true,
@@ -864,6 +910,8 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         summary: string;
         outcome: string;
         output?: string | null;
+        finished_at_ms?: number;
+        duration_ms?: number | null;
       };
       setStore(
         produce((s) => {
@@ -871,6 +919,8 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
           if (tool) {
             tool.summary = p.summary;
             tool.status = p.outcome;
+            if (p.finished_at_ms != null) tool.finished_at_ms = p.finished_at_ms;
+            if (p.duration_ms != null) tool.duration_ms = p.duration_ms;
             if (p.output && tool.output.length === 0) {
               tool.output = p.output;
             }
@@ -881,12 +931,13 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "tool_cancelled": {
-      const p = envelope.payload as { call_id: string; name: string };
+      const p = envelope.payload as { call_id: string; name: string; finished_at_ms?: number };
       setStore(
         produce((s) => {
           const tool = findActiveTool(s.snapshot?.active_turn, p.call_id);
           if (tool) {
             tool.status = "cancelled";
+            if (p.finished_at_ms != null) tool.finished_at_ms = p.finished_at_ms;
           }
         }),
       );
@@ -936,10 +987,11 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "permission_requested": {
-      const p = envelope.payload as PendingPermissionView;
+      const { turn_timing, ...p } = envelope.payload as PendingPermissionView & InteractionTiming;
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
+          if (turn_timing && s.snapshot.active_turn) s.snapshot.active_turn.timing = turn_timing;
           if (
             !s.snapshot.pending_permissions.some(
               (item) => item.request_id === p.request_id,
@@ -958,10 +1010,11 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "permission_resolved": {
-      const p = envelope.payload as { request_id: string };
+      const p = envelope.payload as { request_id: string } & InteractionTiming;
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
+          if (p.turn_timing && s.snapshot.active_turn) s.snapshot.active_turn.timing = p.turn_timing;
           s.snapshot.pending_permissions = s.snapshot.pending_permissions.filter(
             (item) => item.request_id !== p.request_id,
           );
@@ -971,10 +1024,11 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "question_requested": {
-      const p = envelope.payload as PendingQuestionView;
+      const { turn_timing, ...p } = envelope.payload as PendingQuestionView & InteractionTiming;
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
+          if (turn_timing && s.snapshot.active_turn) s.snapshot.active_turn.timing = turn_timing;
           if (
             !s.snapshot.pending_questions.some(
               (item) => item.request_id === p.request_id,
@@ -991,10 +1045,11 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "question_resolved": {
-      const p = envelope.payload as { request_id: string };
+      const p = envelope.payload as { request_id: string } & InteractionTiming;
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
+          if (p.turn_timing && s.snapshot.active_turn) s.snapshot.active_turn.timing = p.turn_timing;
           s.snapshot.pending_questions = s.snapshot.pending_questions.filter(
             (item) => item.request_id !== p.request_id,
           );
@@ -1203,10 +1258,10 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
 
     case "turn_finished": {
       resetOutputRate();
-      const p = envelope.payload as { outcome: string };
+      const p = envelope.payload as TurnFinishedPayload;
       setStore(
         produce((s) => {
-          commitActiveTurnToMessages(s, `turn-${envelope.seq}`, p.outcome === "completed");
+          commitActiveTurnToMessages(s, `turn-${envelope.seq}`, p);
           if (s.snapshot) {
             s.snapshot.session.status = "idle";
             s.snapshot.active_turn = null;
@@ -1531,7 +1586,7 @@ async function activateSessionSnapshot(
       s.compactionPreview = null;
     }),
   );
-  const cachedIds = new Set(store.messages.map((message) => message.id));
+  const cachedTimings = new Map(store.messages.map((message) => [message.id, message.turn_timing]));
   openEventStream(snapshotTarget(snapshot), snapshot.latest_seq);
 
   try {
@@ -1545,7 +1600,14 @@ async function activateSessionSnapshot(
           (history.messages ?? []).map((row) => [row.id, normalizeHistoryMessage(row)]),
         );
         for (const live of s.messages) {
-          if (!cachedIds.has(live.id)) messages.set(live.id, live);
+          if (!cachedTimings.has(live.id) || (live.turn_timing && !cachedTimings.get(live.id))) {
+            messages.set(live.id, live);
+          }
+        }
+        const pending = s.sessionTransition?.pendingUserTiming;
+        if (pending) {
+          const user = messages.get(pending.id);
+          if (user?.role === "user") user.turn_timing = pending.timing;
         }
         s.messages = [...messages.values()];
         s.nextBefore = history.next_before ?? null;

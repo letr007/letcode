@@ -955,13 +955,20 @@ impl TuiRuntime {
             SessionTransportEvent::QuestionRequested { request, id } => {
                 self.enqueue_interaction(
                     *id,
+                    None,
                     Prompt::Question(PendingQuestionState::new(request.clone(), None)),
                 );
             }
-            SessionTransportEvent::ChildQuestionRequested { request, id, .. } => {
+            SessionTransportEvent::ChildQuestionRequested {
+                child_session_id,
+                request,
+                id,
+                ..
+            } => {
                 let label = self.state.t("runtime.child_question");
                 self.enqueue_interaction(
                     *id,
+                    Some(child_session_id),
                     Prompt::Question(PendingQuestionState::new(request.clone(), Some(label))),
                 );
             }
@@ -969,6 +976,7 @@ impl TuiRuntime {
                 self.state.timeline.push_permission_request(event.clone());
                 self.enqueue_interaction(
                     *id,
+                    None,
                     Prompt::Permission(crate::frontend::tui::PermissionView::from_request(
                         event.clone(),
                     )),
@@ -990,6 +998,7 @@ impl TuiRuntime {
                 );
                 self.enqueue_interaction(
                     *id,
+                    Some(child_session_id),
                     Prompt::Permission(crate::frontend::tui::PermissionView::from_request(
                         event.clone(),
                     )),
@@ -2436,6 +2445,7 @@ impl TuiRuntime {
             InputAction::ClearSelection => {
                 self.state.text_selection = None;
                 self.state.selection_in_progress = false;
+                self.state.selection_last_mouse = None;
                 Ok(None)
             }
             InputAction::Quit => {
@@ -4089,6 +4099,9 @@ impl TuiRuntime {
                 }
             }
             Some(TranscriptClickTarget::OpenUrl(_)) => {}
+            Some(TranscriptClickTarget::TurnProcess(index)) if !activate_link => {
+                self.state.toggle_turn_process(index, Instant::now());
+            }
             Some(TranscriptClickTarget::ToolGroup(first)) if !activate_link => {
                 self.state.toggle_tool_group(&first, row);
             }
@@ -4100,6 +4113,7 @@ impl TuiRuntime {
             }
             Some(
                 TranscriptClickTarget::ToolGroup(_)
+                | TranscriptClickTarget::TurnProcess(_)
                 | TranscriptClickTarget::ToolCard(_)
                 | TranscriptClickTarget::ReasoningCard(_),
             )
@@ -4150,7 +4164,11 @@ impl TuiRuntime {
             self.state.text_selection = None;
             self.state.selection_in_progress = false;
             self.state.selection_dragged = false;
-            self.state.selection_last_mouse = None;
+            self.state.selection_last_mouse = self
+                .state
+                .transcript_render_cache
+                .folding()
+                .then_some((col, row));
         }
     }
 
@@ -4760,7 +4778,10 @@ pub async fn run_tui(
                 }
                 break;
             }
-            let deadline = if runtime.state.skin.panel.animating() || runtime.side.animating() {
+            let deadline = if runtime.state.skin.panel.animating()
+                || runtime.state.animating_turn_process()
+                || runtime.side.animating()
+            {
                 next_tick.min(frame_start + Duration::from_secs_f64(1.0 / 120.0))
             } else {
                 next_tick

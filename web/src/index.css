@@ -231,6 +231,61 @@
     margin-top: 1rem;
   }
 
+  .turn-time button {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    min-height: 1.625rem;
+    text-align: left;
+    border-radius: var(--radius-md);
+  }
+
+  .turn-time button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+    color: var(--text-secondary);
+  }
+
+  .turn-process-toggle[aria-expanded="true"] svg {
+    transform: rotate(90deg);
+  }
+
+  .turn-time-details:has(svg) {
+    justify-content: center;
+    min-width: 1.875rem;
+  }
+
+  .turn-time-tooltip {
+    --time-width: min(18rem, 100vw - 1rem);
+    position: fixed;
+    z-index: 80;
+    left: clamp(0.5rem, var(--time-left), 100vw - var(--time-width) - 0.5rem);
+    width: var(--time-width);
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.25rem 0.5rem;
+    padding: 0.625rem 0.75rem;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    pointer-events: none;
+  }
+
+  .turn-time-tooltip dd {
+    text-align: right;
+    color: var(--text-primary);
+  }
+
+  @media (pointer: coarse) {
+    .turn-time button {
+      min-height: 2.75rem;
+    }
+
+    .turn-time-details:has(svg) {
+      min-width: 2.75rem;
+    }
+  }
+
   .thread > * + .user-row {
     margin-top: 1.75rem;
   }

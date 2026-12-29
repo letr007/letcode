@@ -210,6 +210,7 @@ pub(crate) fn tool_is_active(tool: &ToolView) -> bool {
 /// Renderer-neutral compact summary for a contiguous tool group.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ToolGroupStats {
+    pub timing: crate::frontend::tui::timing::ToolTiming,
     pub call_count: usize,
     pub failed_count: usize,
     pub cancelled_count: usize,
@@ -272,6 +273,15 @@ pub fn render_tool_group_document(
                 translator.t("status.cancelled")
             ),
             style,
+        ));
+    }
+    if let Some(elapsed) = stats
+        .timing
+        .label(stats.failed_count > 0 || stats.cancelled_count > 0, false)
+    {
+        header_spans.push(SemanticSpan::decoration(
+            format!(" · {elapsed}"),
+            root_muted_style(theme),
         ));
     }
     document.push_semantic_line(SemanticLine {
@@ -543,12 +553,22 @@ fn render_tool_trace_line(
     if !status_suffix.is_empty() {
         spans.push(SemanticSpan::decoration(status_suffix, text_style));
     }
-    let mut line = SemanticLine {
-        spans,
+    if let Some(elapsed) = tool.duration_label() {
+        let suffix = format!(" · {elapsed}");
+        let reserved = display_width(&suffix);
+        if width >= reserved + display_width(&prefix) + 4 {
+            spans = clip_semantic_spans(spans, width - reserved);
+            spans.push(SemanticSpan::decoration(suffix, root_muted_style(theme)));
+            return SemanticLine {
+                spans,
+                boundary: Break::End,
+            };
+        }
+    }
+    SemanticLine {
+        spans: clip_semantic_spans(spans, text_budget),
         boundary: Break::End,
-    };
-    line.spans = clip_semantic_spans(line.spans, text_budget);
-    line
+    }
 }
 
 fn tool_trace_segments(tool: &ToolView, style: Style) -> Vec<SemanticSpan<Style>> {
@@ -702,7 +722,7 @@ fn render_generic_output_lines(
         .and_then(serde_json::Value::as_str)
     {
         return render_output_section(
-            "error",
+            &timed_title(tool, "error", width),
             error,
             theme.error_style().bg(theme.root_bg),
             theme,
@@ -720,8 +740,13 @@ fn render_generic_output_lines(
         return Vec::new();
     }
 
+    let title = if tool.status == ToolExecutionStatus::Failed {
+        timed_title(tool, "output", width)
+    } else {
+        "output".to_owned()
+    };
     render_output_section(
-        "output",
+        &title,
         &body,
         root_text_style(theme),
         theme,

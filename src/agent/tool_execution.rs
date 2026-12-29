@@ -172,6 +172,7 @@ impl PendingToolCall {
             call_id: record.call_id.clone(),
             name: record.tool_name.clone(),
             ok: output.ok,
+            duration_ms: record.duration.map(|elapsed| elapsed.as_millis() as u64),
             output,
         })
         .await?;

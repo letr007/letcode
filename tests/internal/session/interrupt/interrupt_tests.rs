@@ -14,7 +14,7 @@ fn assert_unfinished_call(event: TranscriptEvent, expected_id: &str) {
         recovery_events(&recorder).as_slice(),
         [
             (TranscriptEvent::ToolCallCancelled { call_id, name }, None),
-            (TranscriptEvent::TurnInterrupted { turn_id: Some(1) }, None)
+            (TranscriptEvent::TurnInterrupted { turn_id: Some(1), .. }, None)
         ] if call_id == expected_id && name == "agent__oracle"
     ));
 }
@@ -192,7 +192,7 @@ fn forked_turn_recovers_only_calls_pending_at_the_fork_point() {
         events.as_slice(),
         [
             (TranscriptEvent::ToolCallCancelled { call_id, .. }, Some(call_branch)),
-            (TranscriptEvent::TurnInterrupted { turn_id: Some(1) }, Some(turn_branch))
+            (TranscriptEvent::TurnInterrupted { turn_id: Some(1), .. }, Some(turn_branch))
         ] if call_id == "early" && call_branch == "child" && turn_branch == "child"
     ));
     drop(recorder);

@@ -664,7 +664,10 @@ fn prepare_resume_interrupts_orphaned_active_turn() {
     ));
     assert!(matches!(
         records.last().map(|record| &record.event),
-        Some(crate::event_store::TranscriptEvent::TurnInterrupted { turn_id: Some(7) })
+        Some(crate::event_store::TranscriptEvent::TurnInterrupted {
+            turn_id: Some(7),
+            ..
+        })
     ));
     assert!(
         crate::session::subagent::SubagentPool::child_sessions(&sessions_dir, &records)
@@ -890,7 +893,10 @@ fn resume_closes_an_inherited_turn_once_on_each_visible_branch() {
     assert_eq!(appended.len(), 2);
     assert!(appended.iter().all(|record| matches!(
         record.event,
-        TranscriptEvent::TurnInterrupted { turn_id: Some(1) }
+        TranscriptEvent::TurnInterrupted {
+            turn_id: Some(1),
+            ..
+        }
     )));
     assert!(
         appended
@@ -1026,7 +1032,10 @@ fn prepare_resume_repairs_orphaned_turn_on_selected_branch() {
     ));
     assert!(matches!(
         records.last().map(|record| &record.event),
-        Some(crate::event_store::TranscriptEvent::TurnInterrupted { turn_id: Some(8) })
+        Some(crate::event_store::TranscriptEvent::TurnInterrupted {
+            turn_id: Some(8),
+            ..
+        })
     ));
 }
 

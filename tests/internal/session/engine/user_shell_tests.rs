@@ -574,7 +574,7 @@ async fn interrupt_commits_completed_parallel_results_before_cancelling_pending_
                 TranscriptEvent::AssistantTurn(turn),
                 TranscriptEvent::ToolCallFinished { call_id: done, ok: true, output, .. },
                 TranscriptEvent::ToolCallCancelled { call_id: cancelled, .. },
-                TranscriptEvent::TurnInterrupted { turn_id: Some(1) }
+                TranscriptEvent::TurnInterrupted { turn_id: Some(1), .. }
             ] if turn.text().as_deref() == Some("checking")
                 && turn.calls().map(|call| call.call_id.as_str()).eq(["a", "b"])
                 && done == "b" && output.data.as_ref() == Some(&json!({"value": "ready"}))
@@ -674,7 +674,9 @@ async fn interrupt_during_delegation_approval_keeps_the_previous_denial() {
             TranscriptEvent::ToolCallCancelled {
                 call_id: cancelled, ..
             },
-            TranscriptEvent::TurnInterrupted { turn_id: Some(1) },
+            TranscriptEvent::TurnInterrupted {
+                turn_id: Some(1), ..
+            },
         ] = events.as_slice()
         else {
             panic!("unexpected delegation results: {events:?}");
@@ -1002,7 +1004,7 @@ async fn instruction_errors_preserve_input_and_each_turn_uses_one_snapshot() {
         }
 
         assert!(harness.transcript.lock().unwrap().records().iter().any(|record| {
-            matches!(record.event, TranscriptEvent::TurnInterrupted { turn_id: Some(1) })
+            matches!(record.event, TranscriptEvent::TurnInterrupted { turn_id: Some(1), .. })
         }));
         {
             let requests = harness.requests.lock().unwrap();

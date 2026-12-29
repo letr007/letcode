@@ -87,6 +87,9 @@ impl TuiRuntime {
                 event,
             );
         }
+        self.state
+            .active_timeline_mut()
+            .restore_live_timing(child.view.turn_timing, &child.view.tool_started_at_ms);
         self.child_subscription = Some(child);
         Ok(true)
     }

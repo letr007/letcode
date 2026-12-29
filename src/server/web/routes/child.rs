@@ -87,7 +87,11 @@ impl ChildStream {
                     "chunk": restore_child_text(&active.parent, &active.id, &delta.chunk)})
                 }
                 TurnFinished { .. } => break,
-                ToolPending(_) | ToolStarted(_) => {
+                ToolPending(_)
+                | ToolStarted(_)
+                | PermissionRequested { .. }
+                | QuestionRequested { .. }
+                | InteractionEnded { .. } => {
                     json!({"kind":"snapshot","active_turn":child_active_turn(child)})
                 }
                 TurnStarted

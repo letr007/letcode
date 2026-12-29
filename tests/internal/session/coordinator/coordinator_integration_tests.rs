@@ -614,6 +614,7 @@ fn undo_and_redo_follow_turn_and_shell_completion_boundaries_across_branches() {
             validation_effects: 0,
             failed_validation_effects: 0,
             validation_advisory_emitted: false,
+            waiting_ms: None,
         };
         recorder.record_turn_finalized(completed(1, 1, 1)).unwrap();
         finish_shell(&mut recorder, "late");

@@ -405,6 +405,13 @@ child = "Side conversations and subagent views cannot be opened together."
 unavailable = "This command is unavailable in a side conversation."
 busy = "Finish the pending interaction or draft on the side first."
 
+[timing]
+elapsed = "Elapsed"
+waited = "waited"
+process = "Show work"
+collapse = "Hide work"
+aborted = "aborted"
+
 [sidebar]
 title = "Session"
 model = "Model"

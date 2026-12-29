@@ -85,9 +85,10 @@ impl Runtime {
             })?;
         } else {
             let request = derive_interrupt_request(&self.transcript, &self.subagents)?;
-            record_interrupt_transcript(&self.transcript, &request).map_err(|error| {
-                anyhow!("failed to finalize the failed turn transcript: {error}")
-            })?;
+            crate::session::interrupt::record_interrupted_turn(&self.transcript, &request, true)
+                .map_err(|error| {
+                    anyhow!("failed to finalize the failed turn transcript: {error}")
+                })?;
         }
         Ok(())
     }

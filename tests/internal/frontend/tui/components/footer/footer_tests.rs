@@ -589,3 +589,22 @@ fn ripple_spinner_is_symmetric_and_driven_solely_by_frame() {
     let scanner = super::footer_spinner_cells(0, crate::frontend::tui::Theme::dark());
     assert_eq!(scanner.len(), 8);
 }
+
+#[test]
+fn footer_uses_the_phase_indicator_during_a_turn() {
+    use crate::session::{PermissionRequestEvent, SessionEvent};
+    let mut state = TuiState::default();
+    let theme = Theme::dark();
+    state.apply_event(SessionEvent::TurnStarted);
+    let view = FooterView::from(&state);
+    assert_eq!(
+        footer_status_spans(&view, theme),
+        super::scanner_frame_spans(view.animation_frame, theme)
+    );
+    state.apply_event(SessionEvent::PermissionRequested(
+        PermissionRequestEvent::new("call", "shell__exec", "check"),
+    ));
+    let waiting = footer_status_spans(&FooterView::from(&state), theme);
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].content, "▲");
+}

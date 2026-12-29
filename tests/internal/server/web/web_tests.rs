@@ -702,6 +702,7 @@ async fn sse_coalescing_order_replay_and_resync() {
     harness
         .event_tx
         .send(SessionTransportEvent::ToolFinished(ToolFinishedEvent {
+            duration_ms: None,
             call_id: "c1".to_string(),
             name: "shell__exec".to_string(),
             summary: "cargo test".to_string(),
@@ -809,6 +810,62 @@ async fn sse_coalescing_order_replay_and_resync() {
         .unwrap();
     assert!(text.starts_with("event: session_list"));
     assert!(text.contains("event: resync_required"));
+}
+
+#[tokio::test]
+async fn live_timing_matches_snapshot_during_approval_and_on_completion() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let (_, _, _, mut events) = h.bridge.replay_and_subscribe(None, None);
+    let (tx, _rx) = oneshot::channel();
+    let id = h.bridge.session_manager().test_permission(tx, false);
+    let next = |event| h.event_tx.send(event).unwrap();
+    next(SessionTransportEvent::TurnStarted);
+    next(SessionTransportEvent::PermissionRequested {
+        id,
+        event: PermissionRequestEvent::new("a", "fs__write", "write"),
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let mut start = None;
+        let mut waited = None;
+        loop {
+            let event = events.recv().await.unwrap();
+            let payload = &event.payload;
+            match event.event_type.as_str() {
+                "turn_started" => start = payload["timing"]["started_at_ms"].as_u64(),
+                "permission_requested" => {
+                    let snapshot = h.bridge.snapshot().active_turn.unwrap().timing.unwrap();
+                    assert_eq!(Some(snapshot.started_at_ms), start);
+                    assert!(snapshot.waiting_since_ms.is_some());
+                    assert_eq!(payload["turn_timing"], json!(snapshot));
+                    next(SessionTransportEvent::InteractionEnded {
+                        id,
+                        outcome: InteractionOutcome::Permission(PermissionResponse::AllowOnce),
+                    });
+                }
+                "permission_resolved" => {
+                    let timing = h.bridge.snapshot().active_turn.unwrap().timing.unwrap();
+                    assert!(timing.waiting_since_ms.is_none());
+                    assert_eq!(payload["turn_timing"], json!(timing));
+                    waited = Some(timing.waiting_ms);
+                    next(SessionTransportEvent::TurnFinished {
+                        outcome: TurnOutcome::Completed,
+                    });
+                }
+                "turn_finished" => {
+                    assert!(h.bridge.snapshot().active_turn.is_none());
+                    let timing = &payload["timing"];
+                    assert_eq!(timing["started_at_ms"].as_u64(), start);
+                    assert_eq!(timing["waiting_ms"].as_u64(), waited);
+                    assert!(timing["finished_at_ms"].as_u64().unwrap() >= start.unwrap());
+                    assert_eq!(timing["outcome"], "completed");
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -1257,6 +1314,135 @@ async fn web_push_persists_vapid_and_prunes_410_subscription() {
 }
 
 #[test]
+fn history_timing_follows_the_recorded_turn_and_tool_boundaries() {
+    let mut records = Vec::new();
+    let mut push = |timestamp_ms, event| {
+        records.push(TranscriptRecord {
+            session_id: "time".into(),
+            sequence: records.len() as u64 + 1,
+            timestamp_ms,
+            context_branch_id: None,
+            event,
+        })
+    };
+    let start =
+        |turn_id| TranscriptEvent::TurnStarted(crate::event_store::TurnStartedEvent { turn_id });
+    push(
+        100,
+        TranscriptEvent::UserMessage {
+            content: "first".into(),
+        },
+    );
+    push(200, start(1));
+    push(
+        400,
+        TranscriptEvent::ToolCallStarted {
+            call_id: "c1".into(),
+            name: "fs__read".into(),
+            args: json!({}),
+        },
+    );
+    push(
+        600,
+        TranscriptEvent::AssistantTurn(TranscriptAssistantTurn {
+            parts: vec![crate::projection::protocol_frames::AssistantPart::ToolCall(
+                HistoryToolCall {
+                    call_id: "c1".into(),
+                    name: "fs__read".into(),
+                    arguments_json: "{}".into(),
+                },
+            )],
+        }),
+    );
+    push(
+        900,
+        TranscriptEvent::ToolCallFinished {
+            call_id: "c1".into(),
+            name: "fs__read".into(),
+            ok: true,
+            output: crate::event_store::ToolResult::ok("fs__read", json!({})),
+        },
+    );
+    push(
+        1400,
+        TranscriptEvent::AssistantMessage {
+            content: "done".into(),
+        },
+    );
+    push(
+        1500,
+        TranscriptEvent::TurnFinalized(crate::event_store::TurnFinalizedEvent {
+            turn_id: 1,
+            outcome: "completed".into(),
+            waiting_ms: Some(100),
+            tool_call_count: 1,
+            continuation_count: 0,
+            write_effects: 0,
+            validation_effects: 0,
+            failed_validation_effects: 0,
+            validation_advisory_emitted: false,
+        }),
+    );
+    push(
+        2000,
+        TranscriptEvent::UserMessage {
+            content: "second".into(),
+        },
+    );
+    push(2100, start(2));
+    push(
+        2300,
+        TranscriptEvent::TurnInterrupted {
+            turn_id: Some(2),
+            waiting_ms: Some(0),
+            failed: true,
+        },
+    );
+    push(3000, start(3));
+    push(
+        3300,
+        TranscriptEvent::ToolCallStarted {
+            call_id: "c1".into(),
+            name: "fs__read".into(),
+            args: json!({}),
+        },
+    );
+    push(
+        3_603_300,
+        TranscriptEvent::ToolCallCancelled {
+            call_id: "c1".into(),
+            name: "fs__read".into(),
+        },
+    );
+    push(
+        3_603_300,
+        TranscriptEvent::TurnInterrupted {
+            turn_id: Some(3),
+            waiting_ms: None,
+            failed: false,
+        },
+    );
+    let messages = project_history_messages(&records);
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages[4].tools[0].status, "cancelled");
+    assert_eq!(messages[4].tools[0].finished_at_ms, None);
+    assert!(messages[4].turn_timing.is_none());
+    assert!(messages[0].turn_timing.is_none());
+    assert_eq!(messages[1].tools[0].status, "success");
+    assert_eq!(messages[1].tools[0].started_at_ms, Some(400));
+    assert_eq!(messages[1].tools[0].finished_at_ms, Some(900));
+    assert_eq!(messages[1].turn_timing, messages[2].turn_timing);
+    let first = messages[2].turn_timing.unwrap();
+    assert_eq!(
+        (first.started_at_ms, first.finished_at_ms, first.waiting_ms),
+        (200, Some(1500), 100)
+    );
+    let second = messages[3].turn_timing.unwrap();
+    assert_eq!(second.outcome, Some(TurnOutcome::Failed));
+    assert_eq!(second.elapsed_ms(0), 200);
+}
+
+#[test]
 fn history_projection_combines_assistant_turns_and_tools() {
     use crate::projection::protocol_frames::AssistantPart;
     let mut records = vec![
@@ -1367,6 +1553,7 @@ fn history_projection_combines_assistant_turns_and_tools() {
             validation_effects: 0,
             failed_validation_effects: 0,
             validation_advisory_emitted: false,
+            waiting_ms: None,
         }),
         ..records[0].clone()
     });
@@ -2552,6 +2739,7 @@ async fn active_turn_preserves_interleaved_reasoning_text_and_tools_order() {
     h.event_tx
         .send(SessionTransportEvent::ToolFinished(
             crate::session::ToolFinishedEvent {
+                duration_ms: Some(1),
                 call_id: "c1".to_string(),
                 name: "shell__exec".to_string(),
                 summary: "ok".to_string(),
@@ -2600,7 +2788,15 @@ async fn active_turn_preserves_interleaved_reasoning_text_and_tools_order() {
         .json()
         .await
         .unwrap();
+    let start = state["active_turn"]["timing"]["started_at_ms"]
+        .as_u64()
+        .unwrap();
+    assert!(start > 0);
     let steps = state["active_turn"]["steps"].as_array().unwrap();
+    let tool = &steps[0]["tools"][0];
+    assert_eq!(tool["duration_ms"], 1);
+    assert!(tool["started_at_ms"].as_u64().unwrap() >= start);
+    assert!(tool["finished_at_ms"].as_u64().unwrap() >= tool["started_at_ms"].as_u64().unwrap());
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0]["reasoning"], "think 1");
     assert_eq!(steps[0]["reasoning_done"], true);

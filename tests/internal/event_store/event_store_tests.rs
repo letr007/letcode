@@ -674,6 +674,7 @@ fn turn_boundaries_update_the_active_turn_only_after_sync() {
         validation_effects: 0,
         failed_validation_effects: 0,
         validation_advisory_emitted: false,
+        waiting_ms: None,
     };
     assert!(recorder.record_turn_finalized(finish).is_err());
     assert_eq!(recorder.active_turn_id().unwrap(), Some(1));
@@ -882,7 +883,14 @@ mod restoration {
                         },
                         None,
                     ),
-                    (TranscriptEvent::TurnInterrupted { turn_id: Some(1) }, None),
+                    (
+                        TranscriptEvent::TurnInterrupted {
+                            turn_id: Some(1),
+                            waiting_ms: None,
+                            failed: false,
+                        },
+                        None,
+                    ),
                 ]
             };
             assert!(recorder.append_transaction(interruption()).is_err());
@@ -932,7 +940,7 @@ mod restoration {
             assert_eq!(reopened.active_turn_id().unwrap(), None);
             assert!(matches!(&reopened.records()[before_records.len()..], [
                 TranscriptRecord { event: TranscriptEvent::ToolCallCancelled { call_id, .. }, .. },
-                TranscriptRecord { event: TranscriptEvent::TurnInterrupted { turn_id: Some(1) }, .. }
+                TranscriptRecord { event: TranscriptEvent::TurnInterrupted { turn_id: Some(1), .. }, .. }
             ] if call_id == "call-1"));
             reopened.record_session_title("continued").unwrap();
             assert_eq!(reopened.sequence(), before_sequence + 3);
@@ -1054,6 +1062,7 @@ mod restoration {
                         validation_effects: 0,
                         failed_validation_effects: 0,
                         validation_advisory_emitted: true,
+                        waiting_ms: None,
                     }),
                 },
             ];
@@ -1262,6 +1271,7 @@ mod restoration {
                     validation_effects: 0,
                     failed_validation_effects: 0,
                     validation_advisory_emitted: false,
+                    waiting_ms: None,
                 })
                 .expect("finish root turn");
             let root_base = recorder.sequence();
@@ -1445,6 +1455,7 @@ mod restoration {
                     validation_effects: 0,
                     failed_validation_effects: 0,
                     validation_advisory_emitted: false,
+                    waiting_ms: None,
                 })
                 .expect("finalization append");
 
@@ -1557,7 +1568,11 @@ mod restoration {
                     sequence: 2,
                     timestamp_ms: 1,
                     context_branch_id: None,
-                    event: TranscriptEvent::TurnInterrupted { turn_id: Some(1) },
+                    event: TranscriptEvent::TurnInterrupted {
+                        turn_id: Some(1),
+                        waiting_ms: None,
+                        failed: false,
+                    },
                 },
             ];
 
@@ -1684,7 +1699,11 @@ mod restoration {
                     sequence: 4,
                     timestamp_ms: 3,
                     context_branch_id: None,
-                    event: TranscriptEvent::TurnInterrupted { turn_id: Some(1) },
+                    event: TranscriptEvent::TurnInterrupted {
+                        turn_id: Some(1),
+                        waiting_ms: None,
+                        failed: false,
+                    },
                 },
             ];
 
@@ -2570,6 +2589,7 @@ fn restore_max_turn_id_uses_all_turn_audit_events() {
                 validation_effects: 1,
                 failed_validation_effects: 0,
                 validation_advisory_emitted: false,
+                waiting_ms: None,
             }),
         },
     ];

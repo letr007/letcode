@@ -146,6 +146,7 @@ impl<'a> Feedback<'a> {
                     call.call_id,
                     call.name,
                     output.ok,
+                    None,
                     output,
                 )))?;
             }
@@ -309,6 +310,7 @@ fn committed_detail(session_id: Option<&str>, event: &AgentEvent) -> Option<Sess
             call_id,
             name,
             ok,
+            duration_ms,
             output,
         } => {
             let mut output = output.clone();
@@ -324,6 +326,7 @@ fn committed_detail(session_id: Option<&str>, event: &AgentEvent) -> Option<Sess
                 call_id.clone(),
                 name.clone(),
                 *ok,
+                *duration_ms,
                 output,
             ))
         }

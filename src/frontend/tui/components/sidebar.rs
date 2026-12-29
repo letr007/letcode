@@ -350,11 +350,21 @@ fn draw_sidebar(
             Span::styled(format!("  {task_count}"), label_style),
         ]));
         let content_width = inner.width.saturating_sub(2) as usize;
+        let now = crate::projection::timing::now_ms();
         for subagent in active_subagents.iter() {
             let label = subagent.title.as_deref().unwrap_or(&subagent.task);
+            let elapsed = subagent
+                .started_at_ms
+                .map(|start| {
+                    format!(
+                        "{}  ",
+                        format_elapsed(std::time::Duration::from_millis(now.saturating_sub(start)))
+                    )
+                })
+                .unwrap_or_default();
             lines.push(Line::from(Span::styled(
                 truncate_middle(
-                    &format!("◇ {}  {label}", subagent.agent_name),
+                    &format!("◇ {elapsed}{}  {label}", subagent.agent_name),
                     content_width,
                 ),
                 value_style,

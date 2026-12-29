@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+use crate::projection::timing::{TurnTiming, now_ms};
 
 use indexmap::{IndexMap, IndexSet};
 use serde_json::{Value, json};
@@ -292,6 +294,26 @@ impl BridgeState {
         }
     }
 
+    fn push_interaction_event(&mut self, event_type: &str, mut payload: Value) {
+        if let Some(timing) = self
+            .active_turn
+            .as_mut()
+            .and_then(|turn| turn.timing.as_mut())
+        {
+            let waiting = self
+                .pending_permissions
+                .iter()
+                .any(|p| p.child_session_id.is_none())
+                || self
+                    .pending_questions
+                    .iter()
+                    .any(|q| q.child_session_id.is_none());
+            timing.set_waiting(waiting, now_ms());
+            payload["turn_timing"] = json!(timing);
+        }
+        self.push_event(event_type, payload);
+    }
+
     fn finish_permission(&mut self, id: InteractionId, decision: &str) {
         let request_id = format!("perm-{id}");
         let Some(index) = self
@@ -302,7 +324,7 @@ impl BridgeState {
             return;
         };
         let view = self.pending_permissions.remove(index);
-        self.push_event(
+        self.push_interaction_event(
             "permission_resolved",
             json!({
                 "request_id": request_id,
@@ -323,7 +345,7 @@ impl BridgeState {
             return false;
         };
         self.pending_questions.remove(index);
-        self.push_event(
+        self.push_interaction_event(
             "question_resolved",
             json!({
                 "request_id": request_id,
@@ -339,7 +361,7 @@ impl BridgeState {
         let envelope = Arc::new(ServerEventEnvelope {
             instance_id: self.instance_id.clone(),
             seq,
-            ts_ms: now_unix_ms(),
+            ts_ms: now_ms(),
             session_id: self.session.id.clone(),
             event_type: event_type.to_string(),
             payload,
@@ -1213,8 +1235,12 @@ impl ServerBridge {
             SessionTransportEvent::TurnStarted => {
                 let mut state = self.state.write().expect("bridge state lock poisoned");
                 state.session.status = SessionRunStatus::Running;
-                state.active_turn = Some(ActiveTurnView::default());
-                state.push_event("turn_started", json!({}));
+                let timing = TurnTiming::new(now_ms());
+                state.active_turn = Some(ActiveTurnView {
+                    timing: Some(timing),
+                    ..Default::default()
+                });
+                state.push_event("turn_started", json!({ "timing": timing }));
             }
             SessionTransportEvent::UserMessage(ev) => {
                 let attachments = ev
@@ -1227,6 +1253,22 @@ impl ServerBridge {
                 state
                     .queued_prompts
                     .retain(|item| item.submission_id != ev.submission_id);
+                let mut previous = None;
+                let mut next = None;
+                if !ev.queued
+                    && let Some(turn) = &mut state.active_turn
+                {
+                    if let Some(handoff) = ev.handoff {
+                        previous = turn.timing.take().map(|mut timing| {
+                            timing.finish(TurnOutcome::Completed, handoff.finished_at_ms);
+                            timing
+                        });
+                        next = Some(TurnTiming::new(handoff.started_at_ms));
+                        turn.timing = next;
+                        turn.steps.clear();
+                    }
+                    turn.user_message_id.clone_from(&ev.message_id);
+                }
                 let projected = state.projected_user_submissions.remove(&ev.submission_id);
                 if !projected || ev.message_id.is_some() {
                     state.push_event(
@@ -1238,6 +1280,8 @@ impl ServerBridge {
                             "selected_skills": ev.content.selected_skills,
                             "attachments": attachments,
                             "queued": ev.queued,
+                            "previous_turn_timing": previous,
+                            "next_turn_timing": next,
                         }),
                     );
                 }
@@ -1448,6 +1492,9 @@ impl ServerBridge {
                     }
                     let step = current_step_for_tool_mut(active, event_seq);
                     step.tools.push(ActiveToolView {
+                        started_at_ms: None,
+                        finished_at_ms: None,
+                        duration_ms: None,
                         call_id: ev.call_id.clone(),
                         name: ev.name.clone(),
                         summary: ev.name.clone(),
@@ -1474,7 +1521,9 @@ impl ServerBridge {
                 let active = state
                     .active_turn
                     .get_or_insert_with(ActiveTurnView::default);
+                let started_at_ms = now_ms();
                 if let Some(tool) = find_active_tool_mut(active, &ev.call_id) {
+                    tool.started_at_ms = Some(started_at_ms);
                     tool.name = ev.name.clone();
                     tool.summary = summary.clone();
                     tool.arguments = arguments.clone();
@@ -1482,6 +1531,9 @@ impl ServerBridge {
                 } else {
                     let step = current_step_for_tool_mut(active, event_seq);
                     step.tools.push(ActiveToolView {
+                        started_at_ms: Some(started_at_ms),
+                        finished_at_ms: None,
+                        duration_ms: None,
                         call_id: ev.call_id.clone(),
                         name: ev.name.clone(),
                         summary: summary.clone(),
@@ -1493,6 +1545,7 @@ impl ServerBridge {
                 state.push_event(
                     "tool_started",
                     json!({
+                        "started_at_ms": started_at_ms,
                         "call_id": ev.call_id,
                         "name": ev.name,
                         "summary": summary,
@@ -1501,6 +1554,7 @@ impl ServerBridge {
                 );
             }
             SessionTransportEvent::ToolFinished(ev) => {
+                let finished_at_ms = now_ms();
                 let outcome = match ev.outcome {
                     ToolOutcome::Success => "success",
                     ToolOutcome::Failure => "failure",
@@ -1516,6 +1570,8 @@ impl ServerBridge {
                 if let Some(active) = state.active_turn.as_mut()
                     && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
                 {
+                    tool.duration_ms = ev.duration_ms;
+                    tool.finished_at_ms = Some(finished_at_ms);
                     tool.summary = summary.clone();
                     tool.status = outcome.to_string();
                     if let Some(output) = &output
@@ -1527,6 +1583,8 @@ impl ServerBridge {
                 state.push_event(
                     "tool_finished",
                     json!({
+                        "finished_at_ms": finished_at_ms,
+                        "duration_ms": ev.duration_ms,
                         "call_id": ev.call_id,
                         "name": ev.name,
                         "summary": summary,
@@ -1536,15 +1594,17 @@ impl ServerBridge {
                 );
             }
             SessionTransportEvent::ToolCancelled(ev) => {
+                let finished_at_ms = now_ms();
                 let mut state = self.state.write().expect("bridge state lock poisoned");
                 if let Some(active) = state.active_turn.as_mut()
                     && let Some(tool) = find_active_tool_mut(active, &ev.call_id)
                 {
+                    tool.finished_at_ms = Some(finished_at_ms);
                     tool.status = "cancelled".to_string();
                 }
                 state.push_event(
                     "tool_cancelled",
-                    json!({ "call_id": ev.call_id, "name": ev.name }),
+                    json!({ "call_id": ev.call_id, "name": ev.name, "finished_at_ms": finished_at_ms }),
                 );
             }
             SessionTransportEvent::QueueChanged(queue) => {
@@ -2112,8 +2172,14 @@ impl ServerBridge {
                 let (workspace_name, session_id) = {
                     let mut state = self.state.write().expect("bridge state lock poisoned");
                     state.session.status = SessionRunStatus::Idle;
-                    state.active_turn = None;
-                    state.push_event("turn_finished", json!({ "outcome": outcome_str }));
+                    let mut timing = state.active_turn.take().and_then(|turn| turn.timing);
+                    if let Some(timing) = &mut timing {
+                        timing.finish(outcome, now_ms());
+                    }
+                    state.push_event(
+                        "turn_finished",
+                        json!({ "outcome": outcome_str, "timing": timing }),
+                    );
                     (state.workspace_name.clone(), state.session.id.clone())
                 };
                 if self.active_sse_clients.load(Ordering::Acquire) == 0 {
@@ -2183,7 +2249,7 @@ impl ServerBridge {
             let mut state = self.state.write().expect("bridge state lock poisoned");
             let payload = serde_json::to_value(&view).unwrap();
             state.pending_permissions.push(view);
-            state.push_event("permission_requested", payload);
+            state.push_interaction_event("permission_requested", payload);
             (state.workspace_name.clone(), state.session.id.clone())
         };
 
@@ -2246,7 +2312,7 @@ impl ServerBridge {
             let mut state = self.state.write().expect("bridge state lock poisoned");
             let payload = serde_json::to_value(&view).unwrap();
             state.pending_questions.push(view);
-            state.push_event("question_requested", payload);
+            state.push_interaction_event("question_requested", payload);
             (state.workspace_name.clone(), state.session.id.clone())
         };
 
@@ -2639,13 +2705,6 @@ fn parse_reasoning_effort(raw: &str) -> Option<ModelReasoningEffort> {
         "persistent" => Some(ModelReasoningEffort::Custom("persistent".into())),
         _ => None,
     }
-}
-
-fn now_unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }
 
 pub(crate) fn read_workspace_git_branch(workspace_dir: &std::path::Path) -> Option<String> {

@@ -15,6 +15,7 @@ export interface SessionMetaView {
 export interface SessionTransition {
   kind: "create" | "switch" | "close";
   sessionId?: string;
+  pendingUserTiming?: { id: string; timing: TurnTiming };
 }
 
 export interface RetryState {
@@ -78,6 +79,9 @@ export interface SettingsSnapshotView {
 
 export interface ActiveToolView {
   call_id: string;
+  started_at_ms?: number;
+  finished_at_ms?: number;
+  duration_ms?: number;
   name: string;
   summary: string;
   arguments?: string | null;
@@ -98,8 +102,18 @@ export interface ActiveTurnStepView {
   tools: ActiveToolView[];
 }
 
+export interface TurnTiming {
+  started_at_ms: number;
+  finished_at_ms?: number | null;
+  waiting_ms: number;
+  waiting_since_ms?: number | null;
+  outcome?: "completed" | "failed" | "interrupted" | "aborted" | null;
+}
+
 export interface ActiveTurnView {
   steps: ActiveTurnStepView[];
+  timing?: TurnTiming;
+  user_message_id?: string;
 }
 
 export type ShellStatus = "running" | "finished" | "cancelled" | "error";
@@ -135,6 +149,7 @@ export interface QueuedPromptView {
 
 export interface RunningTaskView {
   id: string;
+  started_at_ms?: number;
   kind: "subagent" | "shell";
   status: "running" | "stopping";
   stop_id?: string;
@@ -405,6 +420,9 @@ export interface HistoryAttachmentView {
 
 export interface HistoryToolView {
   call_id: string;
+  started_at_ms?: number;
+  finished_at_ms?: number;
+  duration_ms?: number;
   name: string;
   summary: string;
   arguments?: string | null;
@@ -422,6 +440,7 @@ export interface SubagentResultView {
 }
 
 export interface HistoryMessageView {
+  turn_timing?: TurnTiming;
   turn_row?: { kind: "process" } | { kind: "answer"; text?: string };
   sequence?: number;
   event_seq?: number;

@@ -404,6 +404,7 @@ fn transcript_cards_use_right_pad_without_narrowing_ordinary_assistant() {
     let long_text = "x".repeat(width);
     let cards = [
         TimelineItem::Tool(ToolView {
+            timing: Default::default(),
             call_id: "call-tool".into(),
             name: "shell__exec".into(),
             summary: "run command".into(),
@@ -831,6 +832,7 @@ fn compact_tools_render_fixed_header_above_latest_call() {
         name: "fs__read".into(),
         summary: "read first".into(),
         outcome: ToolOutcome::Failure,
+        duration_ms: None,
         output: None,
     }));
     let mut second = ToolStartedEvent::new("call-2", "fs__read", "read second");
@@ -892,6 +894,7 @@ fn compact_tool_cache_refreshes_when_an_earlier_call_finishes() {
         name: "fs__read".into(),
         summary: "read second".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: None,
     }));
 
@@ -908,6 +911,7 @@ fn compact_tool_cache_refreshes_when_an_earlier_call_finishes() {
         name: "fs__read".into(),
         summary: "read first".into(),
         outcome: ToolOutcome::Failure,
+        duration_ms: None,
         output: None,
     }));
     cached_transcript_row_count_with_reflow(&mut state, Theme::dark(), 80);
@@ -993,6 +997,7 @@ fn compact_tools_render_background_subagents_as_detailed_cards() {
         name: "agent__explore".into(),
         summary: "background run started".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             json!({
                 "data": {
@@ -1019,6 +1024,7 @@ fn compact_tools_render_background_subagents_as_detailed_cards() {
         "{active}"
     );
     assert!(active.contains("/child child-1"), "{active}");
+    assert!(active.contains("explorer · 0s"), "{active}");
     assert!(!active.contains("Tools ·"), "{active}");
 
     let compact_active = transcript_lines(&state, Theme::dark(), 80)
@@ -1040,6 +1046,7 @@ fn compact_tools_render_background_subagents_as_detailed_cards() {
         name: "agent__explore".into(),
         summary: "background run completed".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             json!({
                 "data": {
@@ -1082,6 +1089,7 @@ fn compact_tools_keep_subagent_cards_between_ordinary_tool_groups() {
             name: "fs__read".into(),
             summary: "read file".into(),
             outcome: ToolOutcome::Success,
+            duration_ms: None,
             output: None,
         }));
         if call_id == "call-1" {
@@ -1094,6 +1102,7 @@ fn compact_tools_keep_subagent_cards_between_ordinary_tool_groups() {
                 name: "agent__explore".into(),
                 summary: "inspection completed".into(),
                 outcome: ToolOutcome::Success,
+                duration_ms: None,
                 output: Some(
                     json!({
                         "data": {
@@ -1140,6 +1149,7 @@ fn compact_tools_render_subagent_control_calls_like_detailed_mode() {
         name: "agent__status".into(),
         summary: "subagent completed".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(json!({"data": {"run_id": "run-1", "active": false}}).to_string()),
     }));
 
@@ -1306,6 +1316,8 @@ fn result_mode_shows_compact_work_until_each_turn_has_a_final_reply() {
     state.set_display_mode(DisplayMode::Result);
     let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 96, 30);
     let start = std::time::Instant::now();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.apply_event(SessionEvent::TurnStarted);
     state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new(
         "Check status",
     )));
@@ -1330,6 +1342,7 @@ fn result_mode_shows_compact_work_until_each_turn_has_a_final_reply() {
         name: "fs__read".into(),
         summary: "fs__read Cargo.toml".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some("{}".into()),
     }));
     let working = draw(&mut state);
@@ -1374,6 +1387,68 @@ fn result_mode_shows_compact_work_until_each_turn_has_a_final_reply() {
     ] {
         assert!(!done.contains(value), "{done}");
     }
+    let mut lines = done.lines();
+    assert!(lines.any(|line| line.contains("Check status")), "{done}");
+    let summary_line = lines.find(|line| line.contains("Show work")).unwrap();
+    assert!(summary_line.trim_start().starts_with('▸'), "{done}");
+    assert!(lines.next().unwrap().contains("All good."), "{done}");
+    let summary = state
+        .timeline
+        .items()
+        .iter()
+        .position(|item| matches!(item, TimelineItem::TurnSummary(_)))
+        .unwrap();
+    let row = state.transcript_render_cache.row_starts()[summary] as u16;
+    assert_eq!(
+        state.transcript_click_target(4, row),
+        Some(crate::frontend::tui::state::TranscriptClickTarget::TurnProcess(summary))
+    );
+    let now = std::time::Instant::now();
+    let duration = crate::frontend::tui::skin::panel::DURATION;
+    state.toggle_turn_process(summary, now);
+    let initial = draw(&mut state);
+    assert!(!initial.contains("Reading files."), "{initial}");
+    state.begin_live_presentations(now + duration / 2);
+    let midway = draw(&mut state);
+    assert!(
+        midway.contains("Cargo.toml") && !midway.contains("Inspecting"),
+        "{midway}"
+    );
+    let rebuilds = state.transcript_render_cache.row_count_rebuilds;
+    state.begin_live_presentations(now + duration);
+    let open = draw(&mut state);
+    assert_eq!(state.transcript_render_cache.row_count_rebuilds, rebuilds);
+    let summary_line = open
+        .lines()
+        .find(|line| line.contains("Hide work"))
+        .unwrap();
+    assert!(summary_line.trim_start().starts_with('▴'), "{open}");
+    for value in [
+        "Inspecting",
+        "Reading files.",
+        "Tools · 1",
+        "Cargo.toml",
+        "{}",
+        "Finishing up.",
+    ] {
+        assert!(open.contains(value), "{open}");
+    }
+    let row = state.transcript_render_cache.row_starts()[summary] as u16;
+    assert_eq!(
+        state.transcript_click_target(4, row),
+        Some(crate::frontend::tui::state::TranscriptClickTarget::TurnProcess(summary))
+    );
+    assert_eq!(open.matches("All good.").count(), 1);
+    state.toggle_turn_process(summary, now + duration);
+    assert!(draw(&mut state).contains("Inspecting"));
+    state.begin_live_presentations(now + duration + duration / 2);
+    let closing = draw(&mut state);
+    assert!(
+        closing.contains("Cargo.toml") && !closing.contains("Inspecting"),
+        "{closing}"
+    );
+    state.begin_live_presentations(now + duration * 2);
+    assert_eq!(draw(&mut state), done);
     state.apply_event(SessionEvent::TurnStarted);
     assert!(state.activate_queued_user_message("next"));
     state.apply_event(SessionEvent::ReasoningDelta(ReasoningDeltaEvent::at(
@@ -1388,7 +1463,7 @@ fn result_mode_shows_compact_work_until_each_turn_has_a_final_reply() {
         outcome: TurnOutcome::Interrupted,
     });
     let interrupted = draw(&mut state);
-    for value in ["All good.", "Reviewing", "Partial reply"] {
+    for value in ["All good.", "Reviewing", "Partial reply", "interrupted"] {
         assert!(interrupted.contains(value), "{interrupted}");
     }
     state.set_display_mode(DisplayMode::Full);
@@ -1399,6 +1474,98 @@ fn result_mode_shows_compact_work_until_each_turn_has_a_final_reply() {
             && full.contains("Finishing up."),
         "{full}"
     );
+}
+
+#[test]
+fn turn_fold_tracks_visible_rows_in_history_and_can_reverse_in_place() {
+    use crate::frontend::command::DisplayMode;
+    use crate::frontend::tui::{
+        i18n::Language,
+        selection::extract_selected_text,
+        skin::panel::DURATION,
+        state::{TextSelection, TranscriptClickTarget},
+        theme::TranscriptStyle,
+    };
+    let mut cards = Theme::light();
+    cards.skin.transcript_style = TranscriptStyle::Cards;
+    for (theme, width) in [(Theme::dark(), 32), (cards, 64)] {
+        let mut state = TuiState::default();
+        state.set_language(Some(Language::ZhCn));
+        state.set_display_mode(DisplayMode::Result);
+        let timeline = &mut state.timeline;
+        for i in 0..8 {
+            timeline.push_restored_message(MessageRole::User, format!("history {i}"));
+        }
+        timeline.push_user_message(UserMessageEvent::new("检查项目"));
+        timeline.push_restored_message(MessageRole::Assistant, "hidden early".into());
+        timeline.push_user_shell_started("sh".into(), "pwd".into());
+        timeline.append_user_shell_output("sh", crate::tool::ToolOutputStream::Stdout, "/project");
+        for i in 0..6 {
+            timeline.push_restored_message(MessageRole::Assistant, format!("细节 {i}"));
+        }
+        let summary = timeline.items().len();
+        timeline.push_restored_message(MessageRole::Assistant, "检查完毕".into());
+        timeline.finish_turn(true, None);
+        for i in 0..10 {
+            timeline.push_restored_message(MessageRole::User, format!("later {i}"));
+        }
+        let draw = |state: &mut TuiState| draw_transcript_for_test(state, theme, width, 30);
+        draw(&mut state);
+        let summary_row = 24;
+        state.scroll_transcript_to_top_row(
+            state.transcript_render_cache.row_starts()[summary] - summary_row,
+        );
+        let before = draw(&mut state);
+        let now = std::time::Instant::now();
+        state.toggle_turn_process(summary, now);
+        draw(&mut state);
+        state.begin_live_presentations(now + DURATION / 2);
+        let mid = draw(&mut state);
+        assert!(
+            mid.contains("细节 5") && !mid.contains("hidden early") && mid.contains("pwd"),
+            "{mid}"
+        );
+        assert_eq!(
+            state.transcript_click_target(3, summary_row as u16),
+            Some(TranscriptClickTarget::TurnProcess(summary))
+        );
+        let row = mid
+            .lines()
+            .position(|line| line.contains("细节 5"))
+            .unwrap() as u16;
+        let anchor = |row| {
+            (0..width)
+                .find_map(|col| state.map_mouse_to_anchor(col, row))
+                .unwrap()
+        };
+        assert_eq!(anchor(row).item_index, summary - 1);
+        let start = anchor(
+            mid.lines()
+                .position(|line| line.contains("/project"))
+                .unwrap() as u16,
+        );
+        let answer = mid
+            .lines()
+            .position(|line| line.contains("检查完毕"))
+            .unwrap() as u16;
+        state.text_selection = Some(TextSelection {
+            start,
+            end: anchor(answer),
+        });
+        let copied = extract_selected_text(&state);
+        assert!(
+            copied.contains("细节 5") && !copied.contains("细节 0"),
+            "{copied}"
+        );
+        state.toggle_turn_process(summary, now + DURATION / 2);
+        let reversing = draw(&mut state);
+        assert_eq!(
+            mid.lines().take(summary_row).collect::<Vec<_>>(),
+            reversing.lines().take(summary_row).collect::<Vec<_>>()
+        );
+        state.begin_live_presentations(now + DURATION * 2);
+        assert_eq!(draw(&mut state), before);
+    }
 }
 
 #[test]
@@ -1418,6 +1585,7 @@ fn result_mode_expands_file_changes_until_the_answer_and_folds_peer_traffic() {
             name: name.into(),
             summary: name.into(),
             outcome: ToolOutcome::Success,
+            duration_ms: None,
             output: Some("{}".into()),
         }));
     };
@@ -2037,6 +2205,7 @@ fn subagent_parent_transcript_stays_compact_and_keeps_child_details_out() {
         name: "agent__explore".into(),
         summary: "explorer completed · child-sessio".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             serde_json::json!({
                 "ok": true,
@@ -2636,6 +2805,7 @@ fn tool_card_then_todo_card_keeps_timeline_separator() {
         name: "shell__exec".into(),
         summary: "exit 0 · stdout 3 lines".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             json!({
                 "ok": true,
@@ -3705,4 +3875,218 @@ fn finished_assistant_markdown_places_only_explicit_workspace_images() {
                 .is_empty()
         );
     }
+}
+
+#[test]
+fn restored_turn_summaries_use_recorded_intervals_and_keep_cached_history_static() {
+    use crate::event_store::{TurnFinalizedEvent, TurnStartedEvent};
+    use crate::frontend::tui::i18n::Language;
+    let start = |turn_id| TranscriptEvent::TurnStarted(TurnStartedEvent { turn_id });
+    let end = |turn_id, outcome: &str, waiting_ms| {
+        TranscriptEvent::TurnFinalized(TurnFinalizedEvent {
+            turn_id,
+            outcome: outcome.into(),
+            waiting_ms,
+            tool_call_count: 0,
+            continuation_count: 0,
+            write_effects: 0,
+            validation_effects: 0,
+            failed_validation_effects: 0,
+            validation_advisory_emitted: false,
+        })
+    };
+    let mut state = TuiState::default();
+    state.set_language(Some(Language::En));
+    state.timeline = Timeline::from_transcript_records(&[
+        record(1, end(0, "failed", None)),
+        record(100, start(1)),
+        record(3099, end(1, "completed", None)),
+        record(4000, start(2)),
+        record(
+            6900,
+            TranscriptEvent::AssistantMessage {
+                content: "Done.".into(),
+            },
+        ),
+        record(7000, end(2, "completed", Some(1200))),
+        record(8000, start(3)),
+        record(8100, end(3, "failed", None)),
+        record(9000, start(4)),
+        record(
+            69000,
+            TranscriptEvent::TurnInterrupted {
+                turn_id: Some(4),
+                waiting_ms: Some(0),
+                failed: false,
+            },
+        ),
+        record(70000, start(5)),
+    ]);
+    let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 64, 12);
+    let text = draw(&mut state);
+    let rows: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "Elapsed 3s · waited 1s",
+            "Done.",
+            "failed <1s",
+            "interrupted 1m 00s"
+        ]
+    );
+    assert!(state.timeline.turn_timing.is_none());
+    let rebuilds = state.transcript_render_cache.row_count_rebuilds;
+    state.apply_event(SessionEvent::Tick);
+    assert_eq!(draw(&mut state), text);
+    assert_eq!(state.transcript_render_cache.row_count_rebuilds, rebuilds);
+    state.set_language(Some(Language::ZhCn));
+    let zh = draw(&mut state);
+    assert!(
+        zh.find("耗时 3s · 等待 1s").unwrap() < zh.find("Done.").unwrap(),
+        "{zh}"
+    );
+    let narrow = transcript_lines(&state, Theme::dark(), 10);
+    assert!(narrow.iter().all(|line| line.width() <= 10));
+    assert!(
+        narrow
+            .iter()
+            .any(|line| line.to_string().contains("1m 00s"))
+    );
+}
+
+#[test]
+fn tool_timing_distinguishes_parallel_group_elapsed_from_reported_call_durations() {
+    use crate::event_store::ToolExecutionSummaryEvent;
+    use crate::frontend::command::ToolsDisplayMode;
+    let start = |id: &str| TranscriptEvent::ToolCallStarted {
+        call_id: id.into(),
+        name: "fs__read".into(),
+        args: json!({"path":id}),
+    };
+    let finish = |id: &str, ok: bool| TranscriptEvent::ToolCallFinished {
+        call_id: id.into(),
+        name: "fs__read".into(),
+        ok,
+        output: ToolResult::ok("fs__read", json!({})),
+    };
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.set_tools_display(ToolsDisplayMode::Compact);
+    state.timeline = Timeline::from_transcript_records(&[
+        record(1000, start("a")),
+        record(2000, start("b")),
+        record(3000, start("c")),
+        record(3100, finish("c", false)),
+        record(5000, finish("b", true)),
+        record(7000, finish("a", true)),
+        record(
+            7100,
+            TranscriptEvent::ToolExecutionSummary(ToolExecutionSummaryEvent {
+                turn_id: 1,
+                name: "fs__read".into(),
+                call_id: "a".into(),
+                duration_ms: Some(4200),
+                args_json_bytes: None,
+                status: "completed".into(),
+                rejection: None,
+                effect_kind: "read".into(),
+                primary_path: None,
+                command: None,
+            }),
+        ),
+    ]);
+    let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 80, 20);
+    let compact = draw(&mut state);
+    assert!(compact.contains("Tools · 3 · 1 failed · 6s"), "{compact}");
+    state.toggle_tool_group("a", 0);
+    let expanded = draw(&mut state);
+    for text in ["a · 4s", "b · 3s", "failed · <1s"] {
+        assert!(expanded.contains(text), "{expanded}");
+    }
+    state.set_tools_display(ToolsDisplayMode::Detailed);
+    let detailed = draw(&mut state);
+    assert!(
+        detailed.contains("a · 4s") && detailed.contains("b · 3s") && detailed.contains("<1s"),
+        "{detailed}"
+    );
+    assert!(!detailed.contains("6s"));
+}
+
+#[test]
+fn child_turn_fold_survives_streaming_and_stays_in_the_child_view() {
+    use crate::frontend::{command::DisplayMode, tui::skin::panel::DURATION};
+    let mut state = TuiState::default();
+    state.set_display_mode(DisplayMode::Result);
+    state
+        .timeline
+        .push_restored_message(MessageRole::Assistant, "parent reply".into());
+    state.replace_child_timeline_from_records(&[], "parent", "child", "explorer", 0, 1, 1);
+    let child = state.active_timeline_mut();
+    child.push_user_message(UserMessageEvent::new("inspect"));
+    for text in ["first step", "last step", "child reply"] {
+        child.push_restored_message(MessageRole::Assistant, text.into());
+    }
+    child.finish_turn(true, None);
+    state.apply_child_session_event("child", SessionEvent::TurnStarted);
+    let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 56, 20);
+    let now = std::time::Instant::now();
+    draw(&mut state);
+    state.toggle_turn_process(3, now);
+    draw(&mut state);
+    state.apply_child_session_event(
+        "child",
+        SessionEvent::AssistantDelta(AssistantDeltaEvent::new("new reply")),
+    );
+    state.begin_live_presentations(now + DURATION / 2);
+    let mid = draw(&mut state);
+    assert!(
+        mid.contains("last step") && !mid.contains("first step") && mid.contains("new reply"),
+        "{mid}"
+    );
+    state.restore_parent_timeline_view();
+    let parent = draw(&mut state);
+    assert!(parent.contains("parent reply") && !parent.contains("last step"));
+    assert!(!state.animating_turn_process());
+}
+
+#[test]
+fn child_snapshot_resumes_in_flight_turn_and_tool_clocks() {
+    use crate::projection::timing::{TurnTiming, now_ms};
+    use crate::session::TurnOutcome;
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.set_tools_display(crate::frontend::command::ToolsDisplayMode::Detailed);
+    state.apply_event(SessionEvent::TurnStarted);
+    let parent = state.timeline.turn_timing;
+    state.replace_child_timeline_from_records(&[], "parent", "child", "explorer", 0, 1, 1);
+    state.apply_child_session_event("child", SessionEvent::TurnStarted);
+    state.apply_child_session_event(
+        "child",
+        SessionEvent::ToolStarted(ToolStartedEvent::new("call", "fs__read", "read")),
+    );
+    let now = now_ms();
+    let mut turn = TurnTiming::new(now - 125_000);
+    turn.set_waiting(true, now - 1_000);
+    state
+        .active_timeline_mut()
+        .restore_live_timing(Some(turn), &[("call".to_owned(), now - 65_000)].into());
+    assert_eq!(state.active_timeline().turn_timing, Some(turn));
+    let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 72, 12);
+    assert!(draw(&mut state).contains("1m "));
+    state.apply_child_session_event(
+        "child",
+        SessionEvent::TurnFinished {
+            outcome: TurnOutcome::Interrupted,
+        },
+    );
+    let text = draw(&mut state);
+    assert!(
+        text.contains("interrupted 2m ") && text.contains("waited"),
+        "{text}"
+    );
+    assert_eq!(state.timeline.turn_timing, parent);
 }

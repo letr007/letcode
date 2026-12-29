@@ -2,6 +2,8 @@ import { For, type JSX, Match, Show, Switch, createEffect, createMemo, createSig
 import { type I18nKey, t } from "../i18n";
 import { type DiffDisplayMode, diffMode, processMode } from "../preferences";
 import { FieldsList, TodosList, ToolOutput } from "./ToolOutput";
+import { ToolTime } from "./TimingLabel";
+import type { HistoryToolView } from "../types";
 import {
   type ParsedToolArgs,
   formatGitCommand,
@@ -23,13 +25,7 @@ function rememberToolOpen(key: string | undefined, open: boolean) {
   }
 }
 
-export interface ToolCardItem {
-  call_id: string;
-  name: string;
-  summary: string;
-  arguments?: string | null;
-  status: string;
-  output?: string | null;
+export interface ToolCardItem extends HistoryToolView {
   live?: boolean;
 }
 
@@ -1107,6 +1103,7 @@ export function ToolCard(props: {
           <span class={props.tool.status === "success" ? "sr-only" : `shrink-0 text-meta font-medium ${meta().color}`}>
             {meta().label}
           </span>
+          <ToolTime tools={[props.tool]} />
         </ToolStepHeading>
       </button>
 
@@ -1288,6 +1285,7 @@ export function ToolGroup(props: {
               </Show>
             </span>
           </Show>
+          <ToolTime tools={props.tools} />
         </ToolStepHeading>
       </button>
 

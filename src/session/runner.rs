@@ -58,6 +58,17 @@ pub(crate) struct AgentRunner {
     child_live_text: Option<ChildLiveText>,
 }
 
+fn observe_user_wait(
+    transcript: &Option<Arc<Mutex<TranscriptRecorder>>>,
+) -> Result<Option<super::interaction::Waiting>> {
+    let mut waiting = None;
+    record_transcript(transcript, |recorder| {
+        waiting = Some(recorder.user_wait.start());
+        Ok(())
+    })?;
+    Ok(waiting)
+}
+
 fn resolve_input_skills(
     content: &mut UserMessageContent,
     registry: Option<&crate::guidance::skills::SkillRegistry>,
@@ -643,7 +654,9 @@ impl AgentRunner {
                 let sender = self.event_tx.clone();
                 let interactions = self.interactions.clone();
                 let child_session_id = self.child_session_id.clone();
+                let transcript = self.transcript.clone();
                 move |request| {
+                    let transcript = transcript.clone();
                     let sender = sender.clone();
                     let interactions = interactions.clone();
                     let child_session_id = child_session_id.clone();
@@ -660,6 +673,7 @@ impl AgentRunner {
                             ));
                         }
 
+                        let _waiting = observe_user_wait(&transcript)?;
                         interactions.question(sender, request, child_session_id).await
                     }
                 }
@@ -739,6 +753,7 @@ impl AgentRunner {
             return Ok(PermissionApproval::Deny);
         }
 
+        let waiting = observe_user_wait(&self.transcript)?;
         let response = self
             .interactions
             .permission(
@@ -749,6 +764,7 @@ impl AgentRunner {
                 self.parent_tool_call_id.clone(),
             )
             .await?;
+        drop(waiting);
         let resolution = permission_resolution_event(&request, response);
         self.record(|recorder| {
             recorder.record_permission_decision_details(
@@ -834,6 +850,11 @@ impl AgentRunner {
             message.clone(),
         ));
         record_transcript(&self.transcript, |recorder| {
+            // A member handoff starts a new journal turn without closing the running session.
+            let previous_end = recorder.records().iter().rev().find_map(|record| {
+                matches!(record.event, TranscriptEvent::TurnFinalized(_))
+                    .then_some(record.timestamp_ms as u64)
+            });
             let sequence = persist_turn_start(
                 recorder,
                 TranscriptEvent::UserMessage {
@@ -841,6 +862,13 @@ impl AgentRunner {
                 },
                 start,
             )?;
+            if let (Some(finished_at_ms), Some(record)) = (previous_end, recorder.records().last())
+            {
+                event.handoff = Some(crate::session::event::TurnHandoff {
+                    finished_at_ms,
+                    started_at_ms: record.timestamp_ms as u64,
+                });
+            }
             event.message_id = Some(format!("seq-{sequence}"));
             event.content = UserMessageContent::from_agent(
                 crate::session::redact::restore_session_text(recorder.session_id(), &message.text),

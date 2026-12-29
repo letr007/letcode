@@ -1221,6 +1221,10 @@ fn is_programmer_day() -> bool {
     local.tm_mon == 9 && local.tm_mday == 24
 }
 
+pub(super) fn local_timestamp(ms: u64) -> Option<libc::tm> {
+    local_tm(libc::time_t::try_from(ms / 1000).ok()?)
+}
+
 fn local_time() -> Option<libc::tm> {
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
     let seconds = libc::time_t::try_from(since_epoch.as_secs()).ok()?;

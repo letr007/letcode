@@ -33,7 +33,7 @@ pub(super) fn render_question_response_lines(
     }
 
     if let Some(responses) = question_response_cards(tool) {
-        return render_question_cards(&responses, theme, width);
+        return render_question_cards(tool, &responses, theme, width);
     }
 
     let data = tool_output_data(tool);
@@ -47,7 +47,7 @@ pub(super) fn render_question_response_lines(
         return Vec::new();
     };
 
-    let mut lines = question_card_header_lines(theme, width);
+    let mut lines = question_card_header_lines(tool, theme, width);
     append_question_card_text(
         &mut lines,
         message,
@@ -104,11 +104,12 @@ pub(super) fn question_answer_strings(value: &Value) -> Option<Vec<String>> {
 }
 
 pub(super) fn render_question_cards(
+    tool: &ToolView,
     responses: &QuestionResponseCards,
     theme: Theme,
     width: usize,
 ) -> Vec<SemanticLine<Style>> {
-    let mut lines = question_card_header_lines(theme, width);
+    let mut lines = question_card_header_lines(tool, theme, width);
     for (index, card) in responses.cards.iter().enumerate() {
         if let Some(header) = card.header.as_deref() {
             append_question_card_text(
@@ -170,10 +171,19 @@ pub(super) fn finish_question_card(
     lines
 }
 
-pub(super) fn question_card_header_lines(theme: Theme, width: usize) -> Vec<SemanticLine<Style>> {
+pub(super) fn question_card_header_lines(
+    tool: &ToolView,
+    theme: Theme,
+    width: usize,
+) -> Vec<SemanticLine<Style>> {
     vec![
         question_card_decoration_line("", question_text_style(theme), theme, width),
-        question_card_decoration_line("# User response", question_title_style(theme), theme, width),
+        question_card_decoration_line(
+            &timed_title(tool, "# User response", width),
+            question_title_style(theme),
+            theme,
+            width,
+        ),
         question_card_decoration_line("", question_text_style(theme), theme, width),
     ]
 }

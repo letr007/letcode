@@ -322,7 +322,7 @@ impl HistoryProjectionState {
                 active_segment_id = Some(event.segment_id);
                 let _ = closure;
             }
-            TranscriptEvent::TurnInterrupted { turn_id } => {
+            TranscriptEvent::TurnInterrupted { turn_id, .. } => {
                 if active_turn_id.is_none() || turn_id.is_none() || *turn_id == active_turn_id {
                     close_interrupted_turn(&mut history, record.sequence);
                     active_turn_id = None;
@@ -424,7 +424,7 @@ pub(super) fn active_turn_segment_from_lifecycle_records(
             {
                 active = Some((event.turn_id, event.segment_id))
             }
-            TranscriptEvent::TurnInterrupted { turn_id }
+            TranscriptEvent::TurnInterrupted { turn_id, .. }
                 if active.is_none()
                     || turn_id.is_none()
                     || active.map(|pair| pair.0) == *turn_id =>
@@ -833,7 +833,7 @@ pub(crate) fn restore_max_turn_id_projection(records: &[TranscriptRecord]) -> u6
             TranscriptEvent::TurnStarted(event) => Some(event.turn_id),
             TranscriptEvent::ToolExecutionSummary(event) => Some(event.turn_id),
             TranscriptEvent::TurnFinalized(event) => Some(event.turn_id),
-            TranscriptEvent::TurnInterrupted { turn_id } => *turn_id,
+            TranscriptEvent::TurnInterrupted { turn_id, .. } => *turn_id,
             _ => None,
         })
         .max()

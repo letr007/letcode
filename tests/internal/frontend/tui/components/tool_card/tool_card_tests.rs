@@ -4,6 +4,7 @@ use serde_json::json;
 
 fn question_tool(arguments: Option<serde_json::Value>, data: serde_json::Value) -> ToolView {
     ToolView {
+        timing: Default::default(),
         call_id: "question-1".into(),
         name: crate::tool::names::TOOL_QUESTION.into(),
         summary: "Question 2 fields".into(),
@@ -290,6 +291,7 @@ fn question_card_styles_questions_muted_and_answers_as_body_text() {
 #[test]
 fn waiting_subagent_card_shows_foreground_state() {
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "background-call".into(),
         name: "agent__explore".into(),
         summary: "search__rg — searching wait flow".into(),
@@ -330,6 +332,7 @@ fn subagent_card_falls_back_for_missing_or_invalid_structured_results() {
         serde_json::json!({"status": "completed", "summary": "partial"}),
     ] {
         let tool = ToolView {
+            timing: Default::default(),
             call_id: "run-fallback".into(),
             name: "agent__explore".into(),
             summary: "explorer completed".into(),
@@ -365,6 +368,7 @@ fn subagent_card_falls_back_for_missing_or_invalid_structured_results() {
 #[test]
 fn subagent_card_shows_a_child_verdict_that_differs_from_the_run_status() {
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "run-verdict".into(),
         name: "agent__oracle".into(),
         summary: "oracle completed".into(),
@@ -403,6 +407,7 @@ fn subagent_card_shows_a_child_verdict_that_differs_from_the_run_status() {
 #[test]
 fn subagent_card_collapsed_and_expanded_render_all_structured_items() {
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "run-expanded".into(),
         name: "agent__explore".into(),
         summary: "explorer completed".into(),
@@ -481,6 +486,7 @@ fn subagent_card_collapsed_and_expanded_render_all_structured_items() {
 fn send_card_shows_queue_acceptance_and_copyable_message() {
     let message = "完整消息，保留空格  和换行\nsecond line";
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "send-call".into(),
         name: crate::tool::names::TOOL_AGENT_SEND.into(),
         summary: "agent__send completed".into(),
@@ -552,6 +558,7 @@ fn peer_send_card_shows_tool_status_and_copyable_message() {
         crate::frontend::tui::i18n::Translator::new(crate::frontend::tui::i18n::Language::En);
     for status in [ToolExecutionStatus::Succeeded, ToolExecutionStatus::Failed] {
         let tool = ToolView {
+        timing: Default::default(),
             call_id: "peer-send-call".into(),
             name: crate::tool::names::TOOL_PEER_SEND.into(),
             summary: "peer__send completed".into(),
@@ -619,6 +626,7 @@ fn peer_send_card_shows_tool_status_and_copyable_message() {
 #[test]
 fn subagent_card_summary_only_expands_and_remains_copyable() {
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "run-summary-only".into(),
         name: "agent__explore".into(),
         summary: "explorer completed".into(),
@@ -694,6 +702,7 @@ fn subagent_card_summary_only_expands_and_remains_copyable() {
 #[test]
 fn subagent_card_keeps_structured_details_width_safe_and_truncated() {
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "run-narrow".into(),
         name: "agent__fixer".into(),
         summary: "fixer completed".into(),
@@ -759,6 +768,7 @@ fn subagent_card_distinguishes_hard_and_logical_failures() {
         ),
     ] {
         let tool = ToolView {
+            timing: Default::default(),
             call_id: "run-failure".into(),
             name: "agent__fixer".into(),
             summary: summary.into(),
@@ -832,6 +842,7 @@ fn permission_card_lines_use_composer_style_status_guide() {
 fn tool_card_render_truncates_snippet_by_display_width_cjk() {
     let theme = Theme::dark();
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "call-cjk".into(),
         name: "shell__exec".into(),
         summary: "run".into(),
@@ -920,6 +931,7 @@ fn file_diff_cards_respect_output_expansion() {
                 json!({"path": "one.rs", "content": content})
             };
             let tool = ToolView {
+                timing: Default::default(),
                 call_id: name.into(),
                 name: name.into(),
                 summary: "changed".into(),
@@ -968,6 +980,7 @@ fn content_cards_preserve_code_columns_and_copy_source() {
         crate::frontend::tui::i18n::Translator::new(crate::frontend::tui::i18n::Language::En);
     for name in ["fs__write", "fs__append"] {
         let tool = ToolView {
+            timing: Default::default(),
             call_id: "code-content".into(),
             name: name.into(),
             summary: "written".into(),
@@ -1024,6 +1037,7 @@ fn content_cards_preserve_code_columns_and_copy_source() {
 #[test]
 fn patch_cards_render_context_and_changes() {
     let mut tool = ToolView {
+        timing: Default::default(),
         call_id: "code-patch".into(), name: "edit__apply_patch".into(), summary: "patched".into(),
         arguments: Some(json!({"edits": [{"path": "file.rs", "find": "    keep\n--old\n    tail", "replace": "    keep\n++new\n    tail"}]}).to_string()),
         output: None, status: ToolExecutionStatus::Succeeded,
@@ -1085,6 +1099,7 @@ fn patch_cards_render_context_and_changes() {
 #[test]
 fn diff_uses_single_column_layout_at_narrow_width_without_overflow() {
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "call-narrow-edit".into(),
         name: "edit__apply_patch".into(),
         summary: "patched".into(),
@@ -1127,6 +1142,7 @@ fn diff_uses_single_column_layout_at_narrow_width_without_overflow() {
 fn patch_diff_soft_wraps_long_lines_without_clipping() {
     let long = "ABCDEFGHIJ".repeat(12);
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "call-long-line".into(),
         name: "edit__apply_patch".into(),
         summary: "patched".into(),
@@ -1171,6 +1187,7 @@ fn patch_diff_soft_wraps_long_lines_without_clipping() {
 #[test]
 fn patch_diff_renders_each_file_in_its_own_card() {
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "call-multi-file-edit".into(),
         name: "edit__apply_patch".into(),
         summary: "patched".into(),
@@ -1248,6 +1265,7 @@ fn patch_diff_renders_each_file_in_its_own_card() {
 #[test]
 fn patch_diff_sanitizes_terminal_controls_in_side_by_side_layout() {
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "call-safe-edit".into(),
         name: "edit__apply_patch".into(),
         summary: "patched".into(),
@@ -1297,6 +1315,7 @@ fn write_diff_sanitizes_terminal_controls_across_layouts() {
     // when the written text carried ANSI/control characters. The on-disk
     // content is untouched — filtering is presentation-only.
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "call-safe-write".into(),
         name: "fs__write".into(),
         summary: "wrote file".into(),
@@ -1531,6 +1550,7 @@ fn permission_pending_and_approved_are_width_safe_with_args_and_rationale() {
 #[test]
 fn tool_document_registers_shell_semantic_leaves() {
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "shell-1".into(),
         name: "shell__exec".into(),
         summary: "run echo".into(),
@@ -1611,6 +1631,7 @@ fn clipped_semantic_spans_preserve_copy_join() {
 #[test]
 fn shell_document_marks_semantic_section_boundaries() {
     let tool = ToolView {
+        timing: Default::default(),
         call_id: "shell-boundaries".into(),
         name: "shell__exec".into(),
         summary: "run".into(),

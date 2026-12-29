@@ -2,6 +2,7 @@ use super::*;
 
 fn shell_tool(arguments: &str) -> ToolView {
     ToolView {
+        timing: Default::default(),
         call_id: "call-1".into(),
         name: "shell__exec".into(),
         summary: "shell__exec fallback".into(),

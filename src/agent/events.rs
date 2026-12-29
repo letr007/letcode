@@ -275,6 +275,7 @@ pub enum AgentEvent {
         call_id: String,
         name: String,
         ok: bool,
+        duration_ms: Option<u64>,
         output: ToolResult,
     },
     ToolOutputDelta {

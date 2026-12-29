@@ -25,6 +25,8 @@ import {
 } from "./SubagentCards";
 import { groupReviewerTimeline } from "./reviewerCards";
 import { ToolList } from "./ToolCard";
+import { HistoryTime, TaskTime, TurnTime } from "./TimingLabel";
+import { waitingKind } from "./timing";
 
 interface SubagentDrawerProps {
   open: boolean;
@@ -190,6 +192,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   const [navStack, setNavStack] = createSignal<string[]>([]);
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
   const [content, setContent] = createStore<ChildTimeline>({ messages: [], steps: [] });
+  const expandedTurns = new Set<number>();
   const filteredHistory = createMemo(() => filterHistoryRows(content.messages, processMode()));
   const filteredActive = createMemo(() => filterActiveSteps(content.steps, processMode()));
   const hasContent = () => content.messages.length > 0 || content.steps.length > 0;
@@ -353,7 +356,8 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
       messages = [];
       const connected = selectChildStream(open ? childId : undefined, receive);
       if (!open) return;
-      setContent({ messages: [], steps: [] });
+      expandedTurns.clear();
+      setContent({ messages: [], steps: [], timing: undefined });
       setError(null);
       setLoading(false);
       setPinnedToBottom(true);
@@ -490,6 +494,9 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                             <span>{child.status}</span>
                           </span>
                         </div>
+                        <Show when={isRunningStatus(child.status)}>
+                          <TaskTime start={store.snapshot?.tasks.find((task) => task.child_session_id === child.child_session_id)?.started_at_ms} />
+                        </Show>
                         <Show when={child.summary}>
                           <div class="mt-1 line-clamp-2 text-[11px] leading-snug text-[var(--text-muted)]">
                             {child.summary}
@@ -525,6 +532,26 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                         <For each={filteredHistory().rows}>
                           {(message) => (
                             <div data-tool-flip class="anim-fade-up space-y-3">
+                              <Show when={filteredHistory().summaries.get(message)}>
+                                {(summary) => (
+                                  <HistoryTime summary={summary()} expanded={expandedTurns}>
+                                    {(row, title) => (
+                                      <div class="space-y-3">
+                                        <ChildMessageItem
+                                          message={row}
+                                          compactTitle={title}
+                                          agentName={selectedChild()?.agent_name}
+                                          currentSessionId={selectedChildId()}
+                                          onInspectSubagent={inspectChild}
+                                        />
+                                        <Show when={row.tools.length}>
+                                          <ToolList tools={row.tools} onInspectSubagent={inspectChild} />
+                                        </Show>
+                                      </div>
+                                    )}
+                                  </HistoryTime>
+                                )}
+                              </Show>
                               <ChildMessageItem
                                 message={message}
                                 compactTitle={filteredHistory().titles?.get(message)}
@@ -594,6 +621,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                             text={step.reasoning}
                             compactTitle={filteredActive().titles?.get(step)}
                             streaming={!step.reasoning_done}
+                            hasTurnTiming={!!content.timing}
                           />
                           <Show when={step.assistant_text.trim().length > 0}>
                             <div class="text-[13.5px] leading-relaxed text-[var(--text-primary)]">
@@ -613,7 +641,10 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                         </div>
                       )}
                     </For>
-                    <Show when={!loading() && !hasContent()}>
+                    <Show when={selectedRunning() && content.timing}>
+                      {(timing) => <TurnTime timing={timing()} waitKind={waitingKind(store.snapshot, selectedChildId())} />}
+                    </Show>
+                    <Show when={!loading() && !hasContent() && !content.timing}>
                       <div class="py-10 text-center text-xs text-[var(--text-muted)]">
                         {t("subagents.noActivity")}
                       </div>

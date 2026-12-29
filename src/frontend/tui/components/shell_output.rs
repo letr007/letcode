@@ -23,7 +23,7 @@ pub(super) fn render_shell_output_lines(
 
     if let Some(error) = data.get("error").and_then(serde_json::Value::as_str) {
         return render_output_section(
-            "error",
+            &timed_title(tool, "error", width),
             error,
             theme.error_style().bg(theme.root_bg),
             theme,
@@ -135,7 +135,10 @@ pub(super) fn render_shell_card_header_lines(
         width,
     ));
     lines.push(render_card_line(
-        &[(format!("{glyph} {title}"), shell_card_title_style(theme))],
+        &[(
+            timed_title(tool, &format!("{glyph} {title}"), width),
+            shell_card_title_style(theme),
+        )],
         Style::default().bg(theme.card_bg()),
         theme,
         width,

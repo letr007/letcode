@@ -199,6 +199,7 @@ impl Agent {
         TurnFinalizedEvent {
             turn_id: self.turn.turn_id,
             outcome: outcome.to_string(),
+            waiting_ms: None,
             tool_call_count,
             continuation_count: 0,
             write_effects: self.turn.counters.write_effects,

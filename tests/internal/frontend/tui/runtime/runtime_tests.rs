@@ -827,6 +827,49 @@ fn zero_distance_drag_does_not_swallow_auto_review_toggle() {
 }
 
 #[test]
+fn pressing_a_moving_turn_summary_keeps_the_click_on_that_turn() {
+    use crate::frontend::command::DisplayMode;
+    use crate::frontend::tui::{skin::panel::DURATION, timeline::MessageRole};
+    let mut runtime = runtime();
+    let state = runtime.state_mut();
+    state.set_display_mode(DisplayMode::Result);
+    state
+        .timeline
+        .push_user_message(UserMessageEvent::new("check"));
+    for i in 0..5 {
+        state
+            .timeline
+            .push_restored_message(MessageRole::Assistant, format!("work {i}"));
+    }
+    let summary = state.timeline.items().len();
+    state
+        .timeline
+        .push_restored_message(MessageRole::Assistant, "done".into());
+    state.timeline.finish_turn(true, None);
+    render_runtime_transcript(&mut runtime);
+    let now = Instant::now();
+    runtime.state_mut().toggle_turn_process(summary, now);
+    render_runtime_transcript(&mut runtime);
+    runtime.prepare_draw(now + DURATION / 2);
+    render_runtime_transcript(&mut runtime);
+    let area = runtime.state().last_transcript_area;
+    let col = area.x + 3;
+    let target = Some(TranscriptClickTarget::TurnProcess(summary));
+    let row = (area.y..area.bottom())
+        .find(|&row| runtime.state().transcript_click_target(col, row) == target)
+        .unwrap();
+    runtime.handle_selection_start(col, row);
+    runtime.prepare_draw(now + DURATION);
+    render_runtime_transcript(&mut runtime);
+    assert_eq!(runtime.state().transcript_click_target(col, row), target);
+    runtime.handle_selection_end(col, row, false);
+    runtime.prepare_draw(Instant::now() + DURATION);
+    render_runtime_transcript(&mut runtime);
+    assert!(runtime.state().timeline.hidden_in_result(1));
+    assert!(!runtime.state().animating_turn_process());
+}
+
+#[test]
 fn compact_tool_group_clicks_keep_the_header_visible_and_toggle_individual_outputs() {
     let mut runtime = runtime();
     runtime
@@ -844,6 +887,7 @@ fn compact_tool_group_clicks_keep_the_header_visible_and_toggle_individual_outpu
                 name: "fs__read".into(),
                 summary: "read".into(),
                 outcome: ToolOutcome::Success,
+                duration_ms: None,
                 output: Some(format!("result-{index}-end")),
             },
         ));
@@ -1645,8 +1689,19 @@ fn submit_question_with_dropped_receiver_clears_ui_without_error() {
 #[tokio::test]
 async fn cancel_question_delivers_cancellation() {
     let mut runtime = runtime();
+    runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
     let (tx, rx) = oneshot::channel();
     runtime.apply_session_transport_event(question_event(&runtime.manager, tx, None));
+    let waiting = |runtime: &TuiRuntime| {
+        runtime
+            .state()
+            .timeline
+            .turn_timing
+            .unwrap()
+            .waiting_since_ms
+            .is_some()
+    };
+    assert!(waiting(&runtime));
 
     runtime
         .handle_input_action(InputAction::QuestionCancel)
@@ -1656,6 +1711,7 @@ async fn cancel_question_delivers_cancellation() {
         rx.await.expect("cancellation received"),
         Err("question dismissed by user".into())
     );
+    assert!(!waiting(&runtime));
     assert!(runtime.state().pending_question.is_none());
 }
 
@@ -4875,6 +4931,15 @@ fn parent_and_child_interactions_share_one_arrival_order() {
         runtime.state().pending_permission.as_ref().unwrap().summary,
         "parent"
     );
+    assert!(
+        runtime
+            .state()
+            .timeline
+            .turn_timing
+            .unwrap()
+            .waiting_since_ms
+            .is_some()
+    );
     assert!(runtime.state().pending_question.is_none());
     runtime
         .handle_input_action(InputAction::PermissionNextOption)
@@ -4889,6 +4954,15 @@ fn parent_and_child_interactions_share_one_arrival_order() {
     });
     assert!(runtime.state().pending_permission.is_none());
     assert!(runtime.state().pending_question.is_some());
+    assert!(
+        runtime
+            .state()
+            .timeline
+            .turn_timing
+            .unwrap()
+            .waiting_since_ms
+            .is_none()
+    );
     runtime
         .handle_input_action(InputAction::QuestionPickOption(1))
         .unwrap();
@@ -4902,6 +4976,7 @@ fn parent_and_child_interactions_share_one_arrival_order() {
     runtime.apply_session_transport_event(SessionTransportEvent::TurnFinished {
         outcome: TurnOutcome::Completed,
     });
+    assert!(runtime.state().timeline.turn_timing.is_none());
     assert_eq!(
         runtime.state().pending_permission.as_ref().unwrap().summary,
         "child"

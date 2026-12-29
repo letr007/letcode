@@ -55,7 +55,12 @@ impl Side {
     }
 
     pub(super) fn animating(&self) -> bool {
-        self.split.animating() || self.outgoing.is_some()
+        self.split.animating()
+            || self.outgoing.is_some()
+            || self
+                .pane
+                .as_ref()
+                .is_some_and(|pane| !pane.stats && pane.runtime.state.animating_turn_process())
     }
 
     pub(super) fn close(&mut self) {

@@ -143,6 +143,7 @@ fn tool_finished_reports_terminal_status_and_output() {
         name: names::TOOL_FS_READ.to_string(),
         summary: "Read main.rs".to_string(),
         outcome: ToolOutcome::Failure,
+        duration_ms: None,
         output: Some("permission denied".to_string()),
     }));
     let Some(SessionUpdate::ToolCallUpdate(update)) = update else {

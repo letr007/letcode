@@ -38,6 +38,7 @@ pub struct TranscriptRecorder {
     active_experiment: Option<ActiveContextExperiment>,
     reasoning_started_at: std::collections::HashMap<String, std::time::Instant>,
     pub(super) turns: TurnProjection,
+    pub(super) user_wait: super::interaction::UserWait,
     metrics: crate::observability::SessionMetrics,
 }
 
@@ -69,6 +70,7 @@ impl TranscriptRecorder {
             active_experiment: None,
             reasoning_started_at: std::collections::HashMap::new(),
             turns: TurnProjection::new(),
+            user_wait: Default::default(),
             metrics: Default::default(),
         }
     }
@@ -131,6 +133,7 @@ impl TranscriptRecorder {
             active_experiment,
             reasoning_started_at: HashMap::new(),
             turns,
+            user_wait: Default::default(),
             metrics: Default::default(),
         })
     }
@@ -819,7 +822,11 @@ impl TranscriptRecorder {
     #[cfg(test)]
     pub fn record_turn_interrupted(&mut self, turn_id: Option<u64>) -> Result<()> {
         self.clear_reasoning_observations();
-        self.append(TranscriptEvent::TurnInterrupted { turn_id })
+        self.append(TranscriptEvent::TurnInterrupted {
+            turn_id,
+            waiting_ms: Some(self.user_wait.elapsed_ms()),
+            failed: false,
+        })
     }
 
     pub(super) fn record_error_event(&mut self, event: &super::ErrorEvent) -> Result<()> {

@@ -5,6 +5,7 @@ import { setCommandOrigin } from "./commandOrigin";
 import { t } from "../i18n";
 import { store } from "../store";
 import { useLeavingList } from "./useLeavingList";
+import { TaskTime } from "./TimingLabel";
 
 interface TaskTrayProps {
   onInspectSubagent?: (childSessionId?: string | null) => void;
@@ -113,8 +114,11 @@ export function TaskTray(props: TaskTrayProps) {
                           </span>
                         </button>
                         <div class="flex shrink-0 items-center gap-1.5">
-                          <span role="status" class="text-meta text-[var(--text-secondary)]">
-                            {t(`tasks.state.${status()}`)}
+                          <span class="flex flex-col items-end sm:flex-row sm:items-center sm:gap-1.5">
+                            <span role="status" class="text-meta text-[var(--text-secondary)]">
+                              {t(`tasks.state.${status()}`)}
+                            </span>
+                            <TaskTime start={task.started_at_ms} />
                           </span>
                           <Show when={task.kind === "subagent"}>
                             <button

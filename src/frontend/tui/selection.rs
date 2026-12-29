@@ -61,6 +61,7 @@ pub fn extract_selected_text(state: &TuiState) -> String {
             entry.document.lines.len()
         };
 
+        let line_start = line_start.max(cache.folded_lines(item_idx));
         for line_idx in line_start..line_end {
             let selected_start =
                 if item_idx == start.item_index && line_idx == start.rendered_line_offset {

@@ -295,6 +295,99 @@ test("compaction returns to the current turn or idle state", () => {
   assert.equal(app.store.messages.at(-1).text, "summary");
 });
 
+test("interaction events replace turn timing without changing pending requests", () => {
+  let seq = 100;
+  const emit = (type, payload) => latestSource().emit(type, { seq: ++seq, session_id: "A", type, payload });
+  const timing = { started_at_ms: 1000, waiting_ms: 0 };
+  const active = () => app.store.snapshot.active_turn;
+  const permission = { request_id: "p", call_id: "read", tool_name: "fs__read" };
+  const question = { request_id: "q", questions: [] };
+  emit("turn_started", { timing });
+  emit("user_message", { submission_id: "u", text: "inspect" });
+  assert.deepEqual(active().timing, timing);
+  const waiting = { ...timing, waiting_since_ms: 1200 };
+  emit("permission_requested", { ...permission, turn_timing: waiting });
+  assert.deepEqual(active().timing, waiting);
+  assert.deepEqual(app.store.snapshot.pending_permissions, [permission]);
+  const resumed = { ...timing, waiting_ms: 300, waiting_since_ms: null };
+  emit("permission_resolved", { request_id: "p", turn_timing: resumed });
+  assert.deepEqual(active().timing, resumed);
+  const asking = { ...resumed, waiting_since_ms: 1600 };
+  emit("question_requested", { ...question, turn_timing: asking });
+  assert.deepEqual(active().timing, asking);
+  assert.deepEqual(app.store.snapshot.pending_questions, [question]);
+  const answered = { ...timing, waiting_ms: 500 };
+  emit("question_resolved", { request_id: "q", turn_timing: answered });
+  assert.deepEqual(active().timing, answered);
+  emit("turn_finished", { outcome: "interrupted" });
+  assert.equal(app.store.messages[0].turn_timing, undefined);
+});
+
+test("turn finish stamps only the current assistant rows and preserves tool boundaries", () => {
+  let seq = 100;
+  const emit = (type, payload) => latestSource().emit(type, { seq: ++seq, session_id: "A", type, payload });
+  const timing = { started_at_ms: 100, waiting_ms: 0 };
+  const read = { call_id: "r", name: "fs__read", summary: "read" };
+  const list = { call_id: "l", name: "fs__list", summary: "list" };
+  emit("turn_started", { timing });
+  emit("tool_pending", read);
+  emit("tool_started", { ...read, started_at_ms: 110 });
+  emit("tool_started", { ...list, started_at_ms: 120 });
+  emit("tool_cancelled", { ...list, finished_at_ms: 130 });
+  emit("tool_finished", { ...read, outcome: "success", finished_at_ms: 140, duration_ms: 12 });
+  const times = (row) => row.tools.map((tool) => [tool.started_at_ms, tool.finished_at_ms]);
+  assert.deepEqual(times(app.store.snapshot.active_turn.steps[0]), [[110, 140], [120, 130]]);
+  emit("assistant_delta", { delta: "done" });
+  const final = { ...timing, finished_at_ms: 160, outcome: "completed" };
+  emit("turn_finished", { outcome: "completed", timing: final });
+  assert.deepEqual(times(app.store.messages[0]), [[110, 140], [120, 130]]);
+  assert.equal(app.store.messages[0].tools[0].duration_ms, 12);
+  assert.deepEqual(app.store.messages.map((row) => row.turn_timing), [final, final]);
+  emit("turn_started", { timing: { ...timing, started_at_ms: 200 } });
+  emit("user_message", { submission_id: "next", text: "more" });
+  emit("assistant_delta", { delta: "partial" });
+  emit("tool_started", { ...read, call_id: "cancelled-read", started_at_ms: 202 });
+  const interrupted = { started_at_ms: 200, waiting_ms: 5, finished_at_ms: 210, outcome: "interrupted" };
+  emit("turn_finished", { outcome: "interrupted", timing: interrupted });
+  assert.deepEqual(app.store.messages.map((row) => row.turn_timing), [final, final, undefined, interrupted]);
+  assert.equal(app.store.messages.at(-1).tools[0].status, "cancelled");
+  assert.deepEqual(times(app.store.messages.at(-1)), [[202, 210]]);
+});
+
+test("a member handoff closes one timing interval and starts the next without going idle", () => {
+  let seq = 100;
+  const emit = (type, payload) => latestSource().emit(type, { seq: ++seq, session_id: "A", type, payload });
+  const first = { started_at_ms: 100, waiting_ms: 20 };
+  emit("turn_started", { timing: first });
+  emit("assistant_delta", { delta: "first" });
+  const previous = { ...first, outcome: "completed", finished_at_ms: 200 };
+  const next = { started_at_ms: 230, waiting_ms: 0 };
+  emit("user_message", { submission_id: "handoff", text: "next", previous_turn_timing: previous, next_turn_timing: next });
+  assert.deepEqual(app.store.messages[0].turn_timing, previous);
+  assert.equal(app.store.snapshot.session.status, "running");
+  assert.deepEqual(app.store.snapshot.active_turn.timing, next);
+  assert.equal(app.store.snapshot.active_turn.steps.length, 0);
+});
+
+test("an empty interrupted turn uses its own user row, never a previous prompt", () => {
+  let seq = 100;
+  const emit = (type, payload) => latestSource().emit(type, { seq: ++seq, session_id: "A", type, payload });
+  const prompt = { submission_id: "u", text: "stop" };
+  const timing = { started_at_ms: 100, waiting_ms: 0 };
+  emit("user_message", prompt);
+  emit("turn_started", { timing });
+  emit("user_message", { ...prompt, message_id: "seq-1" });
+  emit("assistant_delta", { delta: "  " });
+  emit("interrupted", {});
+  assert.equal(app.store.messages[0].turn_timing, undefined);
+  const final = { ...timing, finished_at_ms: 120, outcome: "interrupted" };
+  emit("turn_finished", { outcome: "interrupted", timing: final });
+  assert.deepEqual(app.store.messages.map((row) => [row.id, row.turn_timing]), [["seq-1", final]]);
+  emit("turn_started", { timing: { ...timing, started_at_ms: 200 } });
+  emit("turn_finished", { outcome: "interrupted", timing: { ...final, started_at_ms: 200, finished_at_ms: 240 } });
+  assert.deepEqual(app.store.messages.map((row) => row.turn_timing), [final]);
+});
+
 test("resync keeps one live row per recorded reply through tool completion and turn finish", async () => {
   const text = "Checking the files";
   const tool = { call_id: "read-1", name: "fs__read", summary: "read", status: "running", output: "" };
@@ -302,10 +395,17 @@ test("resync keeps one live row per recorded reply through tool completion and t
   const step = (message_id, tools) => ({ message_id, assistant_text: text, reasoning: "", reasoning_done: true, tools });
   const snapshot = snapshots.get("A");
   snapshot.session.status = "running";
-  snapshot.active_turn = { steps: [step("seq-9", []), step(null, [tool])] };
-  override = (url) => url.pathname.endsWith("/messages")
-    ? Response.json({ messages: [reply(4, []), reply(9, []), reply(11, [tool])], next_before: 1 })
-    : undefined;
+  const timing = { started_at_ms: 100, waiting_ms: 10 };
+  snapshot.active_turn = { timing, steps: [step("seq-9", []), step(null, [{ ...tool, started_at_ms: 120 }])] };
+  const earlier = { started_at_ms: 10, waiting_ms: 0, finished_at_ms: 80, outcome: "completed" };
+  const answer = { ...reply(4, []), turn_row: { kind: "answer" }, turn_timing: earlier };
+  const process = { ...reply(2, [{ ...tool, started_at_ms: 20, finished_at_ms: 40 }]), turn_row: { kind: "process" }, turn_timing: earlier };
+  override = (url) => {
+    if (!url.pathname.endsWith("/messages")) return;
+    return url.searchParams.has("before")
+      ? Response.json({ messages: [process, answer], next_before: null })
+      : Response.json({ messages: [answer, reply(9, []), reply(11, [tool])], next_before: 4 });
+  };
   const oldSource = latestSource();
   oldSource.emit("resync_required", {});
   await until(() => latestSource() !== oldSource);
@@ -313,21 +413,33 @@ test("resync keeps one live row per recorded reply through tool completion and t
   assert.deepEqual(rows().map((row) => row.text ?? row.assistant_text), [text, text, text]);
   const emit = (seq, type, payload) => latestSource().emit(type, { seq, session_id: "A", type, payload });
   emit(101, "assistant_persisted", { message_id: "seq-11" });
-  emit(102, "tool_finished", { call_id: tool.call_id, outcome: "success", summary: "read", output: "contents" });
+  assert.deepEqual(app.store.snapshot.active_turn.timing, timing);
+  emit(102, "tool_finished", { call_id: tool.call_id, outcome: "success", summary: "read", output: "contents", finished_at_ms: 140 });
   assert.equal(rows().at(-1).tools[0].status, "success");
   emit(103, "tool_pending", { call_id: "read-2", name: tool.name });
   emit(104, "assistant_persisted", { message_id: "seq-14" });
   emit(105, "tool_finished", { call_id: "read-2", outcome: "success", summary: "read" });
   emit(106, "assistant_delta", { delta: text });
   emit(107, "assistant_persisted", { message_id: "seq-17" });
-  emit(108, "turn_finished", { outcome: "completed" });
+  const final = { ...timing, outcome: "completed", finished_at_ms: 180 };
+  emit(108, "turn_finished", { outcome: "completed", timing: final });
   assert.deepEqual(rows().map((row) => row.id), ["seq-4", "seq-9", "seq-11", "seq-14", "seq-17"]);
+  assert.deepEqual(rows().map((row) => row.turn_timing), [earlier, final, final, final, final]);
+  assert.equal(rows()[2].tools[0].started_at_ms, 120);
+  assert.equal(rows()[2].tools[0].finished_at_ms, 140);
+  assert.equal(rows()[3].tools[0].started_at_ms, undefined);
+  assert.equal(rows()[3].tools[0].finished_at_ms, undefined);
   assert.equal(rows()[2].tools[0].output, "contents");
   assert.equal(rows()[3].tools[0].call_id, "read-2");
   assert.equal(rows()[4].text, text);
   assert.deepEqual(rows().map((row) => row.turn_row?.kind), [
-    undefined, "process", "process", "process", "answer",
+    "answer", "process", "process", "process", "answer",
   ]);
+  await app.loadEarlierMessages();
+  assert.deepEqual(rows().map((row) => row.id), ["seq-2", "seq-4", "seq-9", "seq-11", "seq-14", "seq-17"]);
+  assert.deepEqual(rows()[0].turn_timing, earlier);
+  assert.equal(rows()[0].turn_row.kind, "process");
+  assert.deepEqual(rows()[0].tools, process.tools);
 });
 
 test("switching sessions discards an older recovery and uses the new session cursor", async () => {
@@ -1921,6 +2033,25 @@ test("list-only reconnect detects expired authentication without reopening a ses
   await until(() => app.store.authStatus === "unauthenticated");
   assert.equal(latestSource(), source);
   assert.equal(app.store.snapshot, null);
+});
+
+test("an interrupted snapshot turn can finish before its user row loads", async () => {
+  const history = deferred();
+  const timing = { started_at_ms: 100, waiting_ms: 0 };
+  snapshots.get("B").active_turn = { user_message_id: "seq-9", timing, steps: [] };
+  override = (url) => url.pathname === "/v1/sessions/B/messages" ? history.promise : undefined;
+  const switching = app.switchSession("B");
+  await until(() => latestSource().url.searchParams.get("session_id") === "B");
+  const final = { ...timing, finished_at_ms: 200, outcome: "interrupted" };
+  latestSource().emit("turn_finished", {
+    seq: 6, session_id: "B", type: "turn_finished", payload: { outcome: "interrupted", timing: final },
+  });
+  history.resolve(Response.json({ messages: [
+    { id: "seq-9", role: "user", text: "stop" },
+    { id: "seq-12", role: "user", text: "next" },
+  ] }));
+  await switching;
+  assert.deepEqual(app.store.messages.map((row) => row.turn_timing), [final, undefined]);
 });
 
 test("a late history page keeps messages streamed while opening the session", async () => {

@@ -75,7 +75,8 @@ pub enum SessionEvent {
     Quit,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TurnOutcome {
     Completed,
     Failed,
@@ -211,8 +212,15 @@ impl TokenUsageEvent {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TurnHandoff {
+    pub finished_at_ms: u64,
+    pub started_at_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserMessageEvent {
+    pub(crate) handoff: Option<TurnHandoff>,
     pub message_id: Option<String>,
     pub submission_id: String,
     pub content: UserMessageContent,
@@ -238,6 +246,7 @@ impl UserMessageEvent {
 
     pub fn from_submission(submission: UserMessageSubmission) -> Self {
         Self {
+            handoff: None,
             message_id: None,
             submission_id: submission.id,
             content: submission.content,
@@ -247,6 +256,7 @@ impl UserMessageEvent {
 
     pub fn queued_submission(submission: UserMessageSubmission) -> Self {
         Self {
+            handoff: None,
             message_id: None,
             submission_id: submission.id,
             content: submission.content,
@@ -513,6 +523,7 @@ pub struct ToolFinishedEvent {
     pub name: String,
     pub summary: String,
     pub outcome: ToolOutcome,
+    pub duration_ms: Option<u64>,
     pub output: Option<String>,
 }
 
@@ -561,6 +572,7 @@ impl ToolFinishedEvent {
             name: name.into(),
             summary: summary.into(),
             outcome,
+            duration_ms: None,
             output: None,
         }
     }

@@ -8,6 +8,7 @@ pub(super) fn task_views(tasks: &SessionTasks) -> Vec<RunningTaskView> {
         .iter()
         .map(|task| RunningTaskView {
             id: task.id.clone(),
+            started_at_ms: task.started_at_ms,
             kind: match task.kind {
                 SessionTaskKind::Shell => RunningTaskKind::Shell,
                 SessionTaskKind::Subagent => RunningTaskKind::Subagent,

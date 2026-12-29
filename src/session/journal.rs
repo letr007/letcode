@@ -48,6 +48,7 @@ pub(crate) fn persist_turn_start(
         recorder.append_transaction(vec![(trigger, branch.clone()), (start, branch)])?[0].sequence
     };
     recorder.clear_reasoning_observations();
+    recorder.user_wait = Default::default();
     Ok(sequence)
 }
 
@@ -120,6 +121,7 @@ pub fn persist_agent_event(
             name,
             ok,
             output,
+            ..
         } => {
             recorder.record_tool_call_finished(
                 call_id.clone(),
@@ -178,7 +180,9 @@ pub fn persist_agent_event(
         }
         AgentEvent::TurnFinalized(event) => {
             recorder.clear_reasoning_observations();
-            recorder.record_turn_finalized(event.clone())?;
+            let mut event = event.clone();
+            event.waiting_ms = Some(recorder.user_wait.elapsed_ms());
+            recorder.record_turn_finalized(event)?;
             JournalEffect::persisted(ContextProjection::None)
         }
         AgentEvent::ReasoningDelta { item_id, .. } => {

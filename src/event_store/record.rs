@@ -164,6 +164,8 @@ pub struct TurnStartedEvent {
 pub struct TurnFinalizedEvent {
     pub turn_id: u64,
     pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_ms: Option<u64>,
     pub tool_call_count: usize,
     pub continuation_count: usize,
     pub write_effects: usize,
@@ -918,6 +920,10 @@ pub enum TranscriptEvent {
     TurnInterrupted {
         #[serde(skip_serializing_if = "Option::is_none")]
         turn_id: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        failed: bool,
     },
     ContextExperimentReturned {
         branch_id: String,

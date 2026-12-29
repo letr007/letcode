@@ -10,26 +10,43 @@ pub(super) enum Prompt {
     Question(PendingQuestionState),
 }
 
+struct Request {
+    id: InteractionId,
+    child: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Interactions {
-    current: Option<InteractionId>,
-    waiting: VecDeque<(InteractionId, Prompt)>,
+    current: Option<Request>,
+    waiting: VecDeque<(Request, Prompt)>,
     parent_phase: AppPhase,
 }
 
 impl TuiRuntime {
-    pub(super) fn enqueue_interaction(&mut self, id: InteractionId, prompt: Prompt) {
-        self.interactions.waiting.push_back((id, prompt));
+    pub(super) fn enqueue_interaction(
+        &mut self,
+        id: InteractionId,
+        child: Option<&str>,
+        prompt: Prompt,
+    ) {
+        self.state.set_interaction_waiting(child, true);
+        self.interactions.waiting.push_back((
+            Request {
+                id,
+                child: child.map(str::to_owned),
+            },
+            prompt,
+        ));
         if self.interactions.current.is_none() {
             self.show_next_interaction();
         }
     }
 
     fn show_next_interaction(&mut self) {
-        let Some((id, prompt)) = self.interactions.waiting.pop_front() else {
+        let Some((request, prompt)) = self.interactions.waiting.pop_front() else {
             return;
         };
-        self.interactions.current = Some(id);
+        self.interactions.current = Some(request);
         self.interactions.parent_phase = self.state.phase;
         self.state.toast = None;
         match prompt {
@@ -51,23 +68,44 @@ impl TuiRuntime {
     }
 
     pub(super) fn end_interaction(&mut self, id: InteractionId) {
-        if self.interactions.current != Some(id) {
-            self.interactions
-                .waiting
-                .retain(|(queued, _)| *queued != id);
+        let request = if let Some(request) = self
+            .interactions
+            .current
+            .take_if(|request| request.id == id)
+        {
+            self.state.pending_question = None;
+            self.state.pending_permission = None;
+            self.state.phase = self.interactions.parent_phase;
+            self.show_next_interaction();
+            request
+        } else if let Some((request, _)) = self
+            .interactions
+            .waiting
+            .iter()
+            .position(|(queued, _)| queued.id == id)
+            .and_then(|index| self.interactions.waiting.remove(index))
+        {
+            request
+        } else {
             return;
-        }
-        self.interactions.current = None;
-        self.state.pending_question = None;
-        self.state.pending_permission = None;
-        self.state.phase = self.interactions.parent_phase;
-        self.show_next_interaction();
+        };
+        let waiting = self
+            .interactions
+            .current
+            .iter()
+            .chain(self.interactions.waiting.iter().map(|(queued, _)| queued))
+            .any(|other| other.child == request.child);
+        self.state
+            .set_interaction_waiting(request.child.as_deref(), waiting);
     }
 
     pub(super) fn clear_interactions(&mut self) {
-        self.interactions.waiting.clear();
-        if let Some(id) = self.interactions.current {
-            self.end_interaction(id);
+        for (request, _) in self.interactions.waiting.drain(..) {
+            self.state
+                .set_interaction_waiting(request.child.as_deref(), false);
+        }
+        if let Some(request) = &self.interactions.current {
+            self.end_interaction(request.id);
         }
     }
 
@@ -79,7 +117,7 @@ impl TuiRuntime {
         &mut self,
         reply: impl FnOnce(&SessionManager, InteractionId) -> Result<(), InteractionError>,
     ) {
-        let Some(id) = self.interactions.current else {
+        let Some(id) = self.interactions.current.as_ref().map(|request| request.id) else {
             return;
         };
         match reply(&self.manager, id) {

@@ -793,6 +793,48 @@ async fn a_cancelled_delegate_preserves_finished_calls_and_cancels_only_remainin
 }
 
 #[tokio::test]
+async fn parallel_tool_finish_durations_match_execution_summaries() {
+    let mut agent = Agent::new("model", 4, 4);
+    agent.set_model_route_authority(ModelRoute::new("test", "model"), recovery_route());
+    agent.begin_turn(|_| Ok(())).unwrap();
+    let calls = ["first", "second"].map(|id| HistoryToolCall {
+        call_id: id.into(),
+        name: "fs__list".into(),
+        arguments_json: r#"{"path":".","offset":0,"limit":1}"#.into(),
+    });
+    agent.append_assistant_tool_calls("", &calls).unwrap();
+    let mut finished = Vec::new();
+    let mut summaries = Vec::new();
+    agent
+        .execute_tool_calls_and_record(
+            &mut Vec::new(),
+            None,
+            &calls,
+            &mut |event| {
+                match event {
+                    AgentEvent::ToolCallFinished {
+                        call_id,
+                        duration_ms,
+                        ..
+                    } => {
+                        finished.push((call_id, duration_ms));
+                    }
+                    AgentEvent::ToolExecutionSummary(summary) => {
+                        summaries.push((summary.call_id, summary.duration_ms));
+                    }
+                    _ => {}
+                }
+                std::future::ready(Ok(()))
+            },
+            &mut |_| std::future::ready(Ok(PermissionApproval::AllowOnce)),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(finished.as_slice(), [(_, Some(_)), (_, Some(_))]));
+    assert_eq!(finished, summaries);
+}
+
+#[tokio::test]
 async fn interrupt_preserves_an_exclusive_tool_result_awaiting_commit() {
     let mut agent = Agent::new("model", 4, 4);
     let route = recovery_route();

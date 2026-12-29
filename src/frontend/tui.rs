@@ -47,6 +47,7 @@ pub(crate) mod terminal_input;
 pub mod theme;
 pub mod theme_file;
 pub mod timeline;
+mod timing;
 
 // Transcript rendering pipeline (four files, clear layering):
 //   transcript_read_model: TranscriptRecord (disk) -> Timeline model

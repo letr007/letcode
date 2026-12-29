@@ -9,6 +9,7 @@ use super::timeline::{
     DelegationView, MessageRole, PermissionPromptStatus, Timeline, restored_tool_summary,
 };
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
+use crate::projection::timing::TurnHistory;
 use crate::projection::user_content::UserMessageSubmission;
 use crate::session::{
     ErrorEvent, TodoSnapshotEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent,
@@ -23,7 +24,6 @@ pub(crate) fn timeline_from_transcript_records(records: &[TranscriptRecord]) -> 
         })
     });
     let mut projection = TranscriptTimelineProjection::default();
-    projection.timeline.begin_bulk_restore();
     for record in records {
         match &restore {
             Some(values) => {
@@ -38,9 +38,10 @@ pub(crate) fn timeline_from_transcript_records(records: &[TranscriptRecord]) -> 
     projection.timeline
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct TranscriptTimelineProjection {
     timeline: Timeline,
+    turns: TurnHistory,
     /// The child's delegation prompt is recorded as a user message; the delegation block replaces it.
     pending_delegation_prompt: bool,
 }
@@ -121,6 +122,17 @@ fn restore_event(values: &crate::session::redact::RestoreMap, event: &mut Transc
 
 impl TranscriptTimelineProjection {
     fn apply_record(&mut self, record: &TranscriptRecord) {
+        let timing = self.turns.apply(record);
+        let tool_timestamp = match &record.event {
+            TranscriptEvent::ToolCallStarted { .. }
+            | TranscriptEvent::ToolCallFinished { .. }
+            | TranscriptEvent::ToolCallCancelled { .. } => record.timestamp_ms,
+            TranscriptEvent::SubagentResult { status, .. } if status != "interrupted" => {
+                record.timestamp_ms
+            }
+            _ => 0,
+        };
+        self.timeline.restore_record_at(tool_timestamp);
         match &record.event {
             TranscriptEvent::UserMessage { content } => {
                 if std::mem::take(&mut self.pending_delegation_prompt) {
@@ -162,6 +174,7 @@ impl TranscriptTimelineProjection {
                             arguments: Some(call.arguments.to_string()),
                         });
                         self.timeline.push_tool_finished(ToolFinishedEvent {
+                            duration_ms: None,
                             call_id: call.call_id.clone(),
                             name: call.name.clone(),
                             summary: restored_tool_summary(&call.name, output.ok),
@@ -252,6 +265,7 @@ impl TranscriptTimelineProjection {
                 output,
             } => {
                 self.timeline.push_tool_finished(ToolFinishedEvent {
+                    duration_ms: None,
                     call_id: call_id.clone(),
                     name: name.clone(),
                     summary: restored_tool_summary(name, *ok),
@@ -326,12 +340,13 @@ impl TranscriptTimelineProjection {
             }
             TranscriptEvent::TurnStarted(_) => self.timeline.start_or_resume_turn(),
             TranscriptEvent::TurnInterrupted { .. } => {
-                self.timeline.finish_turn(false);
+                self.timeline.finish_turn(false, timing);
                 self.timeline.cancel_foreground_subagent_waits();
                 self.timeline.cancel_active_tools();
             }
             TranscriptEvent::TurnFinalized(event) => {
-                self.timeline.finish_turn(event.outcome == "completed");
+                self.timeline
+                    .finish_turn(event.outcome == "completed", timing);
                 if event.outcome == "interrupted" {
                     self.timeline.cancel_foreground_subagent_waits();
                     self.timeline.cancel_active_tools();
@@ -362,6 +377,12 @@ impl TranscriptTimelineProjection {
             }
             TranscriptEvent::SubagentResult { run_id, .. } => {
                 self.timeline.settle_subagent_run(run_id);
+            }
+            TranscriptEvent::ToolExecutionSummary(event) => {
+                if let Some(duration) = event.duration_ms {
+                    self.timeline
+                        .restore_tool_duration(&event.call_id, duration);
+                }
             }
             TranscriptEvent::SubagentActivated { .. }
             | TranscriptEvent::SubagentLifecycle { .. }
@@ -394,7 +415,6 @@ impl TranscriptTimelineProjection {
             | TranscriptEvent::AssistantToolCallBatch { .. }
             | TranscriptEvent::InternalContinuation { .. }
             | TranscriptEvent::ValidationAdvisory(_)
-            | TranscriptEvent::ToolExecutionSummary(_)
             | TranscriptEvent::LogicalCheckpoint(_)
             | TranscriptEvent::HistorianExchange(_)
             | TranscriptEvent::Unknown => {}

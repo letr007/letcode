@@ -70,6 +70,7 @@ fn stopping_survives_turn_end_and_unrelated_child_events_until_the_task_finishes
     let handle = ingress.handle();
     events.send(start_agent()).unwrap();
     events.send(shell_started()).unwrap();
+    let initial = handle.subscribe().unwrap().view.tasks;
     let mut result =
         ToolFinishedEvent::new("shared", "agent__explore", "running", ToolOutcome::Success);
     result.output =
@@ -118,6 +119,9 @@ fn stopping_survives_turn_end_and_unrelated_child_events_until_the_task_finishes
     let [agent, shell] = current.view.tasks.items() else {
         panic!("expected both tasks")
     };
+    assert!(agent.started_at_ms > 0 && shell.started_at_ms > 0);
+    assert_eq!(agent.started_at_ms, initial.items()[0].started_at_ms);
+    assert_eq!(shell.started_at_ms, initial.items()[1].started_at_ms);
     assert_eq!(agent.status, SessionTaskStatus::Stopping);
     assert_eq!(agent.child_session_id.as_deref(), Some("child"));
     assert_eq!(shell.kind, SessionTaskKind::Shell);

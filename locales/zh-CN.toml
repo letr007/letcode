@@ -404,6 +404,13 @@ child = "旁路会话和子代理视图不能同时打开。"
 unavailable = "旁路会话中不能使用此命令。"
 busy = "请先处理旁路中的待办交互或草稿。"
 
+[timing]
+elapsed = "耗时"
+waited = "等待"
+process = "展开过程"
+collapse = "收起过程"
+aborted = "已终止"
+
 [sidebar]
 title = "会话"
 model = "模型"

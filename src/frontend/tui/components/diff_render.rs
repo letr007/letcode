@@ -75,7 +75,7 @@ fn render_content_document(
         })
         .collect();
     render_diff_document(
-        &format!("{label} {path}"),
+        &timed_title(tool, &format!("{label} {path}"), width.saturating_sub(3)),
         &[body],
         false,
         theme,
@@ -131,7 +131,7 @@ pub(super) fn render_edit_diff_document(
     let mut document = Document::default();
     for (path, groups) in files {
         document.append(render_diff_document(
-            &format!("Patch {path}"),
+            &timed_title(tool, &format!("Patch {path}"), width.saturating_sub(3)),
             &groups,
             true,
             theme,

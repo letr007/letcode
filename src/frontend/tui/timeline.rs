@@ -5,6 +5,7 @@ use crate::agent::{
     subagent_tool_name_for_agent_name,
 };
 use crate::event_store::TranscriptRecord;
+use crate::projection::timing::{TurnTiming, now_ms};
 use crate::projection::user_content::UserAttachment;
 use crate::session::{
     AssistantDeltaEvent, ErrorEvent, PermissionDecision, PermissionRequestEvent,
@@ -14,6 +15,7 @@ use crate::session::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::assistant_fade::ASSISTANT_FADE_DURATION;
+use super::timing::{ToolTiming, TurnSummary};
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -49,6 +51,7 @@ pub enum TimelineItem {
     Permission(PermissionView),
     AutoReview(AutoReviewDecisionView),
     Error(ErrorView),
+    TurnSummary(TurnSummary),
     /// Durable compaction block: drawn rules + markdown summary (streaming or final).
     Compaction(CompactionView),
 }
@@ -185,7 +188,10 @@ impl TimelineItem {
 
                 blocks
             }
-            Self::Delegation(_) | Self::Compaction(_) | Self::UserShell(_) => Vec::new(),
+            Self::Delegation(_)
+            | Self::Compaction(_)
+            | Self::UserShell(_)
+            | Self::TurnSummary(_) => Vec::new(),
         }
     }
 }
@@ -311,6 +317,7 @@ impl UserShellView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolView {
+    pub timing: ToolTiming,
     pub call_id: String,
     pub name: String,
     pub summary: String,
@@ -320,6 +327,16 @@ pub struct ToolView {
 }
 
 impl ToolView {
+    pub(super) fn duration_label(&self) -> Option<String> {
+        self.timing.label(
+            matches!(
+                self.status,
+                ToolExecutionStatus::Failed | ToolExecutionStatus::Cancelled
+            ),
+            is_subagent_tool_name(&self.name) || self.name == crate::tool::names::TOOL_AGENT_WAIT,
+        )
+    }
+
     pub(super) fn is_file_change(&self) -> bool {
         use crate::tool::names::{TOOL_EDIT_APPLY_PATCH, TOOL_FS_APPEND, TOOL_FS_WRITE};
         matches!(
@@ -339,6 +356,7 @@ pub struct DelegationView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SubagentToolBinding {
+    started_at_ms: Option<u64>,
     call_id: String,
     run_id: String,
     child_session_id: String,
@@ -351,6 +369,7 @@ struct SubagentToolBinding {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveSubagent {
+    pub started_at_ms: Option<u64>,
     pub agent_name: String,
     pub task: String,
     pub title: Option<String>,
@@ -514,12 +533,20 @@ pub struct CompactionView {
     pub streaming: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResultPart {
+    Visible,
+    Process(usize),
+    Answer(usize),
+}
+
 #[derive(Debug, Clone)]
 pub struct Timeline {
     items: Vec<TimelineItem>,
     turn_start: Option<usize>,
     handoff_start: Option<usize>,
-    result_hidden: Vec<bool>,
+    pub(super) turn_timing: Option<TurnTiming>,
+    result_parts: Vec<ResultPart>,
     last_message: Option<String>,
     revisions: Vec<u64>,
     next_revision: u64,
@@ -528,7 +555,7 @@ pub struct Timeline {
     last_reasoning_tick_second: Option<u64>,
     tool_indices: HashMap<String, usize>,
     permission_indices: HashMap<String, usize>,
-    bulk_appending: bool,
+    restoring_at_ms: Option<u64>,
     subagent_tools_by_run: HashMap<String, SubagentToolBinding>,
     subagent_run_by_child: HashMap<String, String>,
     foreground_waits: HashMap<String, String>,
@@ -551,7 +578,8 @@ impl Default for Timeline {
             items: Vec::new(),
             turn_start: None,
             handoff_start: None,
-            result_hidden: Vec::new(),
+            turn_timing: None,
+            result_parts: Vec::new(),
             last_message: None,
             revisions: Vec::new(),
             next_revision: 0,
@@ -560,7 +588,7 @@ impl Default for Timeline {
             last_reasoning_tick_second: None,
             tool_indices: HashMap::new(),
             permission_indices: HashMap::new(),
-            bulk_appending: false,
+            restoring_at_ms: None,
             subagent_tools_by_run: HashMap::new(),
             subagent_run_by_child: HashMap::new(),
             foreground_waits: HashMap::new(),
@@ -620,6 +648,7 @@ impl Timeline {
     }
 
     pub(crate) fn inherit_live_tasks(&mut self, previous: Self, active_shells: &[String]) {
+        self.turn_timing = previous.turn_timing;
         for id in active_shells {
             if let Some(index) = self.user_shell_index(id)
                 && let TimelineItem::UserShell(shell) = &mut self.items[index]
@@ -645,7 +674,18 @@ impl Timeline {
             });
             if binding.finished || cancelled {
                 self.settle_subagent_run(&run);
-            } else if !self.subagent_tools_by_run.contains_key(&run) {
+            } else if let Some(current) = self.subagent_tools_by_run.get(&run) {
+                if !current.finished
+                    && let Some(index) = self.find_tool_index(&current.call_id)
+                    && let TimelineItem::Tool(tool) = &mut self.items[index]
+                {
+                    tool.timing = ToolTiming {
+                        started_at_ms: binding.started_at_ms,
+                        live: binding.started_at_ms.is_some(),
+                        ..ToolTiming::default()
+                    };
+                }
+            } else {
                 self.bind_subagent(binding);
             }
         }
@@ -679,53 +719,161 @@ impl Timeline {
         }
     }
 
-    pub(super) fn finish_turn(&mut self, completed: bool) {
-        let Some(start) = self.turn_start.take() else {
+    pub(super) fn restore_live_timing(
+        &mut self,
+        turn: Option<TurnTiming>,
+        tools: &std::collections::BTreeMap<String, u64>,
+    ) {
+        self.turn_timing = turn;
+        for (id, &start) in tools {
+            if let Some(index) = self.find_tool_index(id)
+                && let TimelineItem::Tool(tool) = &mut self.items[index]
+            {
+                tool.timing.started_at_ms = Some(start);
+                tool.timing.live = true;
+                self.bump_revision(index);
+            }
+        }
+    }
+
+    pub(super) fn set_turn_waiting(&mut self, waiting: bool) {
+        if let Some(timing) = self.turn_timing.as_mut() {
+            timing.set_waiting(waiting, now_ms());
+        }
+    }
+
+    pub(super) fn finish_turn(&mut self, completed: bool, timing: Option<TurnTiming>) {
+        if !completed
+            && timing.is_none()
+            && self.restoring_at_ms.is_some()
+            && let Some(start) = self.turn_start
+        {
+            // A recovery cancellation is recorded on reopen, not when the tool stopped.
+            for item in &mut self.items[start..] {
+                if let TimelineItem::Tool(tool) = item
+                    && tool.status == ToolExecutionStatus::Cancelled
+                {
+                    tool.timing = ToolTiming::default();
+                }
+            }
+        }
+        let mut summary = TurnSummary {
+            timing,
+            has_process: false,
+            expanded: false,
+        };
+        let answer = self.fold_result(completed, &mut summary);
+        if !summary.has_process && !summary.show_duration() {
+            return;
+        }
+        let Some(answer) = answer else {
+            self.push_item(TimelineItem::TurnSummary(summary));
             return;
         };
+        let revision = self.next_item_revision();
+        self.items
+            .insert(answer, TimelineItem::TurnSummary(summary));
+        self.revisions.insert(answer, revision);
+        self.result_parts.insert(answer, ResultPart::Visible);
+        // Peer calls may follow the answer. Avoid reindexing the entire history on each turn.
+        for index in answer + 2..self.committed_len() {
+            let slot = match &self.items[index] {
+                TimelineItem::Tool(tool) => self.tool_indices.get_mut(&tool.call_id),
+                TimelineItem::Permission(prompt) => {
+                    self.permission_indices.get_mut(&prompt.call_id)
+                }
+                _ => None,
+            };
+            if let Some(slot) = slot
+                && *slot == index - 1
+            {
+                *slot = index;
+            }
+        }
+    }
+
+    fn fold_result(&mut self, completed: bool, summary: &mut TurnSummary) -> Option<usize> {
+        let start = self.turn_start.take()?;
         let last_message = self.last_message.take();
         // 交接会结束模型回合，但下一条通信仍可能接续尚未答复的工作。
         self.handoff_start = completed.then_some(start);
         if !completed {
-            return;
+            return None;
         }
         let end = self.committed_len();
-        let Some(answer) = (start..end).rev().find(|&index| match &self.items[index] {
+        let answer = (start..end).rev().find(|&index| match &self.items[index] {
             TimelineItem::Assistant(message) => !message.text.trim().is_empty(),
             TimelineItem::Tool(tool) => !matches!(
                 tool.name.as_str(),
                 crate::tool::names::TOOL_PEER_SEND | crate::tool::names::TOOL_PEER_DISCOVER
             ),
             _ => false,
-        }) else {
-            return;
-        };
+        })?;
         let TimelineItem::Assistant(message) = &mut self.items[answer] else {
-            return;
+            return None;
         };
         if last_message
             .as_deref()
             .is_some_and(|text| text.trim().is_empty())
         {
-            return;
+            return None;
         }
         self.handoff_start = None;
+        summary.has_process = last_message
+            .as_ref()
+            .is_some_and(|text| text != &message.text);
         message.result_text = last_message;
-        self.result_hidden.resize(end, false);
+        self.result_parts.resize(end, ResultPart::Visible);
         for index in start..end {
-            self.result_hidden[index] = index != answer
+            if index != answer
                 && !matches!(
                     self.items[index],
                     TimelineItem::UserShell(_)
                         | TimelineItem::Error(_)
                         | TimelineItem::Delegation(_)
-                );
+                        | TimelineItem::TurnSummary(_)
+                )
+            {
+                self.result_parts[index] = ResultPart::Process(answer);
+                summary.has_process = true;
+            }
+        }
+        if summary.has_process {
+            self.result_parts[answer] = ResultPart::Answer(answer);
         }
         self.bump_revision(answer);
+        Some(answer)
+    }
+
+    pub(super) fn process_summary(&self, index: usize) -> Option<usize> {
+        match self.result_parts.get(index) {
+            Some(ResultPart::Process(summary)) => Some(*summary),
+            _ => None,
+        }
     }
 
     pub(super) fn hidden_in_result(&self, index: usize) -> bool {
-        self.result_hidden.get(index).copied().unwrap_or(false)
+        self.process_summary(index)
+            .is_some_and(|summary| !self.process_expanded(summary))
+    }
+
+    pub(super) fn expanded_answer(&self, index: usize) -> bool {
+        matches!(self.result_parts.get(index), Some(ResultPart::Answer(summary)) if self.process_expanded(*summary))
+    }
+
+    fn process_expanded(&self, index: usize) -> bool {
+        matches!(&self.items[index], TimelineItem::TurnSummary(summary) if summary.expanded)
+    }
+
+    pub(super) fn toggle_turn_process(&mut self, index: usize) -> Option<bool> {
+        let TimelineItem::TurnSummary(summary) = self.items.get_mut(index)? else {
+            return None;
+        };
+        summary.expanded = !summary.expanded;
+        let expanded = summary.expanded;
+        self.bump_revision(index);
+        self.bump_revision(index + 1);
+        Some(expanded)
     }
 
     pub fn items(&self) -> &[TimelineItem] {
@@ -750,7 +898,8 @@ impl Timeline {
         let inserted_tool = matches!(&item, TimelineItem::Tool(_));
         self.mark_mutated();
 
-        let queued_index = if self.bulk_appending {
+        // Looking for a queued preview on each append would make bulk restore quadratic.
+        let queued_index = if self.restoring_at_ms.is_some() {
             None
         } else {
             self.items.iter().position(is_queued_user_item)
@@ -782,14 +931,20 @@ impl Timeline {
         }
     }
 
-    /// Bulk restore appends many items before any lookup runs; scanning for a
-    /// queued preview per item would make the restore quadratic in item count.
-    pub(crate) fn begin_bulk_restore(&mut self) {
-        self.bulk_appending = true;
+    pub(super) fn restore_record_at(&mut self, timestamp_ms: u128) {
+        self.restoring_at_ms = Some(u64::try_from(timestamp_ms).unwrap_or_default());
+    }
+
+    pub(super) fn restore_tool_duration(&mut self, call_id: &str, duration_ms: u64) {
+        if let Some(index) = self.find_tool_index(call_id)
+            && let TimelineItem::Tool(tool) = &mut self.items[index]
+        {
+            tool.timing.duration_ms = Some(duration_ms);
+        }
     }
 
     pub(crate) fn finish_bulk_restore(&mut self) {
-        self.bulk_appending = false;
+        self.restoring_at_ms = None;
         for item in &mut self.items {
             let TimelineItem::UserShell(shell) = item else {
                 continue;
@@ -866,8 +1021,15 @@ impl Timeline {
                     *start -= 1;
                 }
             }
-            if index < self.result_hidden.len() {
-                self.result_hidden.remove(index);
+            if index < self.result_parts.len() {
+                self.result_parts.remove(index);
+                for part in &mut self.result_parts {
+                    if let ResultPart::Process(summary) | ResultPart::Answer(summary) = part
+                        && *summary > index
+                    {
+                        *summary -= 1;
+                    }
+                }
             }
             if index < self.revisions.len() {
                 self.revisions.remove(index);
@@ -1379,6 +1541,7 @@ impl Timeline {
     }
 
     pub fn push_tool_started(&mut self, event: ToolStartedEvent) -> bool {
+        let timing = ToolTiming::start(self.restoring_at_ms);
         if is_subagent_tool_name(&event.name) {
             let agent_name = agent_name_for_subagent_tool(&event.name)
                 .unwrap_or(event.name.as_str())
@@ -1402,6 +1565,7 @@ impl Timeline {
             self.pending_subagent_starts
                 .retain(|binding| binding.call_id != event.call_id);
             self.pending_subagent_starts.push(SubagentToolBinding {
+                started_at_ms: timing.started_at_ms,
                 call_id: event.call_id.clone(),
                 run_id: String::new(),
                 child_session_id: String::new(),
@@ -1417,6 +1581,7 @@ impl Timeline {
                 if tool.status == ToolExecutionStatus::Cancelled {
                     return false;
                 }
+                tool.timing = timing;
                 tool.name = event.name;
                 tool.summary = event.summary;
                 tool.arguments = event.arguments;
@@ -1428,6 +1593,7 @@ impl Timeline {
         }
 
         self.push_item(TimelineItem::Tool(ToolView {
+            timing,
             call_id: event.call_id,
             name: event.name,
             summary: event.summary,
@@ -1455,6 +1621,7 @@ impl Timeline {
         }
 
         self.push_item(TimelineItem::Tool(ToolView {
+            timing: ToolTiming::default(),
             call_id: event.call_id,
             name: event.name,
             summary: "preparing input".into(),
@@ -1516,6 +1683,7 @@ impl Timeline {
                 self.subagent_run_by_child
                     .insert(result.child_session_id.clone(), result.run_id.clone());
                 self.bind_subagent(SubagentToolBinding {
+                    started_at_ms: self.tool_started_at(&event.call_id),
                     call_id: event.call_id.clone(),
                     run_id: result.run_id.clone(),
                     child_session_id: result.child_session_id.clone(),
@@ -1557,7 +1725,7 @@ impl Timeline {
         };
 
         let call_id = event.call_id.clone();
-        if !self.push_ordinary_tool_finished(event) {
+        if !self.push_ordinary_tool_finished(event, subagent_binding.is_some()) {
             return false;
         }
 
@@ -1590,6 +1758,7 @@ impl Timeline {
             self.subagent_run_by_child
                 .insert(child_session_id.clone(), run_id.clone());
             self.bind_subagent(SubagentToolBinding {
+                started_at_ms: self.tool_started_at(&call_id),
                 call_id: call_id.clone(),
                 run_id,
                 child_session_id,
@@ -1622,7 +1791,7 @@ impl Timeline {
             .iter()
             .find_map(|(run_id, call_id)| (call_id == &event.call_id).then(|| run_id.clone()));
         if self.find_tool_index(&event.call_id).is_some() {
-            let finished = self.push_ordinary_tool_finished(event);
+            let finished = self.push_ordinary_tool_finished(event, false);
             if let Some(run_id) = foreground_run_id {
                 self.foreground_waits.remove(&run_id);
             }
@@ -1635,11 +1804,19 @@ impl Timeline {
         false
     }
 
-    fn push_ordinary_tool_finished(&mut self, event: ToolFinishedEvent) -> bool {
+    fn push_ordinary_tool_finished(
+        &mut self,
+        event: ToolFinishedEvent,
+        still_running: bool,
+    ) -> bool {
         if let Some(index) = self.find_tool_index(&event.call_id) {
             if let TimelineItem::Tool(tool) = &mut self.items[index] {
                 if tool.status == ToolExecutionStatus::Cancelled {
                     return false;
+                }
+                if !still_running {
+                    tool.timing.finish(self.restoring_at_ms);
+                    tool.timing.duration_ms = event.duration_ms;
                 }
                 tool.name = event.name;
                 tool.summary = event.summary;
@@ -1652,6 +1829,10 @@ impl Timeline {
             self.bump_revision(index);
         } else {
             self.push_item(TimelineItem::Tool(ToolView {
+                timing: ToolTiming {
+                    duration_ms: event.duration_ms,
+                    ..ToolTiming::default()
+                },
                 call_id: event.call_id,
                 name: event.name,
                 summary: event.summary,
@@ -1692,6 +1873,7 @@ impl Timeline {
         let Some(TimelineItem::Tool(tool)) = self.items.get_mut(index) else {
             return false;
         };
+        tool.timing.finish(self.restoring_at_ms);
         tool.status = ToolExecutionStatus::Cancelled;
         tool.summary = "subagent wait cancelled".into();
         tool.output = serde_json::to_string(&serde_json::json!({
@@ -1722,6 +1904,7 @@ impl Timeline {
             let Some(TimelineItem::Tool(tool)) = self.items.get_mut(index) else {
                 continue;
             };
+            tool.timing.finish(self.restoring_at_ms);
             tool.status = ToolExecutionStatus::Cancelled;
             tool.summary = "subagent wait cancelled".into();
             tool.output = serde_json::to_string(&serde_json::json!({
@@ -1764,6 +1947,7 @@ impl Timeline {
                     ToolExecutionStatus::Pending | ToolExecutionStatus::Running
                 )
             {
+                tool.timing.finish(self.restoring_at_ms);
                 tool.status = ToolExecutionStatus::Cancelled;
                 if tool.summary.is_empty() {
                     tool.summary = format!("{} cancelled", tool.name);
@@ -1789,6 +1973,7 @@ impl Timeline {
             {
                 tool.name = name.to_string();
                 tool.summary = format!("{name} cancelled");
+                tool.timing.finish(self.restoring_at_ms);
                 tool.status = ToolExecutionStatus::Cancelled;
             }
             self.bump_revision(index);
@@ -1796,6 +1981,7 @@ impl Timeline {
         }
 
         self.push_item(TimelineItem::Tool(ToolView {
+            timing: ToolTiming::default(),
             call_id: call_id.to_string(),
             name: name.to_string(),
             summary: format!("{name} cancelled"),
@@ -2173,6 +2359,7 @@ impl Timeline {
             return false;
         };
         let mut waiting = origin.clone();
+        waiting.timing = ToolTiming::start(self.restoring_at_ms);
         waiting.call_id = wait_call_id.to_string();
         waiting.name = subagent_tool_name_for_agent_name(&binding.agent_name)
             .unwrap_or(origin.name.as_str())
@@ -2275,6 +2462,7 @@ impl Timeline {
                 )
             };
             self.bind_subagent(SubagentToolBinding {
+                started_at_ms: self.tool_started_at(parent_tool_call_id),
                 call_id: parent_tool_call_id.to_string(),
                 run_id: result.run_id.clone(),
                 child_session_id: result.child_session_id.clone(),
@@ -2288,6 +2476,13 @@ impl Timeline {
                 .insert(result.child_session_id.clone(), result.run_id.clone());
         }
         self.finish_subagent_tool(result, true)
+    }
+
+    fn tool_started_at(&self, call_id: &str) -> Option<u64> {
+        let TimelineItem::Tool(tool) = &self.items[self.find_tool_index(call_id)?] else {
+            return None;
+        };
+        tool.timing.started_at_ms
     }
 
     fn bind_subagent(&mut self, binding: SubagentToolBinding) {
@@ -2316,6 +2511,12 @@ impl Timeline {
         };
         if let Some(binding) = self.subagent_tools_by_run.get_mut(run_id) {
             binding.finished = true;
+        }
+        if let TimelineItem::Tool(tool) = &mut self.items[index]
+            && (tool.timing.live || self.restoring_at_ms.is_some())
+        {
+            tool.timing.finish(self.restoring_at_ms);
+            tool.timing.duration_ms = None;
         }
         self.bump_revision(index);
         true
@@ -2346,6 +2547,7 @@ impl Timeline {
         let Some(TimelineItem::Tool(tool)) = self.items.get_mut(index) else {
             return false;
         };
+        tool.timing.finish(self.restoring_at_ms);
         tool.status = match result.status {
             crate::session::subagent::SubagentStatus::Completed => ToolExecutionStatus::Succeeded,
             crate::session::subagent::SubagentStatus::Cancelled => ToolExecutionStatus::Cancelled,
@@ -2368,7 +2570,13 @@ impl Timeline {
             "waiting": false,
         }))
         .ok();
-        if let Some(binding) = self.subagent_tools_by_run.get_mut(&result.run_id) {
+        if self
+            .subagent_tools_by_run
+            .get(&result.run_id)
+            .is_some_and(|binding| binding.call_id != call_id)
+        {
+            self.settle_subagent_run(&result.run_id);
+        } else if let Some(binding) = self.subagent_tools_by_run.get_mut(&result.run_id) {
             binding.finished = true;
         }
         self.bump_revision(index);
@@ -2403,6 +2611,7 @@ impl Timeline {
                 Some((
                     (index, &binding.run_id),
                     ActiveSubagent {
+                        started_at_ms: binding.started_at_ms,
                         agent_name: binding.agent_name.clone(),
                         task: binding.task.clone(),
                         title: binding.title.clone(),

@@ -43,6 +43,14 @@ pub(crate) fn record_interrupt_transcript(
     transcript: &Arc<Mutex<TranscriptRecorder>>,
     interrupt: &InterruptRequest,
 ) -> Result<()> {
+    record_interrupted_turn(transcript, interrupt, false)
+}
+
+pub(super) fn record_interrupted_turn(
+    transcript: &Arc<Mutex<TranscriptRecorder>>,
+    interrupt: &InterruptRequest,
+    failed: bool,
+) -> Result<()> {
     let mut recorder = transcript
         .lock()
         .map_err(|_| anyhow!("transcript recorder poisoned"))?;
@@ -81,6 +89,8 @@ pub(crate) fn record_interrupt_transcript(
         events.push((
             TranscriptEvent::TurnInterrupted {
                 turn_id: Some(turn_id),
+                waiting_ms: Some(recorder.user_wait.elapsed_ms()),
+                failed,
             },
             interrupt.branch_id.clone(),
         ));
@@ -99,7 +109,7 @@ pub(crate) fn close_failed_turn(
     subagent_runtime: &SubagentPool,
 ) -> Result<()> {
     derive_interrupt_request(transcript, subagent_runtime)
-        .and_then(|interrupt| record_interrupt_transcript(transcript, &interrupt))
+        .and_then(|interrupt| record_interrupted_turn(transcript, &interrupt, true))
         .and_then(|()| rehydrate_agent_from_transcript(agent, transcript))
 }
 
@@ -125,6 +135,8 @@ pub(super) fn recovery_events(
         interrupted.push((
             TranscriptEvent::TurnInterrupted {
                 turn_id: Some(turn_id),
+                waiting_ms: None,
+                failed: false,
             },
             branch,
         ));

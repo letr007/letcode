@@ -42,7 +42,7 @@ impl BranchTurn {
                 self.turn_id = Some(event.turn_id);
                 self.unfinished_tool_calls.clear();
             }
-            TranscriptEvent::TurnInterrupted { turn_id }
+            TranscriptEvent::TurnInterrupted { turn_id, .. }
                 if self.turn_id.is_none() || turn_id.is_none() || *turn_id == self.turn_id =>
             {
                 *self = Self::default();

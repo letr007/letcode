@@ -582,7 +582,7 @@ fn native_event_segments(records: &[TranscriptRecord]) -> BTreeMap<u64, (u64, u6
             {
                 active = Some((event.turn_id, event.segment_id))
             }
-            TranscriptEvent::TurnInterrupted { turn_id }
+            TranscriptEvent::TurnInterrupted { turn_id, .. }
                 if active.is_none()
                     || turn_id.is_none()
                     || active.map(|pair| pair.0) == *turn_id =>

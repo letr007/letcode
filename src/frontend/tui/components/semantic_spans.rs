@@ -16,6 +16,18 @@ pub(super) const TOOL_GUIDE_GLYPH: &str = surface::ACCENT_BAR_GLYPH;
 
 pub(super) const COMPACT_SHELL_BODY_LINES: usize = 20;
 
+pub(super) fn timed_title(tool: &ToolView, title: &str, width: usize) -> String {
+    if let Some(elapsed) = tool.duration_label() {
+        let suffix = format!(" · {elapsed}");
+        let budget =
+            width.saturating_sub(display_width(TOOL_GUIDE_GLYPH) + 2 + display_width(&suffix));
+        if budget >= 4 {
+            return format!("{}{suffix}", truncate_display_width(title, budget));
+        }
+    }
+    title.to_owned()
+}
+
 pub(super) fn clip_semantic_spans(
     segments: Vec<SemanticSpan<Style>>,
     width: usize,

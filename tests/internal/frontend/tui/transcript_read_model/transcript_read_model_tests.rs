@@ -706,7 +706,14 @@ fn restored_interrupted_wait_is_terminal() {
                 args: json!({"run_id": "run-bg"}),
             },
         ),
-        record(5, TranscriptEvent::TurnInterrupted { turn_id: Some(1) }),
+        record(
+            5,
+            TranscriptEvent::TurnInterrupted {
+                turn_id: Some(1),
+                waiting_ms: None,
+                failed: false,
+            },
+        ),
     ]);
 
     assert!(matches!(
@@ -834,6 +841,7 @@ fn restored_result_carries_unanswered_work_only_into_agent_handoffs() {
     let finish = |turn_id| {
         TranscriptEvent::TurnFinalized(TurnFinalizedEvent {
             turn_id,
+            waiting_ms: None,
             outcome: "completed".into(),
             tool_call_count: 1,
             continuation_count: 0,
@@ -877,7 +885,10 @@ fn restored_result_carries_unanswered_work_only_into_agent_handoffs() {
             ),
             record(8, finish(2)),
         ]);
-        assert_eq!(timeline.items().len(), 4);
+        assert_eq!(
+            matches!(timeline.items(), [.., TimelineItem::TurnSummary(summary), TimelineItem::Assistant(_)] if summary.has_process && summary.timing.is_none()),
+            agent
+        );
         assert!(!timeline.hidden_in_result(0));
         assert_eq!(timeline.hidden_in_result(1), agent);
         assert_eq!(timeline.hidden_in_result(2), agent);

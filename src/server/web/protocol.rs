@@ -349,6 +349,12 @@ pub(crate) struct SettingsSnapshotView {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct ActiveToolView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     pub call_id: String,
     pub name: String,
     pub summary: String,
@@ -384,6 +390,10 @@ pub(crate) struct ActiveTurnStepView {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct ActiveTurnView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing: Option<crate::projection::timing::TurnTiming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_message_id: Option<String>,
     pub steps: Vec<ActiveTurnStepView>,
 }
 
@@ -543,6 +553,7 @@ pub(crate) enum RunningTaskStatus {
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RunningTaskView {
     pub id: String,
+    pub started_at_ms: u64,
     pub kind: RunningTaskKind,
     pub status: RunningTaskStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -761,6 +772,12 @@ pub(crate) struct HistoryAttachmentView {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct HistoryToolView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     pub call_id: String,
     pub name: String,
     pub summary: String,
@@ -794,6 +811,8 @@ pub(crate) enum TurnRow {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct HistoryMessageView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_timing: Option<crate::projection::timing::TurnTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_row: Option<TurnRow>,
     pub sequence: u64,

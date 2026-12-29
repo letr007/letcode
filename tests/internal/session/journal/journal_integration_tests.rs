@@ -140,6 +140,7 @@ fn terminal_turn_events_clear_unfinished_reasoning_observations() {
                 validation_effects: 0,
                 failed_validation_effects: 0,
                 validation_advisory_emitted: false,
+                waiting_ms: None,
             }),
         )
         .expect("finalize turn");
@@ -262,6 +263,7 @@ fn early_tool_execution_restores_after_completion_or_interruption() {
                     call_id: call.call_id.clone(),
                     name: call.name.clone(),
                     ok: true,
+                    duration_ms: Some(17),
                     output: ToolResult::ok("lookup", json!({"index": index})),
                 }
             };
@@ -361,6 +363,7 @@ fn assistant_tool_call_reasoning_content_persists_and_restores() {
             call_id: "call-1".into(),
             name: "fs__read".into(),
             ok: true,
+            duration_ms: None,
             output: ToolResult::ok("fs__read", json!({"path":"src/main.rs"})),
         },
     )

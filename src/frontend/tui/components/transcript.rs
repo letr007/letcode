@@ -6,6 +6,9 @@
 //! `transcript_ratatui` bridge; the model itself comes from
 //! `transcript_read_model`.
 
+mod fold;
+
+use fold::Fold;
 use unicode_segmentation::UnicodeSegmentation;
 
 use ratatui::{
@@ -48,6 +51,7 @@ use super::{
 
 pub struct TranscriptView<'a> {
     pub timeline: &'a Timeline,
+    closing: Option<usize>,
     pub model_label: &'a str,
     pub thoughts_display: ThoughtsDisplayMode,
     pub tools_display: ToolsDisplayMode,
@@ -67,6 +71,7 @@ impl<'a> TranscriptView<'a> {
         let (agent, model) = state.child_presentation().unwrap_or_default();
         Self {
             timeline: state.active_timeline(),
+            closing: None,
             model_label: model.unwrap_or(&state.model_label),
             thoughts_display: state.thoughts_display,
             tools_display: state.tools_display,
@@ -96,6 +101,7 @@ impl<'a> TranscriptView<'a> {
 
 #[derive(Debug, Clone, Default)]
 pub struct TranscriptRenderCache {
+    fold: Option<Fold>,
     width: Option<usize>,
     viewport: Rect,
     panel_in_motion: bool,
@@ -109,6 +115,7 @@ pub struct TranscriptRenderCache {
     thumbnails: Vec<Vec<Thumbnail>>,
     row_starts: Vec<usize>,
     row_counts: Vec<usize>,
+    last_animation_frame: usize,
     live_render_frames: Vec<Option<usize>>,
     reasoning_toggleable: Vec<bool>,
     tool_group_headers: std::collections::HashMap<usize, ToolGroup>,
@@ -129,7 +136,53 @@ struct StreamingMarkdownSlot {
 }
 
 impl TranscriptRenderCache {
+    pub(crate) fn start_fold(
+        &mut self,
+        index: usize,
+        revision: u64,
+        opening: bool,
+        now: std::time::Instant,
+    ) {
+        self.fold = Some(Fold::start(self.fold.take(), index, revision, opening, now));
+    }
+
+    pub(crate) fn folding(&self) -> bool {
+        self.fold.is_some()
+    }
+
+    pub(crate) fn advance_fold(&mut self, now: std::time::Instant) -> usize {
+        let Some(fold) = &mut self.fold else { return 0 };
+        let before = fold.hidden();
+        let moving = fold.advance(now);
+        let revealed = before.saturating_sub(fold.hidden());
+        if !moving {
+            if !fold.opening {
+                self.row_metadata_revision = None;
+            }
+            self.fold = None;
+        }
+        revealed
+    }
+
+    pub(crate) fn source_row(&self, row: usize) -> usize {
+        self.fold.as_ref().map_or(row, |fold| fold.source_row(row))
+    }
+
+    fn display_row(&self, row: usize) -> usize {
+        self.fold.as_ref().map_or(row, |fold| fold.display_row(row))
+    }
+
+    pub(crate) fn folded_lines(&self, index: usize) -> usize {
+        self.fold
+            .as_ref()
+            .zip(self.row_starts.get(index))
+            .map_or(0, |(fold, &start)| {
+                fold.source_row(fold.display_row(start)) - start
+            })
+    }
+
     pub fn clear(&mut self) {
+        self.fold = None;
         self.width = None;
         self.viewport = Rect::default();
         self.panel_in_motion = false;
@@ -193,7 +246,7 @@ impl TranscriptRenderCache {
 
     fn reading_anchor(&self, scroll_from_bottom: usize) -> Option<(usize, usize, usize)> {
         let top = crate::frontend::tui::measure::resolved_scroll_offset(
-            self.total_rows?,
+            self.display_row(self.total_rows?),
             self.viewport.height,
             scroll_from_bottom,
             false,
@@ -206,7 +259,7 @@ impl TranscriptRenderCache {
                 } => Some((
                     index,
                     line_start,
-                    self.row_starts[index].saturating_sub(top),
+                    self.display_row(self.row_starts[index]).saturating_sub(top),
                 )),
                 _ => None,
             })
@@ -337,7 +390,8 @@ fn render_transcript_with_motion(
     if panel_resize && cache.viewport != content_area {
         state.on_timeline_changed();
     }
-    let (total_rows, width_reflowed) = cached_transcript_row_count_with_reflow(state, theme, width);
+    let (rows, width_reflowed) = cached_transcript_row_count_with_reflow(state, theme, width);
+    let total_rows = state.transcript_render_cache.display_row(rows);
     state.sync_transcript_viewport_rows_with_reflow(total_rows, width_reflowed);
     let cache = &mut state.transcript_render_cache;
     cache.viewport = content_area;
@@ -345,7 +399,7 @@ fn render_transcript_with_motion(
     if let Some((index, line, leading_rows)) = anchor
         && let Some(last_line) = cache.row_counts.get(index).and_then(|n| n.checked_sub(1))
     {
-        let top = cache.row_starts[index] + line.min(last_line);
+        let top = cache.display_row(cache.row_starts[index] + line.min(last_line));
         state.scroll_transcript_to_top_row(top.saturating_sub(leading_rows));
     }
     let scroll = crate::frontend::tui::measure::resolved_scroll_offset(
@@ -357,7 +411,7 @@ fn render_transcript_with_motion(
     state.last_transcript_scroll_top = scroll;
 
     let ranges = transcript_viewport_ranges(&state.transcript_render_cache, visible_rows, scroll);
-    let visible_lines = visible_cached_transcript_lines_with_ranges(
+    let mut visible_lines = visible_cached_transcript_lines_with_ranges(
         &state.transcript_render_cache,
         state.text_selection.as_ref(),
         theme,
@@ -365,6 +419,13 @@ fn render_transcript_with_motion(
         visible_rows,
         scroll,
     );
+    if let Some(fold) = &state.transcript_render_cache.fold
+        && state.text_selection.is_none()
+        && let Color::Rgb(r, g, b) =
+            assistant_fade::fade_backdrop(theme, state.terminal_background())
+    {
+        fold.fade(&mut visible_lines, scroll, (r, g, b));
+    }
     let paragraph = Paragraph::new(Text::from(visible_lines)).style(theme.app_style());
 
     frame.render_widget(paragraph, content_area);
@@ -447,7 +508,8 @@ fn render_visible_thumbnails(
             }
             let start = image.line.max(line_start);
             let end = (image.line + THUMBNAIL_HEIGHT).min(line_end);
-            let row = cache.row_starts[index] + start - state.last_transcript_scroll_top;
+            let row = cache.display_row(cache.row_starts[index] + start)
+                - state.last_transcript_scroll_top;
             let visible = Rect::new(
                 area.x + image.column,
                 area.y + row as u16,
@@ -525,7 +587,7 @@ pub(crate) fn transcript_lines(state: &TuiState, theme: Theme, width: usize) -> 
             tool_output_expanded_for_item(view, item),
             view.reviewer_view,
             view.historian_view,
-            view.thoughts_display,
+            view.thoughts_display_for(index),
             reasoning_toggled,
             next_reasoning,
             view.tools_display,
@@ -574,9 +636,8 @@ fn cached_transcript_row_count_with_reflow(
         .total_rows
         .filter(|_| cache.row_metadata_revision == Some(revision));
     if let Some(rows) = current_rows
-        && cache.animated_items.first().is_none_or(|&index| {
-            cache.live_render_frames[index] == Some(state.status_spinner_frame)
-        })
+        && (cache.animated_items.is_empty()
+            || cache.last_animation_frame == state.status_spinner_frame)
     {
         return (rows, reflow);
     }
@@ -584,11 +645,19 @@ fn cached_transcript_row_count_with_reflow(
         state.on_timeline_changed();
     }
     let mut cache = std::mem::take(&mut state.transcript_render_cache);
-    let view = TranscriptView::new(state);
+    let mut view = TranscriptView::new(state);
+    if let Some(fold) = &cache.fold {
+        if view.timeline.item_revisions().get(fold.summary) != Some(&fold.revision) {
+            cache.fold = None;
+        } else if !fold.opening {
+            view.closing = Some(fold.summary);
+        }
+    }
     let rows = match current_rows {
         Some(rows) if refresh_animations(&view, &mut cache, theme, width) => rows,
         _ => rebuild_rows(&view, &mut cache, theme, width),
     };
+    cache.last_animation_frame = view.status_spinner_frame;
     state.transcript_render_cache = cache;
     (rows, reflow)
 }
@@ -636,6 +705,9 @@ fn rebuild_rows(
     }
 
     cache.animated_items.clear();
+    if let Some(fold) = &mut cache.fold {
+        fold.reset_rows();
+    }
     let mut rows = surface::TRANSCRIPT_TOP_SPACER;
     cache.row_starts.clear();
     cache.row_counts.clear();
@@ -643,6 +715,7 @@ fn rebuild_rows(
         .tool_group_headers
         .retain(|&index, _| index < item_count);
     for (index, layout) in view.item_layouts().enumerate() {
+        let start = rows;
         if layout.separator {
             rows = rows.saturating_add(1);
         }
@@ -658,6 +731,12 @@ fn rebuild_rows(
         let line_count = cache.entries[index].document.lines.len();
         cache.row_counts.push(line_count);
         rows = rows.saturating_add(line_count);
+        if let Some(fold) = &mut cache.fold
+            && start < rows
+            && view.timeline.process_summary(index) == Some(fold.summary)
+        {
+            fold.add_rows(start, rows);
+        }
         if cache.live_render_frames[index].is_some() {
             cache.animated_items.push(index);
         }
@@ -692,14 +771,25 @@ fn transcript_viewport_ranges(
         return Vec::new();
     }
 
-    let total_rows = cache.total_rows.unwrap_or(0);
-    let start = top_scroll.min(total_rows);
-    let end = start.saturating_add(visible_rows).min(total_rows);
-    if start >= end {
-        return Vec::new();
-    }
-
+    let total_rows = cache.display_row(cache.total_rows.unwrap_or(0));
+    let end = top_scroll.saturating_add(visible_rows).min(total_rows);
     let mut ranges = Vec::new();
+    if let Some(fold) = &cache.fold {
+        fold.for_each_range(top_scroll, end, |start, end| {
+            append_viewport_range(cache, start, end, &mut ranges);
+        });
+    } else if top_scroll < end {
+        append_viewport_range(cache, top_scroll, end, &mut ranges);
+    }
+    ranges
+}
+
+fn append_viewport_range(
+    cache: &TranscriptRenderCache,
+    start: usize,
+    end: usize,
+    ranges: &mut Vec<TranscriptViewportRange>,
+) {
     let spacer_end = surface::TRANSCRIPT_TOP_SPACER.min(end);
     if start < spacer_end {
         ranges.push(TranscriptViewportRange::Spacer {
@@ -741,8 +831,6 @@ fn transcript_viewport_ranges(
             });
         }
     }
-
-    ranges
 }
 
 #[cfg(test)]
@@ -876,6 +964,14 @@ impl ToolGroup {
                 break;
             }
             revision = revision.max(view.timeline.item_revisions()[index]);
+            if stats.call_count == 0 {
+                stats.timing = tool.timing;
+                if stats.timing.started_at_ms.is_some() && stats.timing.finished_at_ms.is_some() {
+                    stats.timing.duration_ms = None;
+                }
+            } else {
+                stats.timing.include(tool.timing);
+            }
             stats.call_count += 1;
             stats.failed_count += usize::from(tool.status == ToolExecutionStatus::Failed);
             stats.cancelled_count += usize::from(tool.status == ToolExecutionStatus::Cancelled);
@@ -905,6 +1001,17 @@ impl TranscriptView<'_> {
     fn hidden_in_result(&self, index: usize) -> bool {
         self.thoughts_display == ThoughtsDisplayMode::Result
             && self.timeline.hidden_in_result(index)
+            && self.timeline.process_summary(index) != self.closing
+    }
+
+    fn thoughts_display_for(&self, index: usize) -> ThoughtsDisplayMode {
+        if self.thoughts_display == ThoughtsDisplayMode::Result
+            && self.timeline.expanded_answer(index)
+        {
+            ThoughtsDisplayMode::Compact
+        } else {
+            self.thoughts_display
+        }
     }
 
     pub(crate) fn is_grouped_tool(&self, index: usize) -> bool {
@@ -922,6 +1029,11 @@ impl TranscriptView<'_> {
             let continuation = group.is_some_and(|group| group.expanded);
             let mut header = None;
             let visible = match item {
+                TimelineItem::TurnSummary(summary) => {
+                    summary.show_duration()
+                        || (self.thoughts_display == ThoughtsDisplayMode::Result
+                            && summary.has_process)
+                }
                 TimelineItem::Reasoning(_)
                     if matches!(
                         self.thoughts_display,
@@ -947,7 +1059,11 @@ impl TranscriptView<'_> {
             let separator = visible
                 && !continuation
                 && previous.is_some_and(|prev| {
-                    !matches!((prev, item), (TimelineItem::Todo(_), TimelineItem::Todo(_)))
+                    !matches!(
+                        (prev, item),
+                        (TimelineItem::Todo(_), TimelineItem::Todo(_))
+                            | (TimelineItem::TurnSummary(_), TimelineItem::Assistant(_))
+                    )
                 });
             if visible {
                 previous = Some(item);
@@ -1093,7 +1209,7 @@ fn refresh_cached_item_document(
             matches!(
                 item,
                 TimelineItem::Tool(tool)
-                    if matches!(
+                    if tool.timing.live || matches!(
                         tool.status,
                         crate::frontend::tui::timeline::ToolExecutionStatus::Pending
                             | crate::frontend::tui::timeline::ToolExecutionStatus::Running
@@ -1106,7 +1222,16 @@ fn refresh_cached_item_document(
         };
         (revision, live, item, next_reasoning)
     };
-    let frame = view.status_spinner_frame;
+    let frame = match item {
+        TimelineItem::Tool(tool)
+            if tool.timing.live && tool.status == ToolExecutionStatus::Succeeded =>
+        {
+            (crate::projection::timing::now_ms()
+                .saturating_sub(tool.timing.started_at_ms.unwrap_or_default())
+                / 1000) as usize
+        }
+        _ => view.status_spinner_frame,
+    };
     if cache.entries[index].revision == revision
         && cache.live_render_frames[index] == live.then_some(frame)
     {
@@ -1128,7 +1253,7 @@ fn refresh_cached_item_document(
         tool_output_expanded_for_item(view, item),
         view.reviewer_view,
         view.historian_view,
-        view.thoughts_display,
+        view.thoughts_display_for(index),
         reasoning_toggled,
         next_reasoning,
         view.tools_display,
@@ -1380,6 +1505,23 @@ impl Component<Style> for TimelineItemComponent<'_> {
             ),
             TimelineItem::Error(error) => {
                 build_error_lines(&mut out, error, self.theme, self.width, self.translator)
+            }
+            TimelineItem::TurnSummary(summary) => {
+                let indent = if self.width >= 12 { "  " } else { "" };
+                let label = summary.label(
+                    self.thoughts_display == ThoughtsDisplayMode::Result,
+                    self.translator,
+                    self.width - indent.len(),
+                );
+                let text =
+                    tool_card::truncate_display_width(&format!("{indent}{label}"), self.width);
+                out.push_decoration(
+                    Line::from(Span::styled(
+                        text,
+                        self.theme.app_style().fg(self.theme.muted_text),
+                    )),
+                    Break::End,
+                );
             }
             TimelineItem::UserShell(shell) => {
                 build_user_shell_lines(&mut out, shell, self.theme, self.width)
@@ -3721,7 +3863,7 @@ fn apply_selection_highlight(
 
     // 遍历可见行，应用高亮
     for (idx, line) in lines.iter_mut().enumerate() {
-        let absolute_row = scroll_offset + idx;
+        let absolute_row = cache.source_row(scroll_offset + idx);
 
         if absolute_row < sel_start_row || absolute_row > sel_end_row {
             continue;

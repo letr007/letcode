@@ -112,7 +112,10 @@ fn record_interrupt_transcript_scopes_active_turn_to_recorder_branch() {
     assert_eq!(interruptions.len(), 1);
     assert!(matches!(
         &interruptions[0].event,
-        TranscriptEvent::TurnInterrupted { turn_id: Some(41) }
+        TranscriptEvent::TurnInterrupted {
+            turn_id: Some(41),
+            ..
+        }
     ));
     assert_eq!(
         interruptions[0].context_branch_id.as_deref(),
@@ -210,7 +213,10 @@ fn record_interrupt_transcript_normalizes_root_branch() {
     assert_eq!(interruptions.len(), 1);
     assert!(matches!(
         &interruptions[0].event,
-        TranscriptEvent::TurnInterrupted { turn_id: Some(61) }
+        TranscriptEvent::TurnInterrupted {
+            turn_id: Some(61),
+            ..
+        }
     ));
     assert_eq!(interruptions[0].context_branch_id, None);
 }
@@ -254,7 +260,10 @@ fn same_turn_stale_interrupt_plan_refreshes_parent_tool_calls() {
     );
     assert!(matches!(
         after.last().map(|record| &record.event),
-        Some(TranscriptEvent::TurnInterrupted { turn_id: Some(81) })
+        Some(TranscriptEvent::TurnInterrupted {
+            turn_id: Some(81),
+            ..
+        })
     ));
 }
 

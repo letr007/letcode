@@ -12,7 +12,9 @@ import { agentActivityKind } from "./agentActivity";
 import { LIST_EXIT_MS } from "./useLeavingList";
 import { MarkdownBlock } from "./MarkdownBlock";
 import { MessageReasoning } from "./MessageReasoning";
-import { filterActiveSteps, filterHistoryRows } from "./reasoning";
+import { filterActiveSteps, filterHistoryRows, type TurnSummary } from "./reasoning";
+import { HistoryTime, TurnTime } from "./TimingLabel";
+import { waitingKind } from "./timing";
 import { ShellBlock } from "./ShellBlock";
 import { ToolList } from "./ToolCard";
 import { streamRevision } from "./streamText";
@@ -86,6 +88,8 @@ function AssistantHeading() {
 function MessageRow(props: {
   message: HistoryMessageView;
   compactTitle?: string;
+  summary?: TurnSummary;
+  expandedTurns: Set<number>;
   onInspectSubagent?: (id: string) => void;
 }) {
   const alreadyAnimated = Boolean(
@@ -122,6 +126,9 @@ function MessageRow(props: {
             {t("messages.contextSummary")}
           </div>
           <MarkdownBlock content={props.message.text ?? ""} />
+          <Show when={props.summary}>
+            {(summary) => <TurnTime timing={summary().timing} quiet={summary().quiet} />}
+          </Show>
         </div>
       }
     >
@@ -130,6 +137,20 @@ function MessageRow(props: {
         fallback={
           <div data-tool-flip class={`${alreadyAnimated ? "" : "anim-fade-up "}assistant-row group flex flex-col gap-2`}>
             <AssistantHeading />
+            <Show when={!props.summary?.quiet && props.summary}>
+              {(summary) => (
+                <HistoryTime summary={summary()} expanded={props.expandedTurns}>
+                  {(message, title) => (
+                    <MessageRow
+                      message={message}
+                      compactTitle={title}
+                      expandedTurns={props.expandedTurns}
+                      onInspectSubagent={props.onInspectSubagent}
+                    />
+                  )}
+                </HistoryTime>
+              )}
+            </Show>
             <MessageReasoning
               text={props.message.reasoning}
               compactTitle={props.compactTitle}
@@ -141,6 +162,9 @@ function MessageRow(props: {
               </div>
               <div class="user-message-actions flex items-center gap-1">
                 <CopyButton text={props.message.text ?? ""} />
+                <Show when={props.summary?.quiet && props.summary}>
+                  {(summary) => <TurnTime timing={summary().timing} quiet />}
+                </Show>
               </div>
             </Show>
             <Show when={tools().length > 0}>
@@ -231,6 +255,9 @@ function MessageRow(props: {
               </div>
             )}
           </UserMessageActions>
+          <Show when={props.summary}>
+            {(summary) => <TurnTime timing={summary().timing} />}
+          </Show>
           <Show when={preview()}>
             {(url) => (
               <Portal>
@@ -277,6 +304,7 @@ function ActiveStepRow(props: {
         text={props.step.reasoning}
         compactTitle={props.compactTitle}
         streaming={!props.step.reasoning_done}
+        hasTurnTiming={!!store.snapshot?.active_turn?.timing}
         cacheKey={props.step.stream_key ?? undefined}
       />
       <Show when={stream.text().length > 0}>
@@ -302,6 +330,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
   let scrollUnlockTimer: number | undefined;
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
   const [showSkeleton, setShowSkeleton] = createSignal(false);
+  const expandedTurns = new Set<number>();
 
   function stopProgrammaticScroll() {
     scrollingToBottom = false;
@@ -319,6 +348,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
       return;
     }
     lastSessionId = sessionId;
+    expandedTurns.clear();
     lastTailUserId = undefined;
     stopProgrammaticScroll();
     setPinnedToBottom(true);
@@ -526,6 +556,8 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
                 return (
                   <MessageRow
                     message={row}
+                    summary={filteredHistory().summaries.get(row)}
+                    expandedTurns={expandedTurns}
                     compactTitle={filteredHistory().titles?.get(row)}
                     onInspectSubagent={props.onInspectSubagent}
                   />
@@ -542,17 +574,22 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
             }}
           </For>
 
-          <Show when={showWaitingIndicator()}>
-            <div class="inline-flex items-center gap-2.5 py-1 text-xs">
-              <span class="tui-scanner inline-flex items-center gap-[2px]" aria-hidden="true">
-                <span class="tui-scanner-cell" style={{ "--i": "0" }} />
-                <span class="tui-scanner-cell" style={{ "--i": "1" }} />
-                <span class="tui-scanner-cell" style={{ "--i": "2" }} />
-                <span class="tui-scanner-cell" style={{ "--i": "3" }} />
-              </span>
-              <span class="font-mono text-meta text-[var(--text-muted)]">
-                {t("messages.running")}
-              </span>
+          <Show when={activeTurn()?.timing || showWaitingIndicator()}>
+            <div class="flex items-center gap-2.5 py-1 text-xs">
+              <Show when={showWaitingIndicator() && activeTurn()?.timing?.waiting_since_ms == null}>
+                <span class="tui-scanner inline-flex items-center gap-[2px]" aria-hidden="true">
+                  <span class="tui-scanner-cell" style={{ "--i": "0" }} />
+                  <span class="tui-scanner-cell" style={{ "--i": "1" }} />
+                  <span class="tui-scanner-cell" style={{ "--i": "2" }} />
+                  <span class="tui-scanner-cell" style={{ "--i": "3" }} />
+                </span>
+              </Show>
+              <Show
+                when={activeTurn()?.timing}
+                fallback={<span class="font-mono text-meta text-[var(--text-muted)]">{t("messages.running")}</span>}
+              >
+                {(timing) => <TurnTime timing={timing()} waitKind={waitingKind(store.snapshot)} />}
+              </Show>
             </div>
           </Show>
 

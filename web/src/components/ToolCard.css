@@ -73,6 +73,10 @@
   max-width: max(65%, min(10ch, 100%));
 }
 
+.tool-step-trigger:not(:hover, :focus-visible, [aria-expanded="true"]) .short-tool-time {
+  display: none;
+}
+
 .tool-step-trigger[aria-expanded="true"] .tool-step-arrow {
   transform: rotate(90deg);
 }

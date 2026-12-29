@@ -493,7 +493,11 @@ fn transcript_restore_closes_interrupted_tool_turns() {
             sequence: 2,
             timestamp_ms: 1,
             context_branch_id: None,
-            event: TranscriptEvent::TurnInterrupted { turn_id: Some(1) },
+            event: TranscriptEvent::TurnInterrupted {
+                turn_id: Some(1),
+                waiting_ms: None,
+                failed: false,
+            },
         },
     ];
 
@@ -571,6 +575,7 @@ fn cancelled_background_subagent_leaves_the_task_section() {
             name: "agent__explore".into(),
             summary: "explorer running".into(),
             outcome: ToolOutcome::Success,
+            duration_ms: None,
             output: Some(
                 json!({
                     "ok": true,
@@ -740,6 +745,7 @@ fn waiting_run_clones_a_live_card_below_the_background_receipt() {
         name: "agent__explore".into(),
         summary: "explorer running".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             json!({
                 "ok": true,
@@ -830,6 +836,7 @@ fn waiting_run_completes_the_cloned_wait_card() {
         name: "agent__explore".into(),
         summary: "explorer running".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             json!({
                 "ok": true,
@@ -892,6 +899,7 @@ fn waiting_run_completes_the_cloned_wait_card() {
             name: crate::tool::names::TOOL_AGENT_WAIT.into(),
             summary: "explorer completed".into(),
             outcome: ToolOutcome::Success,
+            duration_ms: None,
             output: Some(
                 serde_json::to_value(output)
                     .expect("serialize output")
@@ -943,6 +951,7 @@ fn interrupted_wait_stays_terminal_after_late_child_activity() {
         name: "agent__explore".into(),
         summary: "explorer running".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             json!({
                 "ok": true,
@@ -994,6 +1003,7 @@ fn unstructured_wait_failure_clears_foreground_routing() {
         name: "agent__explore".into(),
         summary: "explorer running".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             json!({
                 "ok": true,
@@ -1017,6 +1027,7 @@ fn unstructured_wait_failure_clears_foreground_routing() {
         name: crate::tool::names::TOOL_AGENT_WAIT.into(),
         summary: "wait failed".into(),
         outcome: ToolOutcome::Failure,
+        duration_ms: None,
         output: Some(json!({"ok": false, "error": "wait failed"}).to_string()),
     }));
     assert!(!timeline.update_active_subagent_tool_live_summary(
@@ -1049,6 +1060,7 @@ fn late_background_completion_does_not_overwrite_a_completed_wait_clone() {
         name: "agent__explore".into(),
         summary: "explorer running".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             json!({
                 "ok": true,
@@ -1116,6 +1128,7 @@ fn finished_subagent_tool_output_keeps_the_host_failure_kind() {
         name: "agent__fixer".into(),
         summary: "fixer running".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             json!({
                 "ok": true,
@@ -1183,6 +1196,7 @@ fn a_second_wait_does_not_replace_the_active_wait_clone() {
         name: "agent__explore".into(),
         summary: "explorer running".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             json!({
                 "ok": true,
@@ -1227,6 +1241,7 @@ fn waiting_run_uses_its_terminal_result_when_completion_events_race() {
         name: "agent__explore".into(),
         summary: "explorer running".into(),
         outcome: ToolOutcome::Success,
+        duration_ms: None,
         output: Some(
             json!({
                 "ok": true,
@@ -1552,6 +1567,7 @@ fn a_background_completion_closes_its_run_without_a_parent_call_id() {
             name: "agent__explore".into(),
             summary: "explorer running".into(),
             outcome: ToolOutcome::Success,
+            duration_ms: None,
             output: Some(
                 json!({
                     "ok": true,
@@ -1608,9 +1624,18 @@ fn result_folds_work_across_agent_messages_and_keeps_real_prompts() {
     }
     assert!((0..5).all(|index| !timeline.hidden_in_result(index)));
     timeline.push_assistant_delta(AssistantDeltaEvent::new("done"));
-    timeline.finish_turn(true);
-    assert_eq!(timeline.items().len(), 6);
+    timeline.push_tool_started(ToolStartedEvent::new("peer", "peer__send", "sent"));
+    timeline.finish_turn(true, None);
+    assert!(
+        matches!(timeline.items(), [.., TimelineItem::TurnSummary(summary), TimelineItem::Assistant(_), TimelineItem::Tool(_)] if summary.has_process && summary.timing.is_none())
+    );
     assert!(!timeline.hidden_in_result(0));
     assert!((1..5).all(|index| timeline.hidden_in_result(index)));
     assert!(!timeline.hidden_in_result(5));
+    assert!(!timeline.hidden_in_result(6));
+    assert!(timeline.hidden_in_result(7));
+    assert!(timeline.remove_tool("peer"));
+    assert!(
+        matches!(timeline.items().last(), Some(TimelineItem::Assistant(message)) if message.text == "done")
+    );
 }

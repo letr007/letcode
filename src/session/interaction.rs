@@ -7,6 +7,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -54,6 +55,45 @@ impl fmt::Display for InteractionError {
 }
 
 impl std::error::Error for InteractionError {}
+
+#[derive(Default)]
+pub(super) struct UserWait(Arc<Mutex<WaitIntervals>>);
+
+#[derive(Default)]
+struct WaitIntervals {
+    count: usize,
+    since: Option<Instant>,
+    total: Duration,
+}
+
+pub(super) struct Waiting(Arc<Mutex<WaitIntervals>>);
+
+impl UserWait {
+    pub(super) fn start(&self) -> Waiting {
+        let mut state = self.0.lock().expect("user wait clock poisoned");
+        state.count += 1;
+        state.since.get_or_insert_with(Instant::now);
+        Waiting(Arc::clone(&self.0))
+    }
+
+    pub(super) fn elapsed_ms(&self) -> u64 {
+        let state = self.0.lock().expect("user wait clock poisoned");
+        let active = state.since.map(|start| start.elapsed()).unwrap_or_default();
+        (state.total + active).as_millis() as u64
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().expect("user wait clock poisoned");
+        state.count -= 1;
+        if state.count == 0
+            && let Some(start) = state.since.take()
+        {
+            state.total += start.elapsed();
+        }
+    }
+}
 
 pub(super) type PendingInteractions = Arc<Mutex<BTreeMap<InteractionId, Pending>>>;
 

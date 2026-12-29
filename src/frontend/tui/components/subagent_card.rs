@@ -153,14 +153,28 @@ pub(super) fn render_subagent_lines(
             agent_name.to_string(),
             text_style.add_modifier(Modifier::BOLD),
         ),
-        SemanticSpan::decoration(" ", text_style),
-        SemanticSpan::source(summary, text_style),
-    ];
-    if let Some(child_id) = child_id {
-        header.push(SemanticSpan::decoration(
-            format!(" · /child {child_id}"),
+        SemanticSpan::decoration(
+            tool.duration_label()
+                .map_or_else(|| " ".into(), |elapsed| format!(" · {elapsed}  ")),
             muted,
-        ));
+        ),
+    ];
+    let child_hint = child_id.map(|id| format!(" · /child {id}"));
+    let mut summary_spans = vec![SemanticSpan::source(summary, text_style)];
+    if let Some(hint) = &child_hint {
+        let used = header
+            .iter()
+            .map(|span| display_width(&span.text))
+            .sum::<usize>();
+        let remaining =
+            width.saturating_sub(display_width(TOOL_GUIDE_GLYPH) + 2 + used + display_width(hint));
+        if remaining >= 8 {
+            summary_spans = clip_semantic_spans(summary_spans, remaining);
+        }
+    }
+    header.extend(summary_spans);
+    if let Some(hint) = child_hint {
+        header.push(SemanticSpan::decoration(hint, muted));
     } else if tool.name == crate::tool::names::TOOL_AGENT_WAIT
         && let Some(run_id) = tool_arguments(tool)
             .as_ref()
@@ -319,7 +333,10 @@ pub(super) fn render_subagent_send_document(
     };
     document.push_semantic_line(render_card_line_with_guide(
         &[
-            SemanticSpan::decoration(state, root_status_style(accent, theme)),
+            SemanticSpan::decoration(
+                timed_title(tool, &state, width),
+                root_status_style(accent, theme),
+            ),
             SemanticSpan::decoration(
                 format!(" {} ", translator.t("subagent.send")),
                 root_text_style(theme).add_modifier(Modifier::BOLD),

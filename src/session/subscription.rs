@@ -32,6 +32,8 @@ pub(crate) struct SessionView {
     pub todos: Vec<TodoItem>,
     pub token_usage: Option<TokenUsageEvent>,
     pub running: bool,
+    pub turn_timing: Option<crate::projection::timing::TurnTiming>,
+    pub tool_started_at_ms: BTreeMap<String, u64>,
     pub(super) compacting: bool,
     pub(super) has_content: bool,
     pub(super) updated_at_ms: u128,
@@ -61,6 +63,8 @@ impl SessionView {
             todos: Vec::new(),
             token_usage: None,
             running: false,
+            turn_timing: None,
+            tool_started_at_ms: BTreeMap::new(),
             compacting: false,
             has_content: false,
             updated_at_ms: unix_timestamp_ms(),
@@ -117,6 +121,7 @@ impl SessionView {
     }
 
     pub(crate) fn apply(&mut self, event: &SessionTransportEvent) {
+        use crate::projection::timing::{TurnTiming, now_ms};
         use SessionTransportEvent::*;
         self.output.apply(event);
         event.update_usage(&mut self.token_usage);
@@ -131,7 +136,10 @@ impl SessionView {
                 self.members
                     .update(child_session_id, agent_name.as_deref(), event);
             }
-            TurnStarted => self.running = true,
+            TurnStarted => {
+                self.running = true;
+                self.turn_timing = Some(TurnTiming::new(now_ms()));
+            }
             ManualCompactionStarted | CompactionStarted => self.compacting = true,
             CompactionCommitted { .. }
             | CompactionNoProgress { .. }
@@ -140,27 +148,41 @@ impl SessionView {
                 self.compacting = false;
             }
             UserMessage(_) | AssistantPersisted { .. } => {
+                if let UserMessage(message) = event
+                    && let Some(handoff) = message.handoff
+                {
+                    self.turn_timing = Some(TurnTiming::new(handoff.started_at_ms));
+                }
                 self.has_content = true;
                 self.updated_at_ms = unix_timestamp_ms();
             }
             TurnFinished { .. } => {
                 self.running = false;
+                self.turn_timing = None;
                 self.compacting = false;
                 self.tools.clear();
+                self.tool_started_at_ms.clear();
             }
             ToolPending(pending) => {
                 self.tools.insert(pending.call_id.clone(), event.clone());
             }
             ToolStarted(started) => {
+                self.tool_started_at_ms
+                    .insert(started.call_id.clone(), now_ms());
                 self.tools.insert(started.call_id.clone(), event.clone());
             }
             ToolFinished(finished) => {
                 self.tools.remove(&finished.call_id);
+                self.tool_started_at_ms.remove(&finished.call_id);
             }
             ToolCancelled(cancelled) => {
                 self.tools.remove(&cancelled.call_id);
+                self.tool_started_at_ms.remove(&cancelled.call_id);
             }
-            ToolBatchFinished => self.tools.clear(),
+            ToolBatchFinished => {
+                self.tools.clear();
+                self.tool_started_at_ms.clear();
+            }
             UserShellStarted { id, .. } => {
                 self.has_content = true;
                 self.updated_at_ms = unix_timestamp_ms();
@@ -229,9 +251,20 @@ impl SessionView {
             | ChildPermissionRequested { id, .. }
             | ChildQuestionRequested { id, .. } => {
                 self.interactions.insert(*id, event.clone());
+                if let Some(timing) = &mut self.turn_timing
+                    && matches!(event, PermissionRequested { .. } | QuestionRequested { .. })
+                {
+                    timing.set_waiting(true, now_ms());
+                }
             }
             InteractionEnded { id, .. } => {
                 self.interactions.remove(id);
+                if let Some(timing) = &mut self.turn_timing {
+                    let waiting = self.interactions.values().any(|event| {
+                        matches!(event, PermissionRequested { .. } | QuestionRequested { .. })
+                    });
+                    timing.set_waiting(waiting, now_ms());
+                }
             }
             RuntimeContextUpdated(update) => self.runtime_context = Some(update.context.clone()),
             SessionResumed {

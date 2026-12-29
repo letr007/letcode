@@ -1,6 +1,7 @@
 import type { ActiveTurnStepView, ActiveTurnView, ChildOutput, HistoryMessageView, HistoryToolView } from "../types";
 
 export interface ChildTimeline {
+  timing?: ActiveTurnView["timing"];
   messages: HistoryMessageView[];
   steps: (ActiveTurnStepView & { id: number })[];
 }
@@ -15,11 +16,13 @@ export function childTimeline(
     return tools.flatMap((tool) => {
       if (seenTools.has(tool.call_id)) return [];
       seenTools.add(tool.call_id);
-      return [{ ...tool, ...(tool.status === "pending" ? live.get(tool.call_id) : undefined), id: tool.call_id }];
+      const activeTool = tool.status === "pending" || tool.status === "running" ? live.get(tool.call_id) : undefined;
+      return [{ ...tool, ...activeTool, id: tool.call_id }];
     });
   }
 
   return {
+    timing: active?.timing,
     messages: messages
       .map((message) => ({ ...message, tools: uniqueTools(message.tools ?? []) }))
       .filter((message) =>

@@ -109,6 +109,7 @@ impl ChildRelay {
                 name: tool.name.clone(),
                 summary: tool.summary.clone(),
                 outcome: tool.outcome,
+                duration_ms: tool.duration_ms,
                 output: None,
             })),
             TurnStarted

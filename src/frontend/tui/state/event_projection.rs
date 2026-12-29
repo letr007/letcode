@@ -2,6 +2,7 @@
 //! Split out of `state` to keep the view-model file navigable.
 
 use super::*;
+use crate::projection::timing::{TurnTiming, now_ms};
 
 pub(super) struct EventProjection<'a> {
     pub(super) language: Option<super::super::i18n::Language>,
@@ -41,6 +42,7 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
         SessionEvent::Tick => unreachable!("tick is applied through tick_frame"),
         SessionEvent::TurnStarted => {
             projection.timeline.start_or_resume_turn();
+            projection.timeline.turn_timing = Some(TurnTiming::new(now_ms()));
             *projection.active_session = true;
             *projection.retry = None;
             *projection.phase = AppPhase::Running;
@@ -49,6 +51,17 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
         }
         SessionEvent::UserMessage(message) => {
             *projection.active_session = true;
+            if let Some(handoff) = message.handoff {
+                let previous = projection.timeline.turn_timing.take().map(|mut timing| {
+                    timing.finish(
+                        crate::session::TurnOutcome::Completed,
+                        handoff.finished_at_ms,
+                    );
+                    timing
+                });
+                projection.timeline.finish_turn(true, previous);
+                projection.timeline.turn_timing = Some(TurnTiming::new(handoff.started_at_ms));
+            }
             projection.timeline.push_user_message(message);
             *projection.retry = None;
             *projection.phase = AppPhase::Running;
@@ -241,6 +254,10 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             projection.timeline.cancel_active_tools();
         }
         SessionEvent::TurnFinished { outcome } => {
+            let timing = projection.timeline.turn_timing.take().map(|mut timing| {
+                timing.finish(outcome, now_ms());
+                timing
+            });
             projection
                 .timeline
                 .seal_active_reasoning(std::time::Instant::now());
@@ -249,7 +266,7 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             projection.timeline.finish_compaction(false);
             projection
                 .timeline
-                .finish_turn(outcome == crate::session::TurnOutcome::Completed);
+                .finish_turn(outcome == crate::session::TurnOutcome::Completed, timing);
             *projection.phase = match outcome {
                 crate::session::TurnOutcome::Completed
                 | crate::session::TurnOutcome::Interrupted => AppPhase::Completed,

@@ -810,6 +810,7 @@ pub(super) fn tool_finished_event(
     call_id: String,
     name: String,
     ok: bool,
+    duration_ms: Option<u64>,
     output: ToolResult,
 ) -> ToolFinishedEvent {
     let summary = output_summary(&output).unwrap_or_else(|| name.clone());
@@ -822,6 +823,7 @@ pub(super) fn tool_finished_event(
         } else {
             ToolOutcome::Failure
         },
+        duration_ms,
         output: Some(output_json(&output).to_string()),
     }
 }

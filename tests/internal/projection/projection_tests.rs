@@ -789,7 +789,11 @@ fn max_turn_id_is_global_across_restored_leaf_cuts() {
         branch_record_at(
             5,
             "later",
-            TranscriptEvent::TurnInterrupted { turn_id: Some(7) },
+            TranscriptEvent::TurnInterrupted {
+                turn_id: Some(7),
+                waiting_ms: None,
+                failed: false,
+            },
         ),
     ];
     let records_for_snapshot = records.clone();

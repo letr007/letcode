@@ -14,7 +14,10 @@ pub(in crate::server::web) fn restore_child_text(
 }
 
 pub(in crate::server::web) fn child_active_turn(child: &ChildSubscription) -> ActiveTurnView {
-    let mut active = ActiveTurnView::default();
+    let mut active = ActiveTurnView {
+        timing: child.view.turn_timing,
+        ..Default::default()
+    };
     let restore =
         |text: &str| restore_child_text(&child.parent_session_id, &child.child_session_id, text);
     for event in child.live_events() {
@@ -30,6 +33,9 @@ pub(in crate::server::web) fn child_active_turn(child: &ChildSubscription) -> Ac
                 current_step_for_tool_mut(&mut active, None)
                     .tools
                     .push(ActiveToolView {
+                        started_at_ms: None,
+                        finished_at_ms: None,
+                        duration_ms: None,
                         call_id: ev.call_id,
                         name: ev.name.clone(),
                         summary: ev.name,
@@ -42,6 +48,9 @@ pub(in crate::server::web) fn child_active_turn(child: &ChildSubscription) -> Ac
                 current_step_for_tool_mut(&mut active, None)
                     .tools
                     .push(ActiveToolView {
+                        started_at_ms: child.view.tool_started_at_ms.get(&ev.call_id).copied(),
+                        finished_at_ms: None,
+                        duration_ms: None,
                         call_id: ev.call_id,
                         name: ev.name,
                         summary: restore(&ev.summary),

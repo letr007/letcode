@@ -18,6 +18,7 @@ export function MessageReasoning(props: {
   text?: string | null;
   compactTitle?: string;
   streaming?: boolean;
+  hasTurnTiming?: boolean;
   cacheKey?: string;
 }) {
   return (
@@ -29,6 +30,7 @@ export function MessageReasoning(props: {
             <ReasoningBlock
               text={text()}
               streaming={props.streaming}
+              hasTurnTiming={props.hasTurnTiming}
               cacheKey={props.cacheKey}
             />
           )}
@@ -61,6 +63,7 @@ export function MessageReasoning(props: {
             <ReasoningBlock
               text={text()}
               streaming={props.streaming}
+              hasTurnTiming={props.hasTurnTiming}
               cacheKey={props.cacheKey}
               titleOverride={props.compactTitle}
             />
@@ -74,6 +77,7 @@ export function MessageReasoning(props: {
 function ReasoningBlock(props: {
   text: string;
   streaming?: boolean;
+  hasTurnTiming?: boolean;
   cacheKey?: string;
   titleOverride?: string;
 }) {
@@ -99,7 +103,7 @@ function ReasoningBlock(props: {
   );
 
   createEffect(() => {
-    if (!props.streaming) {
+    if (!props.streaming || props.hasTurnTiming) {
       return;
     }
     const started = Date.now();
@@ -118,7 +122,7 @@ function ReasoningBlock(props: {
   });
 
   const formattedDuration = () =>
-    elapsedSec() >= 0.2 ? ` · ${elapsedSec().toFixed(1)}s` : "";
+    !props.hasTurnTiming && elapsedSec() >= 0.2 ? ` · ${elapsedSec().toFixed(1)}s` : "";
 
   const peekText = () => {
     if (open() || !props.streaming || processMode() !== "standard") return "";

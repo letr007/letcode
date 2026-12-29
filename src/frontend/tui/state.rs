@@ -171,6 +171,7 @@ pub struct TextSelection {
 pub enum TranscriptClickTarget {
     OpenUrl(String),
     ToolGroup(String),
+    TurnProcess(usize),
     ToolCard(String),
     ReasoningCard(u64),
 }
@@ -796,7 +797,9 @@ impl ChildTranscriptState {
         context: ContextPaneState,
         in_progress_assistant_text: Option<&str>,
     ) {
+        let turn_timing = self.timeline.turn_timing;
         self.timeline = Timeline::from_transcript_records(records);
+        self.timeline.turn_timing = turn_timing;
         if let Some(text) = in_progress_assistant_text
             && !text.is_empty()
         {
@@ -2126,6 +2129,18 @@ impl TuiState {
         TranscriptView::new(self).tool_output_is_expanded(call_id)
     }
 
+    pub(super) fn toggle_turn_process(&mut self, index: usize, now: std::time::Instant) {
+        let timeline = self.active_timeline_mut();
+        let Some(opening) = timeline.toggle_turn_process(index) else {
+            return;
+        };
+        let revision = timeline.item_revisions()[index];
+        self.transcript_render_cache
+            .start_fold(index, revision, opening, now);
+        self.on_timeline_changed();
+        self.last_transcript_total_rows = None;
+    }
+
     pub(super) fn toggle_tool_group(&mut self, first_call_id: &str, row: u16) {
         let expanding = !self.expanded_tool_groups.remove(first_call_id);
         if expanding {
@@ -2140,7 +2155,8 @@ impl TuiState {
     pub(super) fn toggle_tool_output_at(&mut self, call_id: &str, row: u16) {
         let absolute_row =
             self.last_transcript_scroll_top + usize::from(row - self.last_transcript_area.y);
-        if let Some(index) = self.transcript_render_cache.item_at_row(absolute_row)
+        let cache = &self.transcript_render_cache;
+        if let Some(index) = cache.item_at_row(cache.source_row(absolute_row))
             && TranscriptView::new(self).is_grouped_tool(index)
         {
             self.anchor_tool_click(row, !self.tool_output_is_expanded(call_id));
@@ -2269,6 +2285,30 @@ impl TuiState {
                 .unwrap_or(&self.timeline)
         } else {
             &self.timeline
+        }
+    }
+
+    pub(super) fn active_timeline_mut(&mut self) -> &mut Timeline {
+        if self.is_read_only_child_view()
+            && let Some(child) = self.child_timeline.as_mut()
+        {
+            return &mut child.timeline;
+        }
+        &mut self.timeline
+    }
+
+    pub(super) fn set_interaction_waiting(&mut self, child_id: Option<&str>, waiting: bool) {
+        if let Some(id) = child_id {
+            if let Some(child) = self
+                .child_timeline
+                .as_mut()
+                .filter(|child| child.session_id == id)
+                .or_else(|| self.child_timeline_cache.get_mut(id))
+            {
+                child.timeline.set_turn_waiting(waiting);
+            }
+        } else {
+            self.timeline.set_turn_waiting(waiting);
         }
     }
 
@@ -3863,8 +3903,7 @@ impl TuiState {
             if !retry_scheduled && !retry_started && child_toast.is_some() {
                 self.toast = child_toast;
             }
-            self.invalidate_transcript_cache();
-            self.last_transcript_total_rows = None;
+            self.on_timeline_changed();
         } else if terminal_event
             && let Some(child) = self.child_timeline_cache.remove(child_session_id)
         {
@@ -3944,7 +3983,20 @@ impl TuiState {
         }
     }
 
+    pub(super) fn animating_turn_process(&self) -> bool {
+        self.transcript_render_cache.folding()
+            && self.selection_last_mouse.is_none()
+            && self.text_selection.is_none()
+            && self.transcript_scrollbar_drag.is_none()
+    }
+
     pub(crate) fn begin_live_presentations(&mut self, now: std::time::Instant) {
+        if self.animating_turn_process() {
+            let revealed = self.transcript_render_cache.advance_fold(now);
+            if let Some(rows) = &mut self.last_transcript_total_rows {
+                *rows += revealed;
+            }
+        }
         if self.is_read_only_child_view() {
             if let Some(child) = self.child_timeline.as_mut() {
                 child.timeline.begin_reasoning_transitions(now);
@@ -4088,6 +4140,7 @@ impl TuiState {
 
     fn on_permission_requested(&mut self, request: PermissionRequestEvent) {
         self.apply_permission_requested_projection(&request);
+        self.timeline.set_turn_waiting(true);
         self.timeline.push_permission_request(request);
     }
 
@@ -4177,6 +4230,13 @@ impl TuiState {
     }
 
     fn apply_permission_resolved_projection(&mut self, resolution: &PermissionResolutionEvent) {
+        if self
+            .pending_permission
+            .as_ref()
+            .is_some_and(|permission| permission.call_id == resolution.call_id)
+        {
+            self.timeline.set_turn_waiting(false);
+        }
         if self.active_tool_call_id.as_deref() == Some(resolution.call_id.as_str()) {
             self.active_tool_call_id = None;
         }
@@ -4223,6 +4283,7 @@ impl TuiState {
             && self
                 .timeline
                 .finish_background_subagent_tool(parent_tool_call_id, result)
+            && !self.is_read_only_child_view()
         {
             self.transcript_render_cache.invalidate_row_metadata();
             self.last_transcript_total_rows = None;
@@ -4265,7 +4326,8 @@ impl TuiState {
             parent_tool_call_id,
             &status,
             &summary,
-        ) {
+        ) && !self.is_read_only_child_view()
+        {
             self.transcript_render_cache.invalidate_row_metadata();
             self.last_transcript_total_rows = None;
         }
@@ -4300,6 +4362,7 @@ impl TuiState {
 
         let absolute_row = (terminal_row - area.y) as usize + self.last_transcript_scroll_top;
         let cache = &self.transcript_render_cache;
+        let absolute_row = cache.source_row(absolute_row);
         let item_index = cache.item_at_row(absolute_row)?;
         let entry = cache.entries().get(item_index)?;
         let rendered_line_offset =
@@ -4328,6 +4391,11 @@ impl TuiState {
             return Some(TranscriptClickTarget::ToolGroup(tool.call_id.clone()));
         }
         match items.get(item_index) {
+            Some(TimelineItem::TurnSummary(summary))
+                if self.thoughts_display == ThoughtsDisplayMode::Result && summary.has_process =>
+            {
+                Some(TranscriptClickTarget::TurnProcess(item_index))
+            }
             Some(TimelineItem::Tool(tool)) => {
                 Some(TranscriptClickTarget::ToolCard(tool.call_id.clone()))
             }
@@ -4376,6 +4444,7 @@ impl TuiState {
 
         // 3. 找到对应的 TimelineItem（二分查找）
         let cache = &self.transcript_render_cache;
+        let absolute_row = cache.source_row(absolute_row);
         let item_index = cache.item_at_row(absolute_row)?;
 
         if item_index >= cache.entries().len() {
@@ -4420,6 +4489,7 @@ impl TuiState {
     pub fn on_timeline_changed(&mut self) {
         self.text_selection = None;
         self.selection_in_progress = false;
+        self.selection_last_mouse = None;
     }
 
     /// 使 transcript 渲染缓存失效，并同步清除基于该缓存的选择锚点
@@ -4532,12 +4602,14 @@ fn apply_event_to_child_transcript(
             child.phase = AppPhase::WaitingForPermission;
             child.active_tool_call_id = Some(request.call_id.clone());
             child.pending_permission = Some(PermissionView::from_request(request.clone()));
+            child.timeline.set_turn_waiting(true);
             child.timeline.push_permission_request(request);
         }
         SessionEvent::PermissionResolved(resolution) => {
             child.phase = AppPhase::Running;
             child.active_tool_call_id = None;
             child.pending_permission = None;
+            child.timeline.set_turn_waiting(false);
             child.timeline.resolve_permission(resolution);
         }
         event => {

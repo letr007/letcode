@@ -53,3 +53,51 @@ test("result mode shows compact steps and only the last reply of a completed tur
   assert.equal(reply.text, "Progress. Done.");
   assert.deepEqual(filterHistoryRows(history, "standard").rows, history);
 });
+
+const turn = (start, duration, outcome = "completed") => ({
+  started_at_ms: start, finished_at_ms: start + duration, waiting_ms: 0, outcome,
+});
+
+test("a result keeps the final reply separate from the original steps, even across a page boundary", () => {
+  const timing = turn(1000, 2200);
+  const calls = [{ call_id: "one" }, { call_id: "two" }];
+  const process = message("Plan", { tools: calls, turn_row: { kind: "process" }, turn_timing: timing });
+  const answer = message("Check", {
+    tools: [], text: "Progress. Done.", stream_key: "stream", turn_timing: { ...timing },
+    turn_row: { kind: "answer", text: "Done." },
+  });
+  const tail = message(null, { tools: [{ name: "peer__send" }], turn_row: { kind: "process" }, turn_timing: timing });
+  const other = message(null, { text: "Next", tools: [], turn_timing: turn(5000, 3100), turn_row: { kind: "answer" } });
+  const partial = filterHistoryRows([answer, tail, other], "result");
+  assert.deepEqual(partial.summaries.get(partial.rows[0]).process.map((row) => row.text), ["Progress. ", ""]);
+  const history = [process, answer, tail, other];
+  const { rows, summaries } = filterHistoryRows(history, "result");
+  assert.deepEqual(rows.map((row) => row.text), ["Done.", "Next"]);
+  assert.equal(rows[0].stream_key, null);
+  const summary = summaries.get(rows[0]);
+  assert.equal(summary.quiet, false);
+  assert.deepEqual(summary.process, [process, { ...answer, text: "Progress. ", stream_key: null }, tail]);
+  assert.equal(summary.process[0].tools, calls);
+  assert.deepEqual(summaries.get(other).process, []);
+  for (const mode of ["compact", "standard", "full"]) {
+    const view = filterHistoryRows(history, mode);
+    assert.deepEqual(view.rows, history);
+    assert.equal(view.summaries.size, 2);
+    assert.deepEqual(view.summaries.get(answer).process, []);
+  }
+});
+
+test("only quick, simple successes are quiet; interrupted turns keep their partial reply or user anchor", () => {
+  const reply = (timing) => message(null, { text: "Reply", tools: [], stream_key: "live", turn_timing: timing });
+  const short = reply(turn(100, 2999));
+  const long = reply(turn(4000, 3000));
+  const failed = reply(turn(8000, 100, "failed"));
+  const partial = message("Reading", { tools: [], turn_timing: failed.turn_timing });
+  const interrupted = { ...reply(turn(9000, 300, "interrupted")), role: "user" };
+  const history = [short, long, partial, failed, interrupted];
+  const { rows, summaries } = filterHistoryRows(history, "result");
+  assert.deepEqual(rows, history);
+  assert.deepEqual([...summaries.keys()], [short, long, failed, interrupted]);
+  assert.deepEqual([...summaries.values()].map((summary) => summary.quiet), [true, false, false, false]);
+  assert.deepEqual(summaries.get(failed).process, []);
+});

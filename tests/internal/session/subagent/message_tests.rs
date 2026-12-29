@@ -670,6 +670,7 @@ tools = true
                             validation_effects: 0,
                             failed_validation_effects: 0,
                             validation_advisory_emitted: false,
+                            waiting_ms: None,
                         })?;
                         Ok("done".into())
                     }
