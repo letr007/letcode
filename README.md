@@ -23,7 +23,19 @@ LetCode 使用 Rust 编写，启动快，资源占用低。提供 CLI、TUI 和 
 
 ### 安装
 
-使用 npm 安装需要 Node.js 18 或更高版本。
+**macOS 和 Linux（glibc）**
+
+```sh
+curl -fsSL https://letcode.letr7.com/install.sh | sh
+```
+
+**Windows（PowerShell，需要 `curl.exe`）**
+
+```powershell
+irm https://letcode.letr7.com/install.ps1 | iex
+```
+
+**npm（需要 Node.js 18 或更高版本）**
 
 ```sh
 npm install -g @letr/letcode
