@@ -991,6 +991,25 @@ async fn supervisor_isolates_workspace_workers_and_restores_stopped_sessions() {
     let alpha = open_workspace(&supervisor, &sandbox.alpha).await;
     let beta = open_workspace(&supervisor, &sandbox.beta).await;
 
+    for (id, dir, width) in [(&alpha, &sandbox.alpha, 1), (&beta, &sandbox.beta, 2)] {
+        let path = dir.join("preview 1.png");
+        image::RgbaImage::new(width, 1).save(&path).unwrap();
+        let response = client
+            .get(format!(
+                "http://{}/w/{id}/v1/workspace-image?path=preview%201.png",
+                supervisor.address
+            ))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.bytes().await.unwrap(),
+            std::fs::read(path).unwrap()
+        );
+    }
+
     let alpha_state = workspace_state(&supervisor, &alpha).await;
     let beta_state = workspace_state(&supervisor, &beta).await;
     assert_eq!(

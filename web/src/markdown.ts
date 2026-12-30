@@ -196,7 +196,7 @@ export function splitMarkdownBlocks(source: string): string[] {
   return blocks;
 }
 
-export function renderMarkdownBlock(block: string, copyLabel: string): string {
+export function renderMarkdownBlock(block: string, copyLabel: string): DocumentFragment {
   const { source, placeholders } = extractMathOutsideCode(block);
   const rendered = createMarkdownRenderer(copyLabel).parse(source, { async: false });
   let html = typeof rendered === "string" ? rendered : "";
@@ -207,6 +207,7 @@ export function renderMarkdownBlock(block: string, copyLabel: string): string {
     );
   }
   return DOMPurify.sanitize(html, {
+    RETURN_DOM_FRAGMENT: true,
     ADD_ATTR: ["data-copy-code", "aria-hidden", "style", "xmlns"],
     ADD_TAGS: [
       "math",

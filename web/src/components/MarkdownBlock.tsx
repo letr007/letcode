@@ -1,8 +1,9 @@
-import { Index, Show, createEffect, createMemo, createSignal, on, onCleanup } from "solid-js";
+import { Index, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 import { t } from "../i18n";
 import { renderMarkdownBlock, splitMarkdownBlocks } from "../markdown";
 import { scopedPath } from "../workspace/scope";
+import { scopedImageSet, workspaceImageUrl } from "../workspace/image";
 import { copyText } from "../clipboard";
 import { splitGraphemes } from "./streamText";
 import { useModalExit } from "./useModalExit";
@@ -119,14 +120,97 @@ async function enhanceMermaid(root: HTMLElement): Promise<void> {
   }
 }
 
-function scopeLocalUrls(root: HTMLElement): void {
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>("[src], [href]"))) {
-    const attr = el.hasAttribute("src") ? "src" : "href";
-    const value = el.getAttribute(attr) ?? "";
-    if (!value.startsWith("/v1/")) continue;
-    const next = scopedPath(value);
-    if (next !== value) el.setAttribute(attr, next);
+interface ImagePreview {
+  src: string;
+  alt: string;
+}
+
+export function followMarkdownImages(container: HTMLElement, pinned: () => boolean) {
+  const onLoad = (event: Event) => {
+    if (event.target instanceof HTMLImageElement && event.target.closest(".markdown-body") && pinned()) {
+      container.scrollTop = container.scrollHeight;
+    }
+  };
+  container.addEventListener("load", onLoad, true);
+  onCleanup(() => container.removeEventListener("load", onLoad, true));
+}
+
+function scopeLocalUrls(root: DocumentFragment, preview: (image: ImagePreview) => void): void {
+  for (const el of root.querySelectorAll("img[srcset], picture > source[srcset]")) {
+    el.setAttribute("srcset", scopedImageSet(el.getAttribute("srcset")!));
   }
+  for (const node of root.querySelectorAll("[src], [href]")) {
+    const attr = node.hasAttribute("src") ? "src" : "href";
+    const value = node.getAttribute(attr)!;
+    if (value.startsWith("/v1/")) {
+      node.setAttribute(attr, scopedPath(value));
+      continue;
+    }
+    const src = workspaceImageUrl(value);
+    if (!src) continue;
+    if (node instanceof HTMLAnchorElement) {
+      node.href = src;
+      node.addEventListener("click", (event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        preview({ src, alt: node.textContent || value });
+      });
+    } else if (node instanceof HTMLImageElement) {
+      node.loading = "lazy";
+      node.src = src;
+      const alt = node.alt || value;
+      let target: HTMLElement = node.closest("picture") ?? node;
+      if (!target.closest("a,button")) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "markdown-image";
+        button.setAttribute("aria-label", `${t("messages.imagePreview")} · ${alt}`);
+        button.addEventListener("click", () => preview({ src: node.currentSrc || src, alt }));
+        target.replaceWith(button);
+        button.append(target);
+        target = button;
+      }
+      node.addEventListener("error", () => {
+        const note = document.createElement("span");
+        note.className = "text-ui text-[var(--text-muted)]";
+        note.textContent = `${t("messages.imageUnavailable")} · ${alt}`;
+        note.title = value;
+        target.replaceWith(note);
+      }, { once: true });
+    }
+  }
+}
+
+function ImageDialog(props: { image: ImagePreview; onClose: () => void }) {
+  let dialog!: HTMLDialogElement;
+  const [unavailable, setUnavailable] = createSignal(false);
+  onMount(() => dialog.showModal());
+  return (
+    <dialog
+      ref={dialog}
+      aria-label={t("messages.imagePreview")}
+      class="m-auto max-h-[94dvh] max-w-[94vw] rounded-xl bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-elevated)] backdrop:bg-black/75"
+      on:keydown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
+      onClose={props.onClose}
+      onClick={(event) => { if (event.target === dialog) dialog.close(); }}
+    >
+      <div class="flex items-center justify-between gap-2 px-2 py-1">
+        <span class="min-w-0 truncate pl-2 text-ui">{props.image.alt}</span>
+        <button type="button" onClick={() => dialog.close()} aria-label={t("settings.close")}
+          class="press-scale grid size-[var(--control-height)] shrink-0 place-items-center rounded-lg hover:bg-[var(--bg-surface-hover)]">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="size-5" aria-hidden="true">
+            <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
+          </svg>
+        </button>
+      </div>
+      <Show when={!unavailable()} fallback={
+        <p class="px-4 pb-4 text-ui text-[var(--text-muted)]">{t("messages.imageUnavailable")}</p>
+      }>
+        <img src={props.image.src} alt={props.image.alt} onError={() => setUnavailable(true)}
+          class="mx-auto max-h-[calc(94dvh-4rem)] max-w-full object-contain" />
+      </Show>
+    </dialog>
+  );
 }
 
 function handleCodeCopyClick(e: MouseEvent, onExpandMermaid: (svg: string) => void) {
@@ -276,26 +360,25 @@ function MarkdownSegment(props: {
   block: string;
   streaming: boolean;
   onExpandMermaid: (svg: string) => void;
+  onPreviewImage: (image: ImagePreview) => void;
 }) {
   let containerRef: HTMLDivElement | undefined;
   let prevText: string | undefined;
-  let lastRendered: string | undefined;
   let trail: FadeChunk[] = [];
 
   const html = createMemo(() => renderMarkdownBlock(props.block, t("messages.copy")));
 
   createEffect(on(html, (rendered) => {
     const el = containerRef;
-    if (!el || rendered === lastRendered) return;
-    lastRendered = rendered;
+    if (!el) return;
     const savedScrolls = Array.from(el.querySelectorAll<HTMLElement>(".code-block pre"), (node) => node.scrollLeft);
-    el.innerHTML = rendered;
+    scopeLocalUrls(rendered, props.onPreviewImage);
+    el.replaceChildren(rendered);
     if (savedScrolls.length > 0) {
       el.querySelectorAll<HTMLElement>(".code-block pre").forEach((node, index) => {
         if (savedScrolls[index]) node.scrollLeft = savedScrolls[index];
       });
     }
-    scopeLocalUrls(el);
     const nextText = textNodesOf(el).map((node) => node.nodeValue ?? "").join("");
     if (prevText === undefined || !props.streaming) {
       prevText = nextText;
@@ -343,6 +426,7 @@ function MarkdownSegment(props: {
 
 export function MarkdownBlock(props: MarkdownBlockProps) {
   const blocks = createMemo(() => splitMarkdownBlocks(props.content));
+  const [preview, setPreview] = createSignal<ImagePreview | null>(null);
   const [mermaidLightboxSvg, setMermaidLightboxSvg] = createSignal<string | null>(null);
   const [renderedLightboxSvg, setRenderedLightboxSvg] = createSignal("");
   const lightboxExit = useModalExit(() => mermaidLightboxSvg() !== null);
@@ -372,9 +456,13 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
             block={block()}
             streaming={!!props.streaming && index === blocks().length - 1}
             onExpandMermaid={setMermaidLightboxSvg}
+            onPreviewImage={setPreview}
           />
         )}
       </Index>
+      <Show when={preview()}>
+        {(image) => <Portal><ImageDialog image={image()} onClose={() => setPreview(null)} /></Portal>}
+      </Show>
       <Show when={lightboxExit.mounted()}>
         <Portal>
           <div

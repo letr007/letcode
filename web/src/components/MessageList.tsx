@@ -11,7 +11,7 @@ import type { ActiveTurnStepView, HistoryAttachmentView, HistoryMessageView } fr
 import { AgentActivityCard } from "./AgentActivityCard";
 import { agentActivityKind } from "./agentActivity";
 import { LIST_EXIT_MS } from "./useLeavingList";
-import { MarkdownBlock } from "./MarkdownBlock";
+import { MarkdownBlock, followMarkdownImages } from "./MarkdownBlock";
 import { MessageReasoning } from "./MessageReasoning";
 import { filterActiveSteps, filterHistoryRows, type TurnSummary } from "./reasoning";
 import { HistoryTime, TurnTime } from "./TimingLabel";
@@ -327,6 +327,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
   let lastSessionId: string | undefined;
   let lastTailUserId: string | undefined;
   let scrollingToBottom = false;
+  let lastScrollTop = 0;
   let scrollUnlockTimer: number | undefined;
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
   const [showSkeleton, setShowSkeleton] = createSignal(false);
@@ -348,6 +349,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
       return;
     }
     lastSessionId = sessionId;
+    lastScrollTop = 0;
     expandedTurns.clear();
     lastTailUserId = undefined;
     stopProgrammaticScroll();
@@ -398,8 +400,10 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
     if (!containerRef) {
       return;
     }
-    const distance =
-      containerRef.scrollHeight - containerRef.scrollTop - containerRef.clientHeight;
+    const top = containerRef.scrollTop;
+    const movedUp = top < lastScrollTop;
+    lastScrollTop = top;
+    const distance = containerRef.scrollHeight - top - containerRef.clientHeight;
     if (scrollingToBottom) {
       if (distance < 80) {
         stopProgrammaticScroll();
@@ -407,7 +411,8 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
       }
       return;
     }
-    setPinnedToBottom(distance < 80);
+    // Scroll anchoring can move the viewport down before image load events fire.
+    if (distance < 80 || movedUp) setPinnedToBottom(distance < 80);
   }
 
   function scrollToBottom() {
@@ -422,6 +427,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
       scrollUnlockTimer = window.setTimeout(() => {
         scrollingToBottom = false;
         scrollUnlockTimer = undefined;
+        if (containerRef && pinnedToBottom()) containerRef.scrollTop = containerRef.scrollHeight;
       }, 700);
     }
     containerRef.scrollTo({ top: containerRef.scrollHeight, behavior: reduced ? "auto" : "smooth" });
@@ -453,6 +459,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
     if (!node) {
       return;
     }
+    followMarkdownImages(node, () => pinnedToBottom() && !scrollingToBottom);
     node.addEventListener("toolcard:layout", handleToolLayout);
     onCleanup(() => node.removeEventListener("toolcard:layout", handleToolLayout));
   });

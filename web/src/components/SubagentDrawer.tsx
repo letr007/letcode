@@ -12,7 +12,7 @@ import type { ActiveTurnView, ChildOutput, ChildSessionView, HistoryMessageView 
 import { AgentActivityCard } from "./AgentActivityCard";
 import { agentActivityKind } from "./agentActivity";
 import { appendChildDelta, childTimeline, type ChildTimeline } from "./childTimeline";
-import { MarkdownBlock } from "./MarkdownBlock";
+import { MarkdownBlock, followMarkdownImages } from "./MarkdownBlock";
 import { MessageReasoning } from "./MessageReasoning";
 import { filterActiveSteps, filterHistoryRows } from "./reasoning";
 import {
@@ -179,6 +179,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   const [selectedId, setSelectedId] = createSignal<string | null>(null);
   const [navStack, setNavStack] = createSignal<string[]>([]);
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
+  let lastScrollTop = 0;
   const [content, setContent] = createStore<ChildTimeline>({ messages: [], steps: [] });
   const expandedTurns = new Set<number>();
   const filteredHistory = createMemo(() => filterHistoryRows(content.messages, processMode()));
@@ -218,15 +219,17 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
       setPinnedToBottom(false);
       afterDisclosure(event.target as HTMLElement, handleContentScroll);
     };
+    followMarkdownImages(node, () => selectedRunning() && pinnedToBottom());
     node.addEventListener("toolcard:layout", handleLayout);
     onCleanup(() => node.removeEventListener("toolcard:layout", handleLayout));
   }
 
   function handleContentScroll() {
     if (!contentRef) return;
-    const distance =
-      contentRef.scrollHeight - contentRef.scrollTop - contentRef.clientHeight;
-    setPinnedToBottom(distance < 80);
+    const top = contentRef.scrollTop;
+    const distance = contentRef.scrollHeight - top - contentRef.clientHeight;
+    if (distance < 80 || top < lastScrollTop) setPinnedToBottom(distance < 80);
+    lastScrollTop = top;
   }
 
   const selectedChild = createMemo<ChildSessionView | null>(() => {
@@ -359,6 +362,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
       setError(null);
       setLoading(false);
       setPinnedToBottom(true);
+      lastScrollTop = 0;
       if (contentRef) contentRef.scrollTop = 0;
       if (childId && connected) setLoading(true);
       else if (childId) void loadChild(childId);

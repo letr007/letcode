@@ -1115,6 +1115,19 @@
   margin: 0.75rem 0;
 }
 
+.markdown-body .markdown-image {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  cursor: zoom-in;
+  border-radius: var(--radius-lg);
+}
+
+.markdown-body .markdown-image img {
+  max-height: min(32rem, 60dvh);
+  object-fit: contain;
+}
+
 .markdown-body h1,
 .markdown-body h2,
 .markdown-body h3,

@@ -201,6 +201,13 @@ impl TestHarness {
         )
     }
 
+    fn workspace_image_url(&self, path: &str) -> reqwest::Url {
+        let mut url =
+            reqwest::Url::parse(&format!("{}/v1/workspace-image", self.base_url)).unwrap();
+        url.query_pairs_mut().append_pair("path", path);
+        url
+    }
+
     fn client(&self) -> reqwest::Client {
         reqwest::Client::builder()
             .no_proxy()
@@ -1082,6 +1089,108 @@ async fn concurrent_prompt_retries_share_rejection_and_can_resubmit() {
         })
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn workspace_image_requires_auth_and_serves_original_bytes_with_safe_headers() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let root = h._tmp.path().join("workspace");
+    let png = "截图 1.png";
+    image::RgbaImage::new(2, 1).save(root.join(png)).unwrap();
+    std::fs::write(
+        root.join("icon.svg"),
+        br#"<?xml version="1.0"?><?editor note?><svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>"#,
+    )
+    .unwrap();
+
+    let unauth = client.get(h.workspace_image_url(png)).send().await.unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    for (path, mime) in [(png, "image/png"), ("icon.svg", "image/svg+xml")] {
+        let expected = std::fs::read(root.join(path)).unwrap();
+        let response = client
+            .get(h.workspace_image_url(path))
+            .bearer_auth(&h.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let header = |name: &str| response.headers()[name].to_str().unwrap();
+        assert_eq!(header("content-type").split(';').next(), Some(mime));
+        assert_eq!(header("x-content-type-options"), "nosniff");
+        assert_eq!(header("cross-origin-resource-policy"), "same-origin");
+        let csp = header("content-security-policy");
+        assert!(csp.split(';').any(|d| d.trim() == "sandbox"), "{csp}");
+        let cache = header("cache-control");
+        for directive in ["private", "no-store"] {
+            assert!(cache.split(',').any(|d| d.trim() == directive), "{cache}");
+        }
+        if mime == "image/svg+xml" {
+            assert_eq!(
+                header("content-disposition").split(';').next(),
+                Some("attachment")
+            );
+        }
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            expected.as_slice()
+        );
+    }
+}
+
+#[tokio::test]
+async fn workspace_image_rejects_unsafe_paths_and_invalid_or_oversized_files() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    let root = h._tmp.path().join("workspace");
+    let inside = root.join("pixel.png");
+    let outside = h._tmp.path().join("outside.png");
+    let pixel = image::RgbaImage::new(1, 1);
+    pixel.save(&inside).unwrap();
+    pixel.save(&outside).unwrap();
+    pixel.save(root.join(r".\pixel.png")).unwrap();
+    std::fs::create_dir(root.join("folder.png")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, root.join("link.png")).unwrap();
+        std::os::unix::fs::symlink(h._tmp.path(), root.join("other")).unwrap();
+    }
+    std::fs::write(root.join("fake.png"), b"not an image").unwrap();
+    std::fs::write(root.join("partial.svg"), b"<svg><circle/>").unwrap();
+    std::fs::copy(&inside, root.join("wrong.jpg")).unwrap();
+    let large = root.join("large.png");
+    pixel.save(&large).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(large)
+        .unwrap()
+        .set_len(20 * 1024 * 1024 + 1)
+        .unwrap();
+
+    for path in [
+        inside.to_str().unwrap(),
+        "../outside.png",
+        "folder.png/../pixel.png",
+        r".\pixel.png",
+        "folder.png",
+        #[cfg(unix)]
+        "link.png",
+        #[cfg(unix)]
+        "other/outside.png",
+        "fake.png",
+        "partial.svg",
+        "wrong.jpg",
+        "large.png",
+    ] {
+        let response = client
+            .get(h.workspace_image_url(path))
+            .bearer_auth(&h.token)
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_client_error(), "{path}: {response:?}");
+    }
 }
 
 #[tokio::test]

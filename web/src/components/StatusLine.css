@@ -18,8 +18,12 @@
     padding-block: 0 max(4px, env(safe-area-inset-bottom));
   }
 
+  .status-line,
+  .status-line button {
+    min-height: var(--target-touch);
+  }
+
   .status-line button {
     min-width: var(--target-touch);
-    min-height: var(--target-touch);
   }
 }

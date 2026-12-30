@@ -2764,6 +2764,7 @@ dependencies = [
  "os_info",
  "pulldown-cmark",
  "qrcode",
+ "quick-xml 0.39.4",
  "ratatui",
  "regex",
  "reqwest",

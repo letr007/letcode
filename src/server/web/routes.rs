@@ -47,6 +47,7 @@ use super::auth::{
 use super::bridge::{ReplayResult, ServerBridge, child_active_turn};
 
 mod child;
+mod workspace_image;
 use super::manager::WebSessions;
 use super::protocol::{
     AgentsCatalogResponse, ApiError, AttachmentUploadResponse, ChildSessionMessagesResponse,
@@ -243,9 +244,13 @@ pub(crate) fn build_global_router(state: GlobalState) -> Router {
         .with_state(state)
 }
 
-fn worker_routes(settings: MethodRouter<AppState>) -> Router<AppState> {
+fn worker_routes(state: &AppState, settings: MethodRouter<AppState>) -> Router<AppState> {
     Router::new()
         .route("/v1/state", get(get_state))
+        .route(
+            "/v1/workspace-image",
+            workspace_image::route(state.sessions.manager.workspace().root()),
+        )
         .route("/v1/events", get(sse_events))
         .route(
             "/v1/attachments",
@@ -297,7 +302,7 @@ fn worker_routes(settings: MethodRouter<AppState>) -> Router<AppState> {
 }
 
 pub(crate) fn build_worker_router(state: AppState) -> Router {
-    worker_routes(patch(update_worker_settings))
+    worker_routes(&state, patch(update_worker_settings))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             ensure_session_workspace,
@@ -320,7 +325,7 @@ pub(crate) fn build_router(state: AppState) -> Router {
         .route("/v1/auth/pair", post(auth_pair))
         .route("/v1/auth/login", post(auth_login));
 
-    let protected_api = worker_routes(patch(update_settings))
+    let protected_api = worker_routes(&state, patch(update_settings))
         .route("/v1/auth/logout", post(auth_logout))
         .route("/v1/config", get(get_config).patch(update_config))
         .route("/v1/push/vapid-public-key", get(get_vapid_public_key))
@@ -4014,8 +4019,12 @@ async fn get_session_attachment(
     })?;
 
     let bytes = decode_attachment(&attachment)?;
-    let content_type = HeaderValue::from_str(&attachment.mime)
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+    media_response(&attachment.mime, bytes, "private, max-age=3600")
+}
+
+fn media_response(mime: &str, bytes: Vec<u8>, cache: &'static str) -> Result<Response, ApiError> {
+    let content_type =
+        HeaderValue::from_str(mime).map_err(|error| ApiError::internal(error.to_string()))?;
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, content_type);
     headers.insert(
@@ -4026,8 +4035,7 @@ async fn get_session_attachment(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static("default-src 'none'; sandbox"),
     );
-    if attachment
-        .mime
+    if mime
         .split(';')
         .next()
         .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("image/svg+xml"))
@@ -4037,10 +4045,7 @@ async fn get_session_attachment(
             HeaderValue::from_static("attachment"),
         );
     }
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, max-age=3600"),
-    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     Ok((headers, bytes).into_response())
 }
 
