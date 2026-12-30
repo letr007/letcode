@@ -285,6 +285,7 @@ export interface ServerSnapshot {
   todos: TodoItemView[];
   tasks: RunningTaskView[];
   token_usage?: TokenUsageView | null;
+  output_token_rate?: number | null;
   pending_permissions: PendingPermissionView[];
   pending_questions: PendingQuestionView[];
 }

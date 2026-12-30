@@ -670,6 +670,11 @@ export function StatusLine(props: StatusLineProps) {
             </span>
           }
         >
+          <Show when={snapshot()?.output_token_rate != null}>
+            <span data-status-priority="2" style={{ display: "none" }} class="shrink-0 text-[var(--text-secondary)]">
+              {snapshot()?.output_token_rate} tok/s
+            </span>
+          </Show>
           <Show when={usage()}>
             {(u) => {
               const seg = tokenSegments;
@@ -709,14 +714,6 @@ export function StatusLine(props: StatusLineProps) {
                         ↓{formatCompact(u().output_tokens)}
                       </span>
                     </span>
-
-                    <Show when={store.outputTokenRate}>
-                      {(rate) => (
-                        <span data-status-priority="2" style={{ display: "none" }} class="text-[var(--text-secondary)]">
-                          {rate()} tok/s
-                        </span>
-                      )}
-                    </Show>
 
                     <Show when={u().context_window_tokens > 0}>
                       <ContextUsageRing percent={seg().usedPct} />

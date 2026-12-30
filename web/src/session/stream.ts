@@ -36,6 +36,7 @@ const SSE_ENVELOPE_EVENTS = [
   "todo_snapshot",
   "tasks_snapshot",
   "token_usage",
+  "output_token_rate",
   "retry_lifecycle",
   "compaction_state",
   "settings_changed",

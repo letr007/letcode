@@ -5428,6 +5428,22 @@ fn high_rate_incremental_backlog_preserves_done_and_tool_order() {
     assert_eq!(runtime.state().phase, AppPhase::Completed);
 }
 
+impl TuiRuntime {
+    fn update_output_rate_sample(&mut self, child: Option<&str>, text: &str, now: Instant) {
+        let delta = crate::session::AssistantDeltaEvent::new(text);
+        let event = match child {
+            Some(id) => SessionTransportEvent::ChildSessionEvent {
+                child_session_id: id.into(),
+                agent_name: None,
+                parent_tool_call_id: None,
+                event: SessionEvent::AssistantDelta(delta),
+            },
+            None => SessionTransportEvent::AssistantDelta(delta),
+        };
+        self.observe_output_rate_transport_event(&event, now);
+    }
+}
+
 #[test]
 fn output_token_rate_updates_during_streaming_and_uses_final_provider_usage() {
     let mut runtime = runtime();
@@ -5437,7 +5453,7 @@ fn output_token_rate_updates_during_streaming_and_uses_final_provider_usage() {
     runtime.update_output_rate_sample(None, &"a".repeat(179), started_at + Duration::from_secs(2));
     assert_eq!(runtime.state().active_output_token_rate(), Some(30));
 
-    runtime.finish_output_rate_for_transport_event(
+    runtime.observe_output_rate_transport_event(
         &SessionTransportEvent::TokenUsage(TokenUsageEvent::with_breakdown(120, 1_000, 0, 120, 0)),
         started_at + Duration::from_secs(2),
     );
@@ -5615,10 +5631,18 @@ fn output_token_rate_clears_request_samples_before_applying_a_batch() {
                 started_at + Duration::from_secs(2),
             );
             runtime.apply_session_transport_event(event);
-            runtime.finish_output_rate_sample(
-                child_session_id,
-                100,
-                None,
+            let usage = TokenUsageEvent::with_breakdown(100, 1_000, 0, 100, 0);
+            let finished = match child_session_id {
+                Some(id) => SessionTransportEvent::ChildSessionEvent {
+                    child_session_id: id.into(),
+                    agent_name: None,
+                    parent_tool_call_id: None,
+                    event: SessionEvent::TokenUsage(usage),
+                },
+                None => SessionTransportEvent::TokenUsage(usage),
+            };
+            runtime.observe_output_rate_transport_event(
+                &finished,
                 started_at + Duration::from_millis(2_500),
             );
 
@@ -5773,13 +5797,7 @@ fn child_user_message_keeps_previous_output_token_rate() {
     runtime
         .state_mut()
         .set_child_output_token_rate("child", Some(60));
-    runtime.output_rate_samples.push(super::OutputRateSample {
-        child_session_id: Some("child".into()),
-        started_at: Instant::now(),
-        streamed_bytes: 180,
-        displayed_rate: Some(60.0),
-        last_display_at: None,
-    });
+    runtime.update_output_rate_sample(Some("child"), &"a".repeat(180), Instant::now());
 
     let event = SessionTransportEvent::ChildSessionEvent {
         child_session_id: "child".into(),

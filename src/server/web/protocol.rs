@@ -624,6 +624,8 @@ pub(crate) struct ServerSnapshot {
     pub tasks: Vec<RunningTaskView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_usage: Option<TokenUsageView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_token_rate: Option<u64>,
     pub pending_permissions: Vec<PendingPermissionView>,
     pub pending_questions: Vec<PendingQuestionView>,
 }

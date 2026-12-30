@@ -2,10 +2,11 @@ import * as api from "../api";
 import { ApiClientError } from "../api";
 import type { ServerSnapshot } from "../types";
 
-const STORAGE_KEY = "letcode.activeSessionId";
+const ACTIVE_KEY = "letcode.activeSessionId";
+const DRAFT_KEY = "letcode.lastDraftSessionId";
 
-function storageKey(workspaceId: string | null): string {
-  return workspaceId ? `${STORAGE_KEY}:${workspaceId}` : STORAGE_KEY;
+function storageKey(key: string, workspaceId: string | null): string {
+  return workspaceId ? `${key}:${workspaceId}` : key;
 }
 
 function readSelected(key: string): string | undefined {
@@ -16,13 +17,35 @@ function readSelected(key: string): string | undefined {
   }
 }
 
+function saveId(key: string, id: string | null): void {
+  try {
+    if (id) window.sessionStorage.setItem(key, id);
+    else window.sessionStorage.removeItem(key);
+  } catch {}
+}
+
 export class SessionSelection {
-  private selectedId: string | undefined;
+  private selectedId = readSelected(ACTIVE_KEY);
+  private lastDraftId = readSelected(DRAFT_KEY);
   private revision = 0;
   private workspaceId: string | null = null;
 
-  constructor() {
-    this.selectedId = readSelected(storageKey(this.workspaceId));
+  get draftId(): string | undefined {
+    return this.lastDraftId;
+  }
+
+  setDraft(id: string | null): void {
+    this.lastDraftId = id ?? undefined;
+    saveId(storageKey(DRAFT_KEY, this.workspaceId), id);
+  }
+
+  clearWorkspace(id: string): void {
+    saveId(storageKey(ACTIVE_KEY, id), null);
+    saveId(storageKey(DRAFT_KEY, id), null);
+    if (this.workspaceId === id) {
+      this.selectedId = undefined;
+      this.lastDraftId = undefined;
+    }
   }
 
   get id(): string | undefined {
@@ -37,7 +60,8 @@ export class SessionSelection {
     const next = workspaceId?.trim() || null;
     if (next === this.workspaceId) return;
     this.workspaceId = next;
-    this.selectedId = readSelected(storageKey(next));
+    this.selectedId = readSelected(storageKey(ACTIVE_KEY, next));
+    this.lastDraftId = readSelected(storageKey(DRAFT_KEY, next));
     this.revision += 1;
   }
 
@@ -52,13 +76,7 @@ export class SessionSelection {
   commit(id: string | null, generation: number): boolean {
     if (!this.isCurrent(generation)) return false;
     this.selectedId = id ?? undefined;
-    const key = storageKey(this.workspaceId);
-    try {
-      if (id) window.sessionStorage.setItem(key, id);
-      else window.sessionStorage.removeItem(key);
-    } catch {
-      return true;
-    }
+    saveId(storageKey(ACTIVE_KEY, this.workspaceId), id);
     return true;
   }
 

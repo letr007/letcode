@@ -145,6 +145,7 @@ struct BridgeState {
     todos: Vec<TodoItemView>,
     tasks: SessionTasks,
     token_usage: Option<crate::session::TokenUsageEvent>,
+    output_token_rate: Option<u64>,
     pending_permissions: Vec<PendingPermissionView>,
     pending_questions: Vec<PendingQuestionView>,
     broadcast_tx: broadcast::Sender<Arc<ServerEventEnvelope>>,
@@ -209,6 +210,7 @@ impl BridgeState {
             todos: Vec::new(),
             tasks: SessionTasks::default(),
             token_usage: None,
+            output_token_rate: None,
             pending_permissions: Vec::new(),
             pending_questions: Vec::new(),
             broadcast_tx: broadcast::channel(BROADCAST_CAPACITY).0,
@@ -289,6 +291,7 @@ impl BridgeState {
             todos: self.todos.clone(),
             tasks: task_views(&self.tasks),
             token_usage: self.token_usage.clone().map(TokenUsageView::from),
+            output_token_rate: self.output_token_rate,
             pending_permissions: self.pending_permissions.clone(),
             pending_questions: self.pending_questions.clone(),
         }
@@ -1095,6 +1098,7 @@ impl ServerBridge {
         self: Arc<Self>,
         mut event_rx: mpsc::UnboundedReceiver<SessionTransportEvent>,
     ) {
+        let mut output_rate = crate::session::SessionOutputRate::default();
         let mut coalescer = DeltaCoalescer::default();
         let mut flush_timer: Option<std::pin::Pin<Box<Sleep>>> = None;
         let mut shutdown_rx = self.subscribe_shutdown();
@@ -1116,6 +1120,13 @@ impl ServerBridge {
                         }
                         break;
                     };
+                    let previous = output_rate.rate();
+                    output_rate.observe(&event, std::time::Instant::now());
+                    if let Some(rate) = output_rate.rate() && previous != Some(rate) {
+                        let mut state = self.state.write().expect("bridge state lock poisoned");
+                        state.output_token_rate = Some(rate);
+                        state.push_event("output_token_rate", json!(rate));
+                    }
                     match event {
                         SessionTransportEvent::AssistantDelta(ev) => {
                             if ev.delta.is_empty() {
@@ -1894,6 +1905,7 @@ impl ServerBridge {
                 state.projected_user_submissions.clear();
                 state.todos.clear();
                 state.token_usage = None;
+                state.output_token_rate = None;
                 state.push_event(
                     "session_switched",
                     json!({ "session_id": session_id, "kind": "new" }),
@@ -1950,6 +1962,7 @@ impl ServerBridge {
                         .unwrap_or(model_id);
                 }
                 state.token_usage = token_usage;
+                state.output_token_rate = None;
                 state.active_turn = None;
                 if loaded {
                     state.child_turns = Default::default();

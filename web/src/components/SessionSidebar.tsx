@@ -136,14 +136,18 @@ export function SessionSidebar(props: SessionSidebarProps) {
     ),
   );
 
+  const visibleSessions = createMemo(() =>
+    store.sessions.filter((item) => !item.is_empty_draft || item.id === currentId()),
+  );
+
   const filteredGroups = createMemo<SessionGroup[]>(() => {
     const q = query().trim().toLowerCase();
     const list = q
-      ? store.sessions.filter((item) => {
+      ? visibleSessions().filter((item) => {
           const title = (item.title ?? "").toLowerCase();
           return title.includes(q) || item.id.toLowerCase().includes(q);
         })
-      : store.sessions;
+      : visibleSessions();
 
     const buckets: Record<GroupKey, SessionSummaryView[]> = {
       today: [],
@@ -180,7 +184,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
 
   const menuSession = createMemo(() => {
     const menu = contextMenu();
-    return menu && store.sessions.find((item) => item.id === menu.sessionId);
+    return menu && visibleSessions().find((item) => item.id === menu.sessionId);
   });
   const canDelete = () => {
     const item = menuSession();
@@ -437,7 +441,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
           <span>{t("sidebar.newSession")}</span>
         </button>
 
-        <Show when={store.sessions.length > 0}>
+        <Show when={visibleSessions().length > 0}>
           <div class="relative mt-1 flex items-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] focus-within:bg-[var(--bg-input)] focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-[var(--accent-border)]">
             <svg
               viewBox="0 0 20 20"
@@ -476,7 +480,7 @@ export function SessionSidebar(props: SessionSidebarProps) {
 
       <div ref={listRef} role="navigation" aria-label={t("sidebar.sessions")} class="min-h-24 flex-1 overflow-y-auto py-4">
         <Show
-          when={store.sessions.length > 0}
+          when={visibleSessions().length > 0}
           fallback={
             <Show
               when={!store.workspaceTransition}

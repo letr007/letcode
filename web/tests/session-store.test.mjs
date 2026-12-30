@@ -562,11 +562,46 @@ test("logout invalidates pending recovery without blocking recovery after a new 
   assert.equal(latestSource().url.searchParams.get("after_seq"), "200");
 });
 
+test("output rate follows the selected session across turns and switches", async () => {
+  const source = latestSource();
+  source.emit("turn_started", { seq: 101, session_id: "A", type: "turn_started", payload: {} });
+  source.emit("output_token_rate", { seq: 102, session_id: "A", type: "output_token_rate", payload: 65 });
+  source.emit("turn_finished", { seq: 103, session_id: "A", type: "turn_finished", payload: { outcome: "completed" } });
+  assert.equal(app.store.snapshot.output_token_rate, 65);
+  await app.switchSession("B");
+  assert.equal(app.store.snapshot.output_token_rate, undefined);
+  snapshots.get("A").output_token_rate = 80;
+  await app.switchSession("A");
+  assert.equal(app.store.snapshot.output_token_rate, 80);
+});
+
 test("reusing the current empty draft keeps receiving session events", async () => {
   await app.startNewSession();
   assert.equal(app.store.sessionTransition, null);
   latestSource().emit("turn_started", { seq: 101, session_id: "A", type: "turn_started", payload: {} });
   assert.equal(app.store.snapshot.session.status, "running");
+});
+
+test("new session reopens this tab's empty draft after a reload", async () => {
+  await app.switchSession("B");
+  dispose();
+  app = await import(`../src/store.ts?instance=${++instance}`);
+  await createRoot((cleanup) => {
+    dispose = cleanup;
+    return app.initApp();
+  });
+  assert.equal(app.store.snapshot.session.id, "B");
+  const sessions = [
+    { id: "other", is_empty_draft: true },
+    { id: "B", is_empty_draft: false },
+    { id: "A", is_empty_draft: true },
+  ];
+  latestSource().emit("session_list", { sessions });
+  override = (url, init) => {
+    if (url.pathname === "/v1/sessions" && init?.method !== "POST") return Response.json({ sessions });
+  };
+  await app.startNewSession();
+  assert.equal(app.store.snapshot.session.id, "A");
 });
 
 test("redaction reflects the session update after saving the setting", async () => {

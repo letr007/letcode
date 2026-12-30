@@ -50,15 +50,18 @@ test("workspace selection persists per tab and session selection is remembered p
   const selection = new SessionSelection();
   selection.useWorkspace("ws1");
   selection.commit("session-a", selection.begin());
+  selection.setDraft("draft-a");
   assert.equal(saved.get("letcode.activeSessionId:ws1"), "session-a");
 
   selection.useWorkspace("ws2");
   assert.equal(selection.id, undefined);
+  assert.equal(selection.draftId, undefined);
   selection.commit("session-b", selection.begin());
   assert.equal(saved.get("letcode.activeSessionId:ws2"), "session-b");
 
   selection.useWorkspace("ws1");
   assert.equal(selection.id, "session-a");
+  assert.equal(selection.draftId, "draft-a");
   selection.commit(null, selection.begin());
   assert.equal(saved.has("letcode.activeSessionId:ws1"), false);
   assert.equal(saved.get("letcode.activeSessionId:ws2"), "session-b");

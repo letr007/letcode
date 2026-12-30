@@ -200,13 +200,9 @@ pub trait RuntimeDrawer {
     fn draw(&mut self, state: &mut TuiState) -> io::Result<()>;
 }
 
-#[derive(Debug, Clone)]
 struct OutputRateSample {
     child_session_id: Option<String>,
-    started_at: Instant,
-    streamed_bytes: u64,
-    displayed_rate: Option<f64>,
-    last_display_at: Option<Instant>,
+    meter: crate::session::SessionOutputRate,
 }
 
 pub struct TuiRuntime {

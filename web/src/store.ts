@@ -73,7 +73,6 @@ interface AppStoreState {
   errorBanner: BannerState | null;
   noticeBanner: BannerState | null;
   retryBanner: RetryState | null;
-  outputTokenRate: number | null;
   compactionPreview: string | null;
   attachedSkills: string[];
   workspaces: WorkspaceView[];
@@ -104,7 +103,6 @@ const [store, setStore] = createStore<AppStoreState>({
   errorBanner: null,
   noticeBanner: null,
   retryBanner: null,
-  outputTokenRate: null,
   compactionPreview: null,
   attachedSkills: [],
   workspaces: [],
@@ -139,7 +137,6 @@ let reconnectingGeneration: number | null = null;
 let deferredRecoveryGeneration: number | null = null;
 let wakeLockSentinel: WakeLockSentinel | null = null;
 let listenersBound = false;
-let lastDraftSessionId: string | undefined;
 
 function currentDraftId(): string | undefined {
   const id = currentSessionId();
@@ -472,47 +469,12 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, finish
   }
 }
 
-let outputRateSamples: { at: number; chars: number }[] = [];
-let outputRateDisplayed = 0;
-let outputRateLastUpdate = 0;
-
-function recordOutputDelta(delta: string): void {
-  const now = performance.now();
-  outputRateSamples.push({ at: now, chars: delta.length });
-  const cutoff = now - 1000;
-  outputRateSamples = outputRateSamples.filter((sample) => sample.at >= cutoff);
-  if (now - outputRateLastUpdate < 250) {
-    return;
-  }
-  outputRateLastUpdate = now;
-  const chars = outputRateSamples.reduce((sum, sample) => sum + sample.chars, 0);
-  const first = outputRateSamples[0];
-  const span = first ? now - first.at : 0;
-  if (chars === 0 || span < 200) {
-    return;
-  }
-  const instant = chars / 3 / (span / 1000);
-  outputRateDisplayed =
-    outputRateDisplayed > 0
-      ? outputRateDisplayed * 0.75 + instant * 0.25
-      : instant;
-  setStore("outputTokenRate", Math.max(1, Math.round(outputRateDisplayed)));
-}
-
-function resetOutputRate(): void {
-  outputRateSamples = [];
-  outputRateDisplayed = 0;
-  outputRateLastUpdate = 0;
-  setStore("outputTokenRate", null);
-}
-
 type InteractionTiming = { turn_timing?: TurnTiming };
 
 function applyEnvelope(envelope: ServerEventEnvelope): void {
   switch (envelope.type) {
     case "turn_started": {
       const p = envelope.payload as { timing?: TurnTiming };
-      resetOutputRate();
       setStore(
         produce((s) => {
           if (!s.snapshot) return;
@@ -706,7 +668,6 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       if (!p.delta) {
         break;
       }
-      recordOutputDelta(p.delta);
       const itemId = p.item_id ?? null;
       setStore(
         produce((s) => {
@@ -781,7 +742,6 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       if (!p.delta) {
         break;
       }
-      recordOutputDelta(p.delta);
       const messageId = p.message_id ?? null;
       setStore(
         produce((s) => {
@@ -1078,6 +1038,11 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
       break;
     }
 
+    case "output_token_rate": {
+      setStore("snapshot", "output_token_rate", envelope.payload as number);
+      break;
+    }
+
     case "token_usage": {
       const p = envelope.payload as TokenUsageView;
       setStore("snapshot", "token_usage", p);
@@ -1265,7 +1230,6 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
     }
 
     case "turn_finished": {
-      resetOutputRate();
       const p = envelope.payload as TurnFinishedPayload;
       setStore(
         produce((s) => {
@@ -1303,7 +1267,6 @@ interface SessionSwitchedPayload {
 }
 
 function handleSessionSwitched(payload: SessionSwitchedPayload): void {
-  resetOutputRate();
   const transition = store.sessionTransition;
   const { snapshot, messages } = payload;
   if (payload.session_id === currentSessionId() && snapshot && messages && isCurrentTarget(snapshotTarget(snapshot))) {
@@ -1355,7 +1318,8 @@ function handleSessionSwitched(payload: SessionSwitchedPayload): void {
 
 export function deselectSession(): void {
   if (!currentTarget() || store.sessionTransition) return;
-  lastDraftSessionId = currentDraftId() ?? lastDraftSessionId;
+  const draftId = currentDraftId();
+  if (draftId) selection.setDraft(draftId);
   cacheCurrentSession();
   showSessionList();
 }
@@ -1364,7 +1328,6 @@ function showSessionList(): void {
   selection.commit(null, selection.begin());
   deferredRecoveryGeneration = null;
   resetStreamText();
-  resetOutputRate();
   clearPendingSessionRequests();
   setStore(produce((s) => {
     s.snapshot = null;
@@ -1391,7 +1354,7 @@ function sessionEnded(id: string, deleted: boolean): void {
     }
   }
   sessionCache.delete(id);
-  if (lastDraftSessionId === id) lastDraftSessionId = undefined;
+  if (selection.draftId === id) selection.setDraft(null);
   setStore(produce((s) => {
     const row = s.sessions.find((entry) => entry.id === id);
     if (!row) return;
@@ -1662,7 +1625,6 @@ function recoverSelectedSession(view?: ServerSnapshot): Promise<void> {
     resetStreamText();
     if (changedInstance) {
       clearPendingSessionRequests();
-      resetOutputRate();
     }
     setStore(
       produce((s) => {
@@ -1765,7 +1727,7 @@ function handleUnauthorized(): void {
   deferredRecoveryGeneration = null;
   clearPendingSessionRequests();
   sessionCache.clear();
-  lastDraftSessionId = undefined;
+  selection.setDraft(null);
   setStore(
     produce((s) => {
       s.authStatus = "unauthenticated";
@@ -1831,7 +1793,6 @@ function errorMessage(err: unknown): string {
 }
 
 function applyWorkspaceScope(workspaceId: string): void {
-  if (store.activeWorkspaceId !== workspaceId) lastDraftSessionId = undefined;
   const workspace = store.workspaces.find((item) => item.id === workspaceId);
   setWorkspaceScope(workspaceId, !!workspace?.remote_url);
   selection.useWorkspace(workspaceId);
@@ -1875,12 +1836,6 @@ export async function refreshWorkspaces(): Promise<void> {
   } catch {
     // Ignore background refresh failures
   }
-}
-
-function clearWorkspaceSessionSelection(workspaceId: string): void {
-  try {
-    window.sessionStorage.removeItem(`letcode.activeSessionId:${workspaceId}`);
-  } catch {}
 }
 
 function pickWorkspace(
@@ -2410,7 +2365,7 @@ async function replaceWorkspaces(remaining: WorkspaceView[]): Promise<boolean> {
   const ids = new Set(remaining.map((item) => item.id));
   for (const item of store.workspaces) {
     if (!ids.has(item.id)) {
-      clearWorkspaceSessionSelection(item.id);
+      selection.clearWorkspace(item.id);
       submissions.clear(item.id);
       composerDrafts.clearWorkspace(item.id);
     }
@@ -2754,7 +2709,7 @@ export async function startNewSession(): Promise<void> {
   setStore("messageActionPending", null);
   setStore("sessionTransition", { kind: "create" });
   try {
-    const draftId = currentDraftId() ?? lastDraftSessionId;
+    const draftId = currentDraftId() ?? selection.draftId;
     if (draftId) {
       const list = await api.fetchSessions(draftId);
       if (generation !== selection.generation) return;
@@ -2771,7 +2726,7 @@ export async function startNewSession(): Promise<void> {
     const activated = await api.createSession(settings);
     if (generation !== selection.generation) return;
     if (activated?.snapshot) {
-      lastDraftSessionId = activated.session_id;
+      selection.setDraft(activated.session_id);
       await activateSessionSnapshot(activated.snapshot, generation);
     }
   } catch (err) {
@@ -2787,7 +2742,8 @@ export async function switchSession(sessionId: string): Promise<void> {
   if (sessionId === currentSessionId()) {
     return;
   }
-  lastDraftSessionId = currentDraftId() ?? lastDraftSessionId;
+  const draftId = currentDraftId();
+  if (draftId) selection.setDraft(draftId);
   if (!store.sessionTransition && store.snapshot && sessionCache.has(store.snapshot.session.id)) {
     cacheCurrentSession();
   }

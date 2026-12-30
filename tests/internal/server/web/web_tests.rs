@@ -361,6 +361,24 @@ async fn compaction_returns_to_the_current_turn_or_idle_state() {
 }
 
 #[tokio::test]
+async fn output_token_rate_reaches_stream_and_snapshot_with_provider_timing() {
+    let h = TestHarness::start(Vec::new(), false, 5).await;
+    let (_, _, _, mut updates) = h.bridge.replay_and_subscribe(None, None);
+    let usage = crate::session::TokenUsageEvent::with_breakdown(500, 1_000, 200, 300, 0)
+        .with_output_duration_ms(Some(2_000));
+    h.event_tx
+        .send(SessionTransportEvent::TokenUsage(usage))
+        .unwrap();
+    let event = tokio::time::timeout(Duration::from_secs(2), updates.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.event_type, "output_token_rate");
+    assert_eq!(event.payload, 150);
+    assert_eq!(h.bridge.snapshot().output_token_rate, Some(150));
+}
+
+#[tokio::test]
 async fn prompt_composition_reaches_stream_and_snapshot_with_usage_updates() {
     use crate::session::event::TokenUsageEvent;
 

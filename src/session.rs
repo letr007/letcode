@@ -17,6 +17,7 @@ mod list;
 mod manager;
 mod navigation;
 pub(crate) mod output;
+mod output_rate;
 pub(crate) mod peer;
 pub(crate) mod permission;
 mod query;
@@ -69,6 +70,7 @@ pub(crate) use list::{
     SessionListItem, SessionListSubscription, SessionListUpdate, SessionScope, SessionStatus,
 };
 pub(crate) use manager::SessionManager;
+pub(crate) use output_rate::SessionOutputRate;
 pub(crate) use query::{
     SessionMembers, SessionUserShell, SessionUserShellState, project_user_shells,
 };
