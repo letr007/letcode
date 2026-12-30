@@ -1,10 +1,9 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { t } from "../i18n";
-import { type DiffDisplayMode, diffMode } from "../preferences";
 import { parseDiff } from "./diff";
 import "./DiffPreview.css";
 
-const limits: Record<DiffDisplayMode, number> = { compact: 40, standard: 120, full: Infinity };
+const PREVIEW_LINES = 120;
 
 export function DiffPreview(props: { text: string; maxHeightClass?: string }) {
   const [wrap, setWrap] = createSignal(true);
@@ -12,7 +11,7 @@ export function DiffPreview(props: { text: string; maxHeightClass?: string }) {
   const files = createMemo(() => parseDiff(props.text));
   const count = createMemo(() => files().reduce((sum, file) => sum + file.rows.length, 0));
   const visible = createMemo(() => {
-    let remaining = showAll() ? Infinity : limits[diffMode()];
+    let remaining = showAll() ? Infinity : PREVIEW_LINES;
     const result = [];
     for (const file of files()) {
       if (remaining <= 0) break;
@@ -24,7 +23,6 @@ export function DiffPreview(props: { text: string; maxHeightClass?: string }) {
   let viewport!: HTMLDivElement;
   createEffect(() => {
     props.text;
-    diffMode();
     setShowAll(false);
     viewport.scrollTop = 0;
   });
@@ -74,9 +72,9 @@ export function DiffPreview(props: { text: string; maxHeightClass?: string }) {
           )}
         </For>
       </div>
-      <Show when={!showAll() && count() > limits[diffMode()]}>
+      <Show when={!showAll() && count() > PREVIEW_LINES}>
         <button type="button" class="diff-more" onClick={() => setShowAll(true)}>
-          {t("tool.diff.showMore", { count: count() - limits[diffMode()] })}
+          {t("tool.diff.showMore", { count: count() - PREVIEW_LINES })}
         </button>
       </Show>
     </div>

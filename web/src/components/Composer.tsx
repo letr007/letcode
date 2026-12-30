@@ -18,11 +18,7 @@ import { useLeavingList } from "./useLeavingList";
 import { setCommandOrigin } from "./commandOrigin";
 import { animateParentHeight } from "./heightMotion";
 import { pickerDuration, setPickerMotion } from "./pickerMotion";
-import {
-  type ProcessDisplayMode,
-  setDiffMode,
-  setProcessMode,
-} from "../preferences";
+import { type ProcessDisplayMode, setProcessMode } from "../preferences";
 import {
   clearAttachedSkills,
   compact,
@@ -565,12 +561,6 @@ export function Composer(props: ComposerProps) {
       run: () => props.onOpenSettings?.("general"),
     },
     {
-      name: "/diff",
-      descKey: "composer.slash.diff",
-      requiresIdle: false,
-      run: () => props.onOpenSettings?.("general"),
-    },
-    {
       name: "/help",
       descKey: "composer.slash.help",
       requiresIdle: false,
@@ -590,7 +580,7 @@ export function Composer(props: ComposerProps) {
     },
   ];
 
-  const panelCommands = new Set(["/skills", "/agents", "/subagents", "/display", "/diff", "/help", "/settings", "/status"]);
+  const panelCommands = new Set(["/skills", "/agents", "/subagents", "/display", "/help", "/settings", "/status"]);
 
   const matchingSlashCommands = createMemo(() => {
     const raw = text();
@@ -1039,25 +1029,6 @@ export function Composer(props: ComposerProps) {
           showNotice(t("composer.processSet", { mode: t(`settings.process.${mode}`) }));
         } else {
           showNotice(t("composer.displayInvalid", { value: arg }));
-        }
-        return;
-      }
-      if (lower.startsWith("/diff ")) {
-        const arg = lower.slice(6).trim();
-        clearUndoState();
-        setText("");
-        if (textareaRef) textareaRef.style.height = "auto";
-        if (arg === "compact" || arg === "1" || arg === "brief") {
-          setDiffMode("compact");
-          showNotice(t("composer.diffSet", { mode: t("settings.diff.compact") }));
-        } else if (arg === "standard" || arg === "2" || arg === "normal") {
-          setDiffMode("standard");
-          showNotice(t("composer.diffSet", { mode: t("settings.diff.standard") }));
-        } else if (arg === "full" || arg === "3" || arg === "all") {
-          setDiffMode("full");
-          showNotice(t("composer.diffSet", { mode: t("settings.diff.full") }));
-        } else {
-          showNotice(t("composer.diffInvalid", { value: arg }));
         }
         return;
       }

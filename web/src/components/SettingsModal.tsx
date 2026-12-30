@@ -8,14 +8,7 @@ import { providerDisplayName } from "./providerModelConfig";
 import { type I18nKey, type Locale, locale, setLocale, t } from "../i18n";
 import { formatConfigError } from "./configError";
 import { rowLabel } from "../session/queue";
-import {
-  type DiffDisplayMode,
-  type ProcessDisplayMode,
-  diffMode,
-  processMode,
-  setDiffMode,
-  setProcessMode,
-} from "../preferences";
+import { type ProcessDisplayMode, processMode, setProcessMode } from "../preferences";
 import {
   logout,
   patchSettings,
@@ -207,7 +200,6 @@ const TABS: {
 ];
 
 const PROCESS_MODES: ProcessDisplayMode[] = ["result", "compact", "standard", "full"];
-const DIFF_MODES: DiffDisplayMode[] = ["compact", "standard", "full"];
 
 function formatCtx(tokens?: number | null): string {
   if (!tokens) return "";
@@ -330,10 +322,8 @@ export function SettingsModal(props: SettingsModalProps) {
   });
 
   let processGroup: HTMLDivElement | undefined;
-  let diffGroup: HTMLDivElement | undefined;
   let localeGroup: HTMLDivElement | undefined;
   const processButtons: HTMLElement[] = [];
-  const diffButtons: HTMLElement[] = [];
   const localeButtons: HTMLElement[] = [];
 
   const segment = (
@@ -347,11 +337,6 @@ export function SettingsModal(props: SettingsModalProps) {
     (index) => processButtons[index],
     () => processGroup,
   );
-  const diffIndicator = segment(
-    () => DIFF_MODES.indexOf(diffMode()),
-    (index) => diffButtons[index],
-    () => diffGroup,
-  );
   const localeIndicator = segment(
     () => LOCALES.findIndex((item) => item.value === locale()),
     (index) => localeButtons[index],
@@ -360,12 +345,10 @@ export function SettingsModal(props: SettingsModalProps) {
 
   createEffect(() => {
     processMode();
-    diffMode();
     locale();
     queueMicrotask(() => {
       if (!props.open) return;
       processIndicator.sync();
-      diffIndicator.sync();
       localeIndicator.sync();
     });
   });
@@ -1638,39 +1621,6 @@ export function SettingsModal(props: SettingsModalProps) {
                               }`}
                             >
                               {t(`settings.process.${mode}`)}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                      <div class="settings-row py-2 first:pt-0 last:pb-0">
-                        <span class="font-medium text-[var(--text-primary)]">
-                          {t("settings.diffMode")}
-                        </span>
-                        <div
-                          ref={(el) => {
-                            diffGroup = el;
-                            queueMicrotask(() => {
-                              if (el.isConnected) diffIndicator.sync({ instant: true });
-                            });
-                          }}
-                          class="relative grid grid-cols-3 gap-1 rounded-lg bg-[var(--bg-surface)] outline-1 -outline-offset-1 outline-[var(--border-subtle)]"
-                        >
-                          <div class="settings-tab-indicator" data-variant="segment" style={diffIndicator.style()} />
-                          {DIFF_MODES.map((mode, index) => (
-                            <button
-                              type="button"
-                              ref={(el) => {
-                                diffButtons[index] = el;
-                              }}
-                              aria-pressed={diffMode() === mode}
-                              onClick={() => setDiffMode(mode)}
-                              class={`settings-action press-scale relative z-10 rounded-md px-2 py-1 text-ui font-medium ${
-                                diffMode() === mode
-                                  ? "text-[var(--text-primary)]"
-                                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                              }`}
-                            >
-                              {t(`settings.diff.${mode}`)}
                             </button>
                           ))}
                         </div>
