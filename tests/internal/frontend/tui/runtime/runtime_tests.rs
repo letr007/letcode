@@ -845,7 +845,9 @@ fn pressing_a_moving_turn_summary_keeps_the_click_on_that_turn() {
     state
         .timeline
         .push_restored_message(MessageRole::Assistant, "done".into());
-    state.timeline.finish_turn(true, None);
+    state
+        .timeline
+        .finish_turn(crate::session::TurnOutcome::Completed, None);
     render_runtime_transcript(&mut runtime);
     let now = Instant::now();
     runtime.state_mut().toggle_turn_process(summary, now);

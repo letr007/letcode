@@ -6,6 +6,48 @@ use super::validation::validated_branch_tip_records;
 use super::{SessionContextCursor, resolve_branch_records};
 use crate::event_store::{ROOT_CONTEXT_BRANCH_ID, TranscriptEvent, TranscriptRecord};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOutcome {
+    Completed,
+    Failed,
+    Interrupted,
+    Aborted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TurnEnd {
+    pub outcome: TurnOutcome,
+    pub recovered: bool,
+}
+
+impl TurnEnd {
+    pub(crate) fn from_event(event: &TranscriptEvent) -> Option<Self> {
+        let outcome = match event {
+            TranscriptEvent::TurnFinalized(event) => match event.outcome.as_str() {
+                "completed" => TurnOutcome::Completed,
+                "failed" => TurnOutcome::Failed,
+                "interrupted" => TurnOutcome::Interrupted,
+                "aborted" => TurnOutcome::Aborted,
+                _ => return None,
+            },
+            TranscriptEvent::TurnInterrupted { failed: true, .. } => TurnOutcome::Failed,
+            TranscriptEvent::TurnInterrupted { .. } => TurnOutcome::Interrupted,
+            _ => return None,
+        };
+        // Recovery closes dangling turns without a measured wait interval.
+        let recovered = matches!(
+            event,
+            TranscriptEvent::TurnInterrupted {
+                waiting_ms: None,
+                failed: false,
+                ..
+            }
+        );
+        Some(Self { outcome, recovered })
+    }
+}
+
 pub(crate) struct TurnProjection {
     branches: HashMap<String, BranchTurn>,
 }

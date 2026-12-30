@@ -1536,6 +1536,11 @@ fn history_timing_follows_the_recorded_turn_and_tool_boundaries() {
     assert_eq!(messages[4].tools[0].status, "cancelled");
     assert_eq!(messages[4].tools[0].finished_at_ms, None);
     assert!(messages[4].turn_timing.is_none());
+    let end = messages[4].turn_end.as_ref().unwrap();
+    assert_eq!(end.outcome, TurnOutcome::Interrupted);
+    assert!(end.recovered);
+    assert!(!messages[3].turn_end.as_ref().unwrap().recovered);
+    assert!(!messages[2].turn_end.as_ref().unwrap().recovered);
     assert!(messages[0].turn_timing.is_none());
     assert_eq!(messages[1].tools[0].status, "success");
     assert_eq!(messages[1].tools[0].started_at_ms, Some(400));
@@ -1549,6 +1554,55 @@ fn history_timing_follows_the_recorded_turn_and_tool_boundaries() {
     let second = messages[3].turn_timing.unwrap();
     assert_eq!(second.outcome, Some(TurnOutcome::Failed));
     assert_eq!(second.elapsed_ms(0), 200);
+}
+
+#[test]
+fn history_groups_incoming_messages_with_their_own_interrupted_reply() {
+    use crate::projection::user_content::UserMessageContent;
+    let records = [
+        TranscriptEvent::UserMessage {
+            content: UserMessageContent::from_agent("from peer".into()),
+        },
+        TranscriptEvent::TurnStarted(crate::event_store::TurnStartedEvent { turn_id: 1 }),
+        TranscriptEvent::AssistantMessage {
+            content: "progress".into(),
+        },
+        TranscriptEvent::AssistantMessage {
+            content: "partial".into(),
+        },
+        TranscriptEvent::TurnInterrupted {
+            turn_id: Some(1),
+            waiting_ms: Some(0),
+            failed: false,
+        },
+        TranscriptEvent::UserMessage {
+            content: UserMessageContent::from_agent("next message".into()),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, event)| TranscriptRecord {
+        session_id: "peer".into(),
+        sequence: i as u64 + 1,
+        timestamp_ms: i as u128 + 1,
+        context_branch_id: None,
+        event,
+    })
+    .collect::<Vec<_>>();
+    let rows = project_history_messages(&records);
+    assert_eq!(rows[0].turn_timing, rows[2].turn_timing);
+    let end = rows[2].turn_end.as_ref().unwrap();
+    assert!(!end.recovered);
+    assert_eq!(rows[0].turn_end.as_ref().unwrap().id, end.id);
+    assert!(rows[3].turn_end.is_none());
+    assert_eq!(
+        rows[2].turn_timing.unwrap().outcome,
+        Some(TurnOutcome::Interrupted)
+    );
+    assert!(rows[3].turn_timing.is_none());
+    let history = serde_json::to_value(rows).unwrap();
+    assert_eq!(history[1]["turn_row"]["kind"], "process");
+    assert_eq!(history[2]["turn_row"]["kind"], "answer");
 }
 
 #[test]

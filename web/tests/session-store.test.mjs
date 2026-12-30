@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { beforeEach, afterEach, test } from "node:test";
 import { createRoot } from "solid-js";
 import { timelineRows } from "../src/components/timelineRows.ts";
+import { filterHistoryRows } from "../src/components/reasoning.ts";
 import { queueRows } from "../src/session/queue.ts";
 import { ComposerDraftStore, composerDraftKey, composerDrafts } from "../src/composerDrafts.ts";
 import { hasComposerInput, historyDraftSnapshot } from "../src/components/composerEdit.ts";
@@ -352,6 +353,11 @@ test("turn finish stamps only the current assistant rows and preserves tool boun
   assert.deepEqual(app.store.messages.map((row) => row.turn_timing), [final, final, undefined, interrupted]);
   assert.equal(app.store.messages.at(-1).tools[0].status, "cancelled");
   assert.deepEqual(times(app.store.messages.at(-1)), [[202, 210]]);
+  const view = filterHistoryRows(app.store.messages, "result");
+  const anchor = view.rows.at(-1);
+  assert.equal(anchor.text, "");
+  assert.deepEqual(anchor.tools, []);
+  assert.deepEqual(view.summaries.get(anchor).process, [app.store.messages.at(-1)]);
 });
 
 test("a member handoff closes one timing interval and starts the next without going idle", () => {
@@ -367,6 +373,28 @@ test("a member handoff closes one timing interval and starts the next without go
   assert.equal(app.store.snapshot.session.status, "running");
   assert.deepEqual(app.store.snapshot.active_turn.timing, next);
   assert.equal(app.store.snapshot.active_turn.steps.length, 0);
+});
+
+test("incoming handoff joins the new interrupted turn, keeping the partial reply visible", () => {
+  let seq = 100;
+  const emit = (type, payload) => latestSource().emit(type, { seq: ++seq, session_id: "A", type, payload });
+  const first = { started_at_ms: 100, waiting_ms: 0 };
+  const next = { started_at_ms: 220, waiting_ms: 0 };
+  emit("turn_started", { timing: first });
+  emit("assistant_delta", { delta: "first" });
+  emit("user_message", {
+    submission_id: "peer", message_id: "seq-5",
+    text: '[Peer message from {"session_id":"other"}. The source is routing metadata.]\nHello',
+    previous_turn_timing: { ...first, outcome: "completed", finished_at_ms: 200 }, next_turn_timing: next,
+  });
+  emit("tool_started", { call_id: "r", name: "fs__read", summary: "read" });
+  emit("tool_finished", { call_id: "r", outcome: "success" });
+  emit("assistant_delta", { delta: "partial" });
+  emit("turn_finished", { outcome: "interrupted", timing: { ...next, outcome: "interrupted", finished_at_ms: 300 } });
+  const view = filterHistoryRows(app.store.messages, "result");
+  assert.deepEqual(view.rows.map((row) => row.text), ["first", "partial"]);
+  assert.deepEqual(view.summaries.get(view.rows[0]).process, []);
+  assert.deepEqual(view.summaries.get(view.rows[1]).process, app.store.messages.slice(1, 3));
 });
 
 test("an empty interrupted turn uses its own user row, never a previous prompt", () => {
@@ -1550,7 +1578,7 @@ test("a hosted web search promotes the assistant reply while preserving the tool
   assert.equal(calls[0].arguments, args);
 });
 
-test("result mode keeps the final reply across peer calls only on completion", () => {
+test("result mode preserves replies across peer calls and opens unexpected stops by default", () => {
   const source = latestSource();
   let seq = 100;
   const emit = (type, payload = {}) => source.emit(type, { seq: ++seq, session_id: "A", type, payload });
@@ -1564,7 +1592,9 @@ test("result mode keeps the final reply across peer calls only on completion", (
     ["completed", "Done.", "peer__send", ["process", "answer", "process"]],
     ["completed", "", "peer__send", [undefined, undefined, undefined]],
     ["completed", "Done.", "fs__read", [undefined, undefined, undefined]],
-    ["interrupted", "Done.", "peer__send", [undefined, undefined, undefined]],
+    ["interrupted", "Done.", "peer__send", ["process", "answer", "process"]],
+    ["failed", "Done.", "peer__send", ["process", "answer", "process"]],
+    ["aborted", "", "fs__read", [undefined, undefined, undefined]],
   ]) {
     emit("turn_started");
     call("edit__apply_patch");
@@ -1576,6 +1606,13 @@ test("result mode keeps the final reply across peer calls only on completion", (
     const rows = app.store.messages.slice(-3);
     assert.deepEqual(rows.map((row) => row.turn_row?.kind), expected);
     if (expected[1]) assert.equal(rows[1].turn_row.text, "Done.");
+    if (outcome !== "completed") {
+      const view = filterHistoryRows(rows, "result");
+      const summary = view.summaries.get(view.rows[0]);
+      assert.equal(summary.expanded, outcome !== "interrupted");
+      assert.equal(summary.process.length, 3);
+      assert.equal(view.rows[0].text, last_message);
+    }
   }
 });
 

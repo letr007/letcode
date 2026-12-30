@@ -50,6 +50,31 @@ function localTime(ms: number) {
   });
 }
 
+const turnLabelClass = "turn-time inline-flex max-w-full flex-wrap items-center self-start text-meta tabular-nums text-[var(--text-muted)]";
+
+function ProcessToggle(props: {
+  label: string;
+  expanded?: boolean;
+  describedBy?: string;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      class="turn-process-toggle"
+      aria-expanded={props.expanded}
+      aria-describedby={props.describedBy}
+      onClick={props.onToggle}
+    >
+      <svg viewBox="0 0 16 16" fill="currentColor" class="size-4" aria-hidden="true">
+        <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
+      </svg>
+      {props.label}
+      <span class="sr-only">{t(props.expanded ? "timing.collapse" : "timing.expand")}</span>
+    </button>
+  );
+}
+
 export function TurnTime(props: {
   timing: TurnTiming;
   waitKind?: ReturnType<typeof waitingKind>;
@@ -98,26 +123,19 @@ export function TurnTime(props: {
   return (
     <span
       ref={trigger}
-      class="turn-time inline-flex max-w-full flex-wrap items-center self-start text-meta tabular-nums text-[var(--text-muted)]"
+      class={turnLabelClass}
       onPointerEnter={(event) => { if (event.pointerType !== "touch") show(); }}
       onPointerLeave={() => { if (!pinned) hide(); }}
       onFocusIn={(event) => { if (event.target.matches(":focus-visible")) show(); }}
       onFocusOut={(event) => { if (!trigger.contains(event.relatedTarget as Node | null)) hide(); }}
     >
       <Show when={props.onToggle}>
-        <button
-          type="button"
-          class="turn-process-toggle"
-          aria-expanded={props.expanded}
-          aria-describedby={anchor() ? id : undefined}
-          onClick={() => { hide(); props.onToggle?.(); }}
-        >
-          <svg viewBox="0 0 16 16" fill="currentColor" class="size-4" aria-hidden="true">
-            <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
-          </svg>
-          {label()}
-          <span class="sr-only">{t(props.expanded ? "timing.collapse" : "timing.expand")}</span>
-        </button>
+        <ProcessToggle
+          label={label()}
+          expanded={props.expanded}
+          describedBy={anchor() ? id : undefined}
+          onToggle={() => { hide(); props.onToggle?.(); }}
+        />
       </Show>
       <button
         type="button"
@@ -173,22 +191,18 @@ export function TurnTime(props: {
 
 export function HistoryTime(props: {
   summary: TurnSummary;
-  expanded: Set<number>;
+  expanded: Map<string, boolean>;
   children: (message: HistoryMessageView, title?: string) => JSX.Element;
 }) {
-  const key = () => props.summary.timing.started_at_ms;
-  const [open, setOpen] = createSignal(props.expanded.has(key()));
+  const outcome = () => t(`store.outcome.${props.summary.outcome}`);
+  const [open, setOpen] = createSignal(props.expanded.get(props.summary.key) ?? props.summary.expanded);
   const [mounted, setMounted] = createSignal(open());
   let panel!: HTMLDivElement;
 
   function toggle() {
     const next = !open();
-    if (next) {
-      props.expanded.add(key());
-      setMounted(true);
-    } else {
-      props.expanded.delete(key());
-    }
+    props.expanded.set(props.summary.key, next);
+    if (next) setMounted(true);
     setOpen(next);
     panel.dispatchEvent(new CustomEvent("toolcard:layout", { bubbles: true }));
     if (!next) {
@@ -200,10 +214,18 @@ export function HistoryTime(props: {
 
   return (
     <Show when={props.summary.process.length > 0} fallback={
-      <TurnTime timing={props.summary.timing} quiet={props.summary.quiet} />
+      <Show when={props.summary.timing} fallback={<span class={turnLabelClass}>{outcome()}</span>}>
+        {(timing) => <TurnTime timing={timing()} quiet={props.summary.quiet} />}
+      </Show>
     }>
       <div class="turn-history min-w-0">
-        <TurnTime timing={props.summary.timing} expanded={open()} onToggle={toggle} />
+        <Show when={props.summary.timing} fallback={
+          <span class={turnLabelClass}>
+            <ProcessToggle label={outcome()} expanded={open()} onToggle={toggle} />
+          </span>
+        }>
+          {(timing) => <TurnTime timing={timing()} expanded={open()} onToggle={toggle} />}
+        </Show>
         <div ref={panel} class="accordion-grid tool-disclosure" data-open={open()} inert={!open()}>
           <div class="accordion-inner min-w-0">
             <Show when={mounted()}>

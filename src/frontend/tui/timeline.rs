@@ -5,12 +5,14 @@ use crate::agent::{
     subagent_tool_name_for_agent_name,
 };
 use crate::event_store::TranscriptRecord;
+use crate::projection::TurnEnd;
 use crate::projection::timing::{TurnTiming, now_ms};
 use crate::projection::user_content::UserAttachment;
 use crate::session::{
     AssistantDeltaEvent, ErrorEvent, PermissionDecision, PermissionRequestEvent,
     PermissionResolutionEvent, ReasoningDeltaEvent, TodoSnapshotEvent, ToolFinishedEvent,
-    ToolOutcome, ToolOutputDeltaEvent, ToolPendingEvent, ToolStartedEvent, UserMessageEvent,
+    ToolOutcome, ToolOutputDeltaEvent, ToolPendingEvent, ToolStartedEvent, TurnOutcome,
+    UserMessageEvent,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -742,8 +744,22 @@ impl Timeline {
         }
     }
 
-    pub(super) fn finish_turn(&mut self, completed: bool, timing: Option<TurnTiming>) {
-        if !completed
+    pub(super) fn finish_turn(&mut self, outcome: TurnOutcome, timing: Option<TurnTiming>) {
+        self.settle_turn(
+            TurnEnd {
+                outcome,
+                recovered: false,
+            },
+            timing,
+        );
+    }
+
+    pub(super) fn settle_turn(&mut self, end: TurnEnd, timing: Option<TurnTiming>) {
+        let TurnEnd { outcome, recovered } = end;
+        if self.turn_start.is_none() && timing.is_none() {
+            return;
+        }
+        if outcome != TurnOutcome::Completed
             && timing.is_none()
             && self.restoring_at_ms.is_some()
             && let Some(start) = self.turn_start
@@ -758,12 +774,13 @@ impl Timeline {
             }
         }
         let mut summary = TurnSummary {
+            outcome,
             timing,
             has_process: false,
-            expanded: false,
+            expanded: recovered || matches!(outcome, TurnOutcome::Failed | TurnOutcome::Aborted),
         };
-        let answer = self.fold_result(completed, &mut summary);
-        if !summary.has_process && !summary.show_duration() {
+        let answer = self.fold_result(&mut summary);
+        if !summary.visible(true) {
             return;
         }
         let Some(answer) = answer else {
@@ -792,57 +809,61 @@ impl Timeline {
         }
     }
 
-    fn fold_result(&mut self, completed: bool, summary: &mut TurnSummary) -> Option<usize> {
+    fn fold_result(&mut self, summary: &mut TurnSummary) -> Option<usize> {
         let start = self.turn_start.take()?;
         let last_message = self.last_message.take();
         // 交接会结束模型回合，但下一条通信仍可能接续尚未答复的工作。
-        self.handoff_start = completed.then_some(start);
-        if !completed {
-            return None;
-        }
+        self.handoff_start = (summary.outcome == TurnOutcome::Completed).then_some(start);
         let end = self.committed_len();
-        let answer = (start..end).rev().find(|&index| match &self.items[index] {
+        let last = (start..end).rev().find(|&index| match &self.items[index] {
             TimelineItem::Assistant(message) => !message.text.trim().is_empty(),
             TimelineItem::Tool(tool) => !matches!(
                 tool.name.as_str(),
                 crate::tool::names::TOOL_PEER_SEND | crate::tool::names::TOOL_PEER_DISCOVER
             ),
             _ => false,
-        })?;
-        let TimelineItem::Assistant(message) = &mut self.items[answer] else {
-            return None;
-        };
-        if last_message
-            .as_deref()
-            .is_some_and(|text| text.trim().is_empty())
+        });
+        let answer = if let Some(index) = last
+            && let TimelineItem::Assistant(message) = &mut self.items[index]
+            && last_message
+                .as_deref()
+                .is_none_or(|text| !text.trim().is_empty())
         {
+            self.handoff_start = None;
+            summary.has_process = last_message
+                .as_ref()
+                .is_some_and(|text| text != &message.text);
+            message.result_text = last_message;
+            Some(index)
+        } else if summary.outcome == TurnOutcome::Completed {
             return None;
-        }
-        self.handoff_start = None;
-        summary.has_process = last_message
-            .as_ref()
-            .is_some_and(|text| text != &message.text);
-        message.result_text = last_message;
+        } else {
+            None
+        };
+        let summary_index = answer.unwrap_or(end);
         self.result_parts.resize(end, ResultPart::Visible);
         for index in start..end {
-            if index != answer
-                && !matches!(
-                    self.items[index],
-                    TimelineItem::UserShell(_)
-                        | TimelineItem::Error(_)
-                        | TimelineItem::Delegation(_)
-                        | TimelineItem::TurnSummary(_)
-                )
-            {
-                self.result_parts[index] = ResultPart::Process(answer);
-                summary.has_process = true;
+            if index == summary_index {
+                continue;
             }
+            match &self.items[index] {
+                TimelineItem::UserShell(_)
+                | TimelineItem::Error(_)
+                | TimelineItem::Delegation(_)
+                | TimelineItem::TurnSummary(_) => continue,
+                TimelineItem::Assistant(message) if message.text.trim().is_empty() => continue,
+                _ => {}
+            }
+            self.result_parts[index] = ResultPart::Process(summary_index);
+            summary.has_process = true;
         }
-        if summary.has_process {
-            self.result_parts[answer] = ResultPart::Answer(answer);
+        if let Some(index) = answer {
+            if summary.has_process {
+                self.result_parts[index] = ResultPart::Answer(index);
+            }
+            self.bump_revision(index);
         }
-        self.bump_revision(answer);
-        Some(answer)
+        answer
     }
 
     pub(super) fn process_summary(&self, index: usize) -> Option<usize> {
@@ -872,7 +893,12 @@ impl Timeline {
         summary.expanded = !summary.expanded;
         let expanded = summary.expanded;
         self.bump_revision(index);
-        self.bump_revision(index + 1);
+        if matches!(
+            self.result_parts.get(index + 1),
+            Some(ResultPart::Answer(_))
+        ) {
+            self.bump_revision(index + 1);
+        }
         Some(expanded)
     }
 

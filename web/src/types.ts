@@ -15,7 +15,7 @@ export interface SessionMetaView {
 export interface SessionTransition {
   kind: "create" | "switch" | "close";
   sessionId?: string;
-  pendingUserTiming?: { id: string; timing: TurnTiming };
+  pendingUserTurn?: { id: string; end: TurnEndView; timing?: TurnTiming; empty: boolean };
 }
 
 export interface RetryState {
@@ -439,7 +439,14 @@ export interface SubagentResultView {
   structured_result?: Record<string, unknown> | null;
 }
 
+export interface TurnEndView {
+  id: string;
+  outcome: NonNullable<TurnTiming["outcome"]>;
+  recovered: boolean;
+}
+
 export interface HistoryMessageView {
+  turn_end?: TurnEndView;
   turn_timing?: TurnTiming;
   turn_row?: { kind: "process" } | { kind: "answer"; text?: string };
   sequence?: number;

@@ -1,6 +1,5 @@
-import type { ActiveTurnStepView, HistoryMessageView, TurnTiming } from "../types";
+import type { ActiveTurnStepView, HistoryMessageView, TurnEndView, TurnTiming } from "../types";
 import type { ProcessDisplayMode } from "../preferences";
-import { agentActivityKind } from "./agentActivity";
 import { SHORT_MS } from "./timing";
 
 export function cleanReasoningLine(raw: string): string {
@@ -39,6 +38,7 @@ export function compactReasoningRows<T extends HistoryMessageView | ActiveTurnSt
     const canShowReasoning = !isMessage || (item.role === "assistant" && !item.subagent_result);
     const hasContent =
       !canShowReasoning ||
+      (isMessage && item.turn_end && !item.reasoning) ||
       !!item.tools?.length ||
       (isMessage ? (item.text ?? "").trim().length > 0 : item.assistant_text.length > 0);
 
@@ -55,7 +55,10 @@ export function compactReasoningRows<T extends HistoryMessageView | ActiveTurnSt
 }
 
 export interface TurnSummary {
-  timing: TurnTiming;
+  key: string;
+  outcome: TurnEndView["outcome"];
+  expanded: boolean;
+  timing?: TurnTiming;
   process: HistoryMessageView[];
   quiet: boolean;
 }
@@ -68,33 +71,44 @@ function answerProcess(message: HistoryMessageView): HistoryMessageView | undefi
   return { ...message, text, stream_key: null };
 }
 
+function turnAnchors(rows: readonly HistoryMessageView[]) {
+  const anchors = new Map<string, HistoryMessageView>();
+  for (const row of rows) {
+    const end = row.turn_end;
+    if (end && anchors.get(end.id)?.turn_row?.kind !== "answer") anchors.set(end.id, row);
+  }
+  return anchors;
+}
+
+function canFold(anchor: HistoryMessageView) {
+  return anchor.turn_row?.kind === "answer" ||
+    (anchor.turn_end?.outcome !== "completed" && (anchor.role === "assistant" || anchor.role === "summary"));
+}
+
 function turnSummaries(
   messages: readonly HistoryMessageView[],
   rows: readonly HistoryMessageView[],
   mode: ProcessDisplayMode,
 ) {
-  const anchors = new Map<number, HistoryMessageView>();
-  for (const row of rows) {
-    const time = row.turn_timing;
-    if (time?.finished_at_ms == null) continue;
-    if (anchors.get(time.started_at_ms)?.turn_row?.kind !== "answer") anchors.set(time.started_at_ms, row);
-  }
+  const anchors = turnAnchors(rows);
   const summaries = new Map<HistoryMessageView, TurnSummary>();
   for (const message of messages) {
-    const timing = message.turn_timing;
-    if (timing?.finished_at_ms == null) continue;
-    const anchor = anchors.get(timing.started_at_ms);
+    const end = message.turn_end;
+    if (!end) continue;
+    const anchor = anchors.get(end.id);
     if (!anchor) continue;
     let summary = summaries.get(anchor);
     if (!summary) {
-      const quiet = timing.finished_at_ms - timing.started_at_ms < SHORT_MS && !timing.waiting_ms &&
-        (!timing.outcome || timing.outcome === "completed");
-      summary = { timing, process: [], quiet };
+      const timing = message.turn_timing;
+      const quiet = end.outcome === "completed" && timing?.finished_at_ms != null &&
+        timing.finished_at_ms - timing.started_at_ms < SHORT_MS && !timing.waiting_ms;
+      const expanded = end.recovered || end.outcome === "failed" || end.outcome === "aborted";
+      summary = { key: end.id, outcome: end.outcome, expanded, timing, process: [], quiet };
       summaries.set(anchor, summary);
     }
-    const process = message.turn_row?.kind === "process" ? message : answerProcess(message);
-    if (process || message.tools?.length || message.reasoning?.trim()) summary.quiet = false;
-    if (mode === "result" && anchor.turn_row?.kind === "answer" && process) summary.process.push(process);
+    const process = message.turn_row?.kind === "answer" ? answerProcess(message) : message;
+    if (process && (canFold(anchor) || message.tools?.length || message.reasoning?.trim())) summary.quiet = false;
+    if (mode === "result" && canFold(anchor) && process) summary.process.push(process);
   }
   return summaries;
 }
@@ -112,9 +126,19 @@ function visibleHistoryRows(
   mode: ProcessDisplayMode,
 ): { rows: HistoryMessageView[]; titles?: Map<HistoryMessageView, string> } {
   if (mode === "result") {
+    const anchors = turnAnchors(messages);
     const rows: HistoryMessageView[] = [];
     for (const message of messages) {
-      if (agentActivityKind(message) === "message" || message.turn_row?.kind === "process") continue;
+      const anchor = message.turn_end && anchors.get(message.turn_end.id);
+      if (anchor && canFold(anchor)) {
+        if (anchor !== message) continue;
+        if (anchor.turn_row?.kind !== "answer") {
+          // An interrupted turn without a reply still needs a place for its disclosure.
+          rows.push({ ...message, role: "assistant", text: "", stream_key: null, reasoning: null, tools: [] });
+          continue;
+        }
+      }
+      if (message.turn_row?.kind === "process") continue;
       if (message.turn_row?.kind === "answer" && (message.reasoning || message.tools.length || message.turn_row.text != null)) {
         rows.push({
           ...message,

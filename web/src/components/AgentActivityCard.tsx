@@ -124,7 +124,7 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
       message.kind === "peer"
         ? `${t("activity.peer")} · ${message.instance_id ? `${message.instance_id}/` : ""}${message.from}`
         : identity(message.from);
-    return `${from} → ${identity(toId())}`;
+    return toId() ? `${from} → ${identity(toId())}` : from;
   };
 
   const resultIdentity = () => {
@@ -185,40 +185,60 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
     <div
       data-activity-id={props.message.id}
       data-agent-activity={result() ? "completion" : "message"}
-      class="anim-fade-up overflow-hidden rounded-xl bg-[var(--bg-surface)]"
+      class={result() ? "anim-fade-up overflow-hidden rounded-xl bg-[var(--bg-surface)]" : "tool-step"}
     >
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open()}
-        class="flex min-h-[var(--control-height)] w-full items-center gap-2 px-3 py-2 text-left transition hover:bg-[var(--bg-surface-hover)] focus-visible:-outline-offset-2"
+        class={result()
+          ? "flex min-h-[var(--control-height)] w-full items-center gap-2 px-3 py-2 text-left transition hover:bg-[var(--bg-surface-hover)] focus-visible:-outline-offset-2"
+          : "tool-step-trigger text-ui"}
       >
-        <svg
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.5"
-          class="size-4 shrink-0 text-[var(--text-muted)]"
+        <Show
+          when={result()}
+          fallback={
+            <>
+              <span class="tool-step-icon" aria-hidden="true">
+                <svg
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  class="size-4 text-[var(--text-muted)]"
+                >
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M2.5 4.5h11v7h-11z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" d="m3 5 5 3.6L13 5" />
+                </svg>
+              </span>
+              <span class="tool-step-heading flex min-w-0 flex-1 items-baseline gap-2">
+                <span class="tool-step-label truncate font-medium text-[var(--text-primary)]">
+                  {t("activity.received")}
+                </span>
+                <span class="min-w-0 truncate font-mono text-meta text-[var(--text-muted)]" title={route()}>
+                  {route()}
+                </span>
+              </span>
+            </>
+          }
         >
-          <Show
-            when={result()}
-            fallback={
-              <>
-                <path stroke-linecap="round" stroke-linejoin="round" d="M2.5 4.5h11v7h-11z" />
-                <path stroke-linecap="round" stroke-linejoin="round" d="m3 5 5 3.6L13 5" />
-              </>
-            }
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            class="size-4 shrink-0 text-[var(--text-muted)]"
           >
             <path stroke-linecap="round" stroke-linejoin="round" d="M2.8 8h7.4M7.4 4.8 10.6 8l-3.2 3.2" />
             <path stroke-linecap="round" d="M13 3.2v9.6" />
-          </Show>
-        </svg>
-        <span class="max-w-[45%] shrink-0 truncate text-ui font-semibold text-[var(--text-primary)]">
-          {result() ? t("activity.completed") : t("activity.received")}
-        </span>
-        <span class="min-w-0 truncate font-mono text-meta text-[var(--text-muted)]">
-          {result() ? resultIdentity() : route()}
-        </span>
+          </svg>
+          <span class="max-w-[45%] shrink-0 truncate text-ui font-semibold text-[var(--text-primary)]">
+            {t("activity.completed")}
+          </span>
+          <span class="min-w-0 truncate font-mono text-meta text-[var(--text-muted)]">
+            {resultIdentity()}
+          </span>
+        </Show>
         <span class="ml-auto flex shrink-0 items-center gap-2">
           <Show when={result()}>
             {(value) => <TaskStatus status={value().status} />}
@@ -226,7 +246,8 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
           <svg
             viewBox="0 0 16 16"
             fill="currentColor"
-            class={`size-4 text-[var(--text-muted)] transition-transform duration-200 motion-reduce:transition-none ${open() ? "rotate-90" : ""}`}
+            class="size-4 text-[var(--text-muted)] transition-transform duration-200 motion-reduce:transition-none"
+            classList={{ "tool-step-arrow": !result(), "rotate-90": !!result() && open() }}
           >
             <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
           </svg>
@@ -234,18 +255,21 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
       </button>
 
       <Show when={!open() && preview()}>
-        <div class="px-3 pb-2 text-meta leading-4 text-[var(--text-muted)]">
+        <div class={`${result() ? "px-3" : "tool-step-nested"} pb-2 text-meta leading-4 text-[var(--text-muted)]`}>
           <div class="line-clamp-2 break-words">{preview()}</div>
         </div>
       </Show>
 
       <div
         class="accordion-grid"
+        classList={{ "tool-disclosure": !result() }}
         data-open={open() ? "true" : "false"}
         inert={!open() ? true : undefined}
       >
-        <div class="accordion-inner">
-          <div class="space-y-3 border-t border-[var(--border-subtle)] px-4 py-3 text-meta">
+        <div class="accordion-inner" classList={{ "min-w-0": !result() }}>
+          <div class={result()
+            ? "space-y-3 border-t border-[var(--border-subtle)] px-4 py-3 text-meta"
+            : "tool-step-body space-y-3 text-meta"}>
             <Show
               when={activity()}
               fallback={

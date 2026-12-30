@@ -11,6 +11,7 @@ import { composerDraftKey, composerDrafts, type ComposerAttachment } from "./com
 import { lookup, t } from "./i18n";
 import { ingestStreamText, resetStreamText } from "./components/streamText";
 import { recordedReplies } from "./components/timelineRows";
+import { agentActivityKind } from "./components/agentActivity";
 import type {
   ActiveTurnStepView,
   ActiveTurnView,
@@ -39,6 +40,7 @@ import type {
   SettingsSnapshotView,
   TodoItemView,
   TokenUsageView,
+  TurnEndView,
   TurnTiming,
   ConnectRemoteWorkspaceRequest,
   RemoteClientView,
@@ -310,6 +312,7 @@ function normalizeHistoryMessage(raw: HistoryMessageView): HistoryMessageView {
   return {
     id: raw.id,
     sequence: raw.sequence,
+    turn_end: raw.turn_end,
     turn_row: raw.turn_row,
     turn_timing: raw.turn_timing,
     role: raw.role,
@@ -374,7 +377,7 @@ function currentStepForTool(active: ActiveTurnView, eventSeq: number): ActiveTur
 
 let streamKeySeq = 0;
 
-type TurnFinishedPayload = { outcome: string; timing?: TurnTiming };
+type TurnFinishedPayload = { outcome: TurnEndView["outcome"]; timing?: TurnTiming };
 
 function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, finish?: TurnFinishedPayload): void {
   const active = s.snapshot?.active_turn;
@@ -439,27 +442,32 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, finish
         : undefined;
     }
   });
-  if (finish?.timing) {
-    for (const message of turn) {
-      message.turn_timing = finish.timing;
-      if (finish.outcome === "completed") continue;
-      for (const tool of message.tools) {
-        if (tool.status !== "running" && tool.status !== "pending") continue;
-        tool.status = "cancelled";
-        if (tool.started_at_ms != null) tool.finished_at_ms ??= finish.timing.finished_at_ms ?? undefined;
-      }
-    }
-    if (!turn.length && finish.outcome !== "completed" && active.user_message_id) {
-      const user = s.messages.find((row) => row.role === "user" && row.id === active.user_message_id);
-      if (user) user.turn_timing = finish.timing;
-      else if (s.sessionTransition) {
-        s.sessionTransition.pendingUserTiming = { id: active.user_message_id, timing: finish.timing };
-      }
+  if (!finish) return;
+  const { outcome, timing } = finish;
+  const end: TurnEndView = {
+    id: turn[0]?.id ?? active.user_message_id ?? fallbackId,
+    outcome,
+    recovered: false,
+  };
+  for (const message of turn) {
+    message.turn_end = end;
+    message.turn_timing = timing;
+    if (answer) message.turn_row = message === answer ? { kind: "answer", text: lastMessage } : { kind: "process" };
+    if (outcome === "completed") continue;
+    for (const tool of message.tools) {
+      if (tool.status !== "running" && tool.status !== "pending") continue;
+      tool.status = "cancelled";
+      if (tool.started_at_ms != null) tool.finished_at_ms ??= timing?.finished_at_ms ?? undefined;
     }
   }
-  if (finish?.outcome === "completed" && answer) {
-    for (const message of turn) {
-      message.turn_row = message === answer ? { kind: "answer", text: lastMessage } : { kind: "process" };
+  if (active.user_message_id) {
+    const user = s.messages.find((row) => row.role === "user" && row.id === active.user_message_id);
+    const empty = !turn.length && outcome !== "completed";
+    if (user && (empty || agentActivityKind(user) === "message")) {
+      user.turn_end = end;
+      user.turn_timing = timing;
+    } else if (!user && s.sessionTransition) {
+      s.sessionTransition.pendingUserTurn = { id: active.user_message_id, end, timing, empty };
     }
   }
 }
@@ -1586,7 +1594,7 @@ async function activateSessionSnapshot(
       s.compactionPreview = null;
     }),
   );
-  const cachedTimings = new Map(store.messages.map((message) => [message.id, message.turn_timing]));
+  const cachedTurns = new Map(store.messages.map((message) => [message.id, message.turn_end]));
   openEventStream(snapshotTarget(snapshot), snapshot.latest_seq);
 
   try {
@@ -1600,14 +1608,17 @@ async function activateSessionSnapshot(
           (history.messages ?? []).map((row) => [row.id, normalizeHistoryMessage(row)]),
         );
         for (const live of s.messages) {
-          if (!cachedTimings.has(live.id) || (live.turn_timing && !cachedTimings.get(live.id))) {
+          if (!cachedTurns.has(live.id) || (live.turn_end && !cachedTurns.get(live.id))) {
             messages.set(live.id, live);
           }
         }
-        const pending = s.sessionTransition?.pendingUserTiming;
+        const pending = s.sessionTransition?.pendingUserTurn;
         if (pending) {
           const user = messages.get(pending.id);
-          if (user?.role === "user") user.turn_timing = pending.timing;
+          if (user?.role === "user" && (pending.empty || agentActivityKind(user) === "message")) {
+            user.turn_end = pending.end;
+            user.turn_timing = pending.timing;
+          }
         }
         s.messages = [...messages.values()];
         s.nextBefore = history.next_before ?? null;

@@ -1030,9 +1030,7 @@ impl TranscriptView<'_> {
             let mut header = None;
             let visible = match item {
                 TimelineItem::TurnSummary(summary) => {
-                    summary.show_duration()
-                        || (self.thoughts_display == ThoughtsDisplayMode::Result
-                            && summary.has_process)
+                    summary.visible(self.thoughts_display == ThoughtsDisplayMode::Result)
                 }
                 TimelineItem::Reasoning(_)
                     if matches!(

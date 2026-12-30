@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::projection::timing::{TurnTiming, now_ms};
+use crate::session::TurnOutcome;
 
 pub(super) struct EventProjection<'a> {
     pub(super) language: Option<super::super::i18n::Language>,
@@ -53,13 +54,12 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             *projection.active_session = true;
             if let Some(handoff) = message.handoff {
                 let previous = projection.timeline.turn_timing.take().map(|mut timing| {
-                    timing.finish(
-                        crate::session::TurnOutcome::Completed,
-                        handoff.finished_at_ms,
-                    );
+                    timing.finish(TurnOutcome::Completed, handoff.finished_at_ms);
                     timing
                 });
-                projection.timeline.finish_turn(true, previous);
+                projection
+                    .timeline
+                    .finish_turn(TurnOutcome::Completed, previous);
                 projection.timeline.turn_timing = Some(TurnTiming::new(handoff.started_at_ms));
             }
             projection.timeline.push_user_message(message);
@@ -264,15 +264,10 @@ pub(super) fn apply_projected_session_event(projection: EventProjection<'_>, eve
             let had_retry = projection.retry.take().is_some();
             *projection.compaction_active = false;
             projection.timeline.finish_compaction(false);
-            projection
-                .timeline
-                .finish_turn(outcome == crate::session::TurnOutcome::Completed, timing);
+            projection.timeline.finish_turn(outcome, timing);
             *projection.phase = match outcome {
-                crate::session::TurnOutcome::Completed
-                | crate::session::TurnOutcome::Interrupted => AppPhase::Completed,
-                crate::session::TurnOutcome::Failed | crate::session::TurnOutcome::Aborted => {
-                    AppPhase::Error
-                }
+                TurnOutcome::Completed | TurnOutcome::Interrupted => AppPhase::Completed,
+                TurnOutcome::Failed | TurnOutcome::Aborted => AppPhase::Error,
             };
             *projection.active_tool_call_id = None;
             *projection.ignore_late_tool_events = true;

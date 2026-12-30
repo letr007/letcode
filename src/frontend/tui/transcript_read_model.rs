@@ -9,10 +9,11 @@ use super::timeline::{
     DelegationView, MessageRole, PermissionPromptStatus, Timeline, restored_tool_summary,
 };
 use crate::event_store::{TranscriptEvent, TranscriptRecord};
+use crate::projection::TurnEnd;
 use crate::projection::timing::TurnHistory;
 use crate::projection::user_content::UserMessageSubmission;
 use crate::session::{
-    ErrorEvent, TodoSnapshotEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent,
+    ErrorEvent, TodoSnapshotEvent, ToolFinishedEvent, ToolOutcome, ToolStartedEvent, TurnOutcome,
     UserMessageEvent,
 };
 use crate::tool::format::format_tool_call;
@@ -339,15 +340,12 @@ impl TranscriptTimelineProjection {
                 self.timeline.push_error(event);
             }
             TranscriptEvent::TurnStarted(_) => self.timeline.start_or_resume_turn(),
-            TranscriptEvent::TurnInterrupted { .. } => {
-                self.timeline.finish_turn(false, timing);
-                self.timeline.cancel_foreground_subagent_waits();
-                self.timeline.cancel_active_tools();
-            }
-            TranscriptEvent::TurnFinalized(event) => {
-                self.timeline
-                    .finish_turn(event.outcome == "completed", timing);
-                if event.outcome == "interrupted" {
+            TranscriptEvent::TurnInterrupted { .. } | TranscriptEvent::TurnFinalized(_) => {
+                let Some(end) = TurnEnd::from_event(&record.event) else {
+                    return;
+                };
+                self.timeline.settle_turn(end, timing);
+                if end.outcome != TurnOutcome::Completed {
                     self.timeline.cancel_foreground_subagent_waits();
                     self.timeline.cancel_active_tools();
                 }

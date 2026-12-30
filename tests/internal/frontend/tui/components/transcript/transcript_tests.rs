@@ -1463,17 +1463,148 @@ fn result_mode_shows_compact_work_until_each_turn_has_a_final_reply() {
         outcome: TurnOutcome::Interrupted,
     });
     let interrupted = draw(&mut state);
-    for value in ["All good.", "Reviewing", "Partial reply", "interrupted"] {
+    for value in ["All good.", "Check again", "Partial reply", "interrupted"] {
         assert!(interrupted.contains(value), "{interrupted}");
     }
+    assert!(!interrupted.contains("Reviewing"), "{interrupted}");
+    assert_eq!(interrupted.matches("Show work").count(), 2);
     state.set_display_mode(DisplayMode::Full);
     let full = draw(&mut state);
     assert!(
         full.contains("Reading files.")
             && full.contains("Private details")
-            && full.contains("Finishing up."),
+            && full.contains("Finishing up.")
+            && full.contains("Reviewing"),
         "{full}"
     );
+}
+
+#[test]
+fn result_mode_interruption_folds_tool_progress_and_keeps_queued_input() {
+    use crate::frontend::command::DisplayMode;
+    use crate::projection::user_content::UserMessageSubmission;
+    use crate::session::TurnOutcome;
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.set_display_mode(DisplayMode::Result);
+    let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 80, 20);
+    state.apply_event(SessionEvent::TurnStarted);
+    state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new(
+        "First request",
+    )));
+    state.apply_event(SessionEvent::AssistantDelta(AssistantDeltaEvent::new(
+        "Checking files",
+    )));
+    let mut tool = ToolStartedEvent::new("call", "fs__read", "read config");
+    tool.arguments = Some(json!({"path": "config.rs"}).to_string());
+    state.apply_event(SessionEvent::ToolStarted(tool));
+    state.push_queued_user_message_preview(UserMessageSubmission::new(
+        "next",
+        "Next request".into(),
+    ));
+    state.apply_event(SessionEvent::Interrupted);
+    let stopping = draw(&mut state);
+    assert!(stopping.contains("Checking files") && !stopping.contains("interrupted"));
+    state.apply_event(SessionEvent::TurnFinished {
+        outcome: TurnOutcome::Interrupted,
+    });
+    let closed = draw(&mut state);
+    assert!(
+        closed.contains("First request") && closed.contains("Next request"),
+        "{closed}"
+    );
+    assert!(
+        !closed.contains("Checking files") && !closed.contains("config.rs"),
+        "{closed}"
+    );
+    assert!(
+        closed
+            .lines()
+            .any(|line| line.contains("interrupted ") && line.contains("s · Show work")),
+        "{closed}"
+    );
+    let summary = state
+        .timeline
+        .items()
+        .iter()
+        .position(|item| matches!(item, TimelineItem::TurnSummary(_)))
+        .unwrap();
+    let now = std::time::Instant::now();
+    state.toggle_turn_process(summary, now);
+    state.begin_live_presentations(now + crate::frontend::tui::skin::panel::DURATION);
+    let open = draw(&mut state);
+    for value in [
+        "Checking files",
+        "config.rs",
+        "Hide work",
+        "interrupted",
+        "Next request",
+    ] {
+        assert!(open.contains(value), "{open}");
+    }
+}
+
+#[test]
+fn result_mode_long_failed_work_keeps_the_error_and_toggle_reachable() {
+    use crate::frontend::command::DisplayMode;
+    use crate::frontend::tui::{skin::panel::DURATION, state::TranscriptClickTarget};
+    use crate::session::{ErrorEvent, TurnOutcome};
+    for outcome in [TurnOutcome::Failed, TurnOutcome::Aborted] {
+        let mut state = TuiState::default();
+        state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+        state.set_display_mode(DisplayMode::Result);
+        let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 40, 14);
+        state.apply_event(SessionEvent::TurnStarted);
+        state.apply_event(SessionEvent::UserMessage(UserMessageEvent::new("Request")));
+        for i in 0..100 {
+            state
+                .timeline
+                .push_restored_message(MessageRole::Assistant, format!("Step {i}"));
+        }
+        state.apply_event(SessionEvent::ToolStarted(ToolStartedEvent::new(
+            "call", "fs__read", "read",
+        )));
+        state.apply_event(SessionEvent::Error(ErrorEvent::new("Connection lost")));
+        assert!(!draw(&mut state).contains("Hide work"));
+        state.apply_event(SessionEvent::TurnFinished { outcome });
+        let click = |state: &mut TuiState, text: &str, label: &str| {
+            let row = text
+                .lines()
+                .position(|line| line.contains(label))
+                .unwrap_or_else(|| panic!("{text}"));
+            let Some(TranscriptClickTarget::TurnProcess(index)) =
+                state.transcript_click_target(3, row as u16)
+            else {
+                panic!("{text}")
+            };
+            index
+        };
+        let open = draw(&mut state);
+        let summary = click(&mut state, &open, "Hide work");
+        assert!(
+            open.contains("Step 99") && open.contains("Connection lost"),
+            "{open}"
+        );
+        let now = std::time::Instant::now();
+        state.toggle_turn_process(summary, now);
+        draw(&mut state);
+        state.begin_live_presentations(now + DURATION / 2);
+        let closing = draw(&mut state);
+        assert_eq!(click(&mut state, &closing, "Show work"), summary);
+        state.begin_live_presentations(now + DURATION);
+        let closed = draw(&mut state);
+        assert!(
+            closed.contains("Request")
+                && closed.contains("Connection lost")
+                && !closed.contains("Step"),
+            "{closed}"
+        );
+        assert_eq!(click(&mut state, &closed, "Show work"), summary);
+        state.toggle_turn_process(summary, now + DURATION);
+        draw(&mut state);
+        state.begin_live_presentations(now + DURATION * 2);
+        assert_eq!(draw(&mut state), open);
+    }
 }
 
 #[test]
@@ -1505,7 +1636,7 @@ fn turn_fold_tracks_visible_rows_in_history_and_can_reverse_in_place() {
         }
         let summary = timeline.items().len();
         timeline.push_restored_message(MessageRole::Assistant, "检查完毕".into());
-        timeline.finish_turn(true, None);
+        timeline.finish_turn(crate::session::TurnOutcome::Completed, None);
         for i in 0..10 {
             timeline.push_restored_message(MessageRole::User, format!("later {i}"));
         }
@@ -3878,6 +4009,86 @@ fn finished_assistant_markdown_places_only_explicit_workspace_images() {
 }
 
 #[test]
+fn result_mode_restores_untimed_active_and_abnormal_interruptions() {
+    use crate::frontend::command::DisplayMode;
+    let prompt = || TranscriptEvent::UserMessage {
+        content: "Question".into(),
+    };
+    let reply = |text: &str| TranscriptEvent::AssistantMessage {
+        content: text.into(),
+    };
+    let stop = |failed, waiting_ms| TranscriptEvent::TurnInterrupted {
+        turn_id: None,
+        waiting_ms,
+        failed,
+    };
+    let mut state = TuiState::default();
+    state.set_language(Some(crate::frontend::tui::i18n::Language::En));
+    state.timeline = Timeline::from_transcript_records(&[
+        record(1, prompt()),
+        record(2, reply("Progress")),
+        record(3, reply("Partial answer")),
+        record(4, stop(false, Some(0))),
+        record(5, prompt()),
+        record(6, reply("Only answer")),
+        record(7, stop(false, None)),
+        record(8, prompt()),
+        record(9, reply("Failed progress")),
+        record(10, reply("Failed answer")),
+        record(11, stop(true, None)),
+        record(12, prompt()),
+        record(13, reply("Recovered progress")),
+        record(14, reply("Recovered answer")),
+        record(15, stop(false, None)),
+    ]);
+    let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 80, 40);
+    state.set_display_mode(DisplayMode::Result);
+    let text = draw(&mut state);
+    let rows: Vec<_> = text
+        .lines()
+        .map(|line| line.trim().trim_start_matches('┃').trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "Question",
+            "▸ interrupted · Show work",
+            "Partial answer",
+            "Question",
+            "interrupted",
+            "Only answer",
+            "Question",
+            "Failed progress",
+            "▴ failed · Hide work",
+            "Failed answer",
+            "Question",
+            "Recovered progress",
+            "▴ interrupted · Hide work",
+            "Recovered answer",
+        ]
+    );
+    let now = std::time::Instant::now();
+    let summary = state.timeline.items().len() - 2;
+    state.toggle_turn_process(summary, now);
+    state.begin_live_presentations(now + crate::frontend::tui::skin::panel::DURATION);
+    let closed = draw(&mut state);
+    assert!(!closed.contains("Recovered progress") && closed.contains("Recovered answer"));
+    for mode in [
+        DisplayMode::Compact,
+        DisplayMode::Standard,
+        DisplayMode::Full,
+    ] {
+        state.set_display_mode(mode);
+        let text = draw(&mut state);
+        assert!(
+            text.contains("Progress") && !text.contains("Show work") && !text.contains("Hide work"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn restored_turn_summaries_use_recorded_intervals_and_keep_cached_history_static() {
     use crate::event_store::{TurnFinalizedEvent, TurnStartedEvent};
     use crate::frontend::tui::i18n::Language;
@@ -4030,7 +4241,7 @@ fn child_turn_fold_survives_streaming_and_stays_in_the_child_view() {
     for text in ["first step", "last step", "child reply"] {
         child.push_restored_message(MessageRole::Assistant, text.into());
     }
-    child.finish_turn(true, None);
+    child.finish_turn(crate::session::TurnOutcome::Completed, None);
     state.apply_child_session_event("child", SessionEvent::TurnStarted);
     let draw = |state: &mut TuiState| draw_transcript_for_test(state, Theme::dark(), 56, 20);
     let now = std::time::Instant::now();

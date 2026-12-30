@@ -1,4 +1,5 @@
 use crate::agent::{CacheUsageReport, ConversationMessage, PromptCompositionEntry, TodoItem};
+pub use crate::projection::TurnOutcome;
 use crate::projection::runtime_context::RuntimeActiveContext;
 use crate::projection::user_content::{UserMessageContent, UserMessageSubmission};
 use std::time::Instant;
@@ -73,15 +74,6 @@ pub enum SessionEvent {
     Error(ErrorEvent),
     Done,
     Quit,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnOutcome {
-    Completed,
-    Failed,
-    Interrupted,
-    Aborted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

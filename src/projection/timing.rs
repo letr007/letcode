@@ -1,5 +1,5 @@
+use super::{TurnEnd, TurnOutcome};
 use crate::event_store::{TranscriptEvent, TranscriptRecord, unix_timestamp_ms};
-use crate::session::TurnOutcome;
 
 pub(crate) fn now_ms() -> u64 {
     unix_timestamp_ms() as u64
@@ -67,25 +67,16 @@ pub(crate) struct TurnHistory {
 impl TurnHistory {
     pub(crate) fn apply(&mut self, record: &TranscriptRecord) -> Option<TurnTiming> {
         let timestamp = u64::try_from(record.timestamp_ms).ok().filter(|ms| *ms > 0);
-        let (turn_id, outcome, waiting_ms) = match &record.event {
+        let (turn_id, waiting_ms) = match &record.event {
             TranscriptEvent::TurnStarted(event) => {
                 self.active = timestamp.map(|ms| (event.turn_id, TurnTiming::new(ms)));
                 return None;
             }
-            TranscriptEvent::TurnFinalized(event) => {
-                let outcome = match event.outcome.as_str() {
-                    "completed" => TurnOutcome::Completed,
-                    "failed" => TurnOutcome::Failed,
-                    "interrupted" => TurnOutcome::Interrupted,
-                    "aborted" => TurnOutcome::Aborted,
-                    _ => return None,
-                };
-                (Some(event.turn_id), outcome, event.waiting_ms)
-            }
+            TranscriptEvent::TurnFinalized(event) => (Some(event.turn_id), event.waiting_ms),
             TranscriptEvent::TurnInterrupted {
                 turn_id,
-                failed,
                 waiting_ms,
+                ..
             } => {
                 // Recovery records the interruption at reopen, not at the actual stop.
                 if waiting_ms.is_none() {
@@ -94,18 +85,11 @@ impl TurnHistory {
                     }
                     return None;
                 }
-                (
-                    *turn_id,
-                    if *failed {
-                        TurnOutcome::Failed
-                    } else {
-                        TurnOutcome::Interrupted
-                    },
-                    *waiting_ms,
-                )
+                (*turn_id, *waiting_ms)
             }
             _ => return None,
         };
+        let outcome = TurnEnd::from_event(&record.event)?.outcome;
         let (id, mut timing) = self.active?;
         if turn_id.is_some_and(|value| value != id) {
             return None;

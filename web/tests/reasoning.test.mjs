@@ -7,6 +7,9 @@ import {
 } from "../src/components/reasoning.ts";
 
 const message = (reasoning, fields = {}) => ({ role: "assistant", text: "", reasoning, ...fields });
+const ended = (timing, id) => ({
+  turn_timing: timing, turn_end: { id, outcome: timing.outcome, recovered: false },
+});
 const step = (reasoning, fields = {}) => ({ reasoning, assistant_text: "", tools: [], ...fields });
 
 test("compact history shows one title per consecutive run without hiding replies or tool calls", () => {
@@ -61,13 +64,13 @@ const turn = (start, duration, outcome = "completed") => ({
 test("a result keeps the final reply separate from the original steps, even across a page boundary", () => {
   const timing = turn(1000, 2200);
   const calls = [{ call_id: "one" }, { call_id: "two" }];
-  const process = message("Plan", { tools: calls, turn_row: { kind: "process" }, turn_timing: timing });
+  const process = message("Plan", { tools: calls, turn_row: { kind: "process" }, ...ended(timing, "work") });
   const answer = message("Check", {
-    tools: [], text: "Progress. Done.", stream_key: "stream", turn_timing: { ...timing },
+    tools: [], text: "Progress. Done.", stream_key: "stream", ...ended({ ...timing }, "work"),
     turn_row: { kind: "answer", text: "Done." },
   });
-  const tail = message(null, { tools: [{ name: "peer__send" }], turn_row: { kind: "process" }, turn_timing: timing });
-  const other = message(null, { text: "Next", tools: [], turn_timing: turn(5000, 3100), turn_row: { kind: "answer" } });
+  const tail = message(null, { tools: [{ name: "peer__send" }], turn_row: { kind: "process" }, ...ended(timing, "work") });
+  const other = message(null, { text: "Next", tools: [], ...ended(turn(5000, 3100), "next"), turn_row: { kind: "answer" } });
   const partial = filterHistoryRows([answer, tail, other], "result");
   assert.deepEqual(partial.summaries.get(partial.rows[0]).process.map((row) => row.text), ["Progress. ", ""]);
   const history = [process, answer, tail, other];
@@ -88,16 +91,58 @@ test("a result keeps the final reply separate from the original steps, even acro
 });
 
 test("only quick, simple successes are quiet; interrupted turns keep their partial reply or user anchor", () => {
-  const reply = (timing) => message(null, { text: "Reply", tools: [], stream_key: "live", turn_timing: timing });
-  const short = reply(turn(100, 2999));
-  const long = reply(turn(4000, 3000));
-  const failed = reply(turn(8000, 100, "failed"));
-  const partial = message("Reading", { tools: [], turn_timing: failed.turn_timing });
-  const interrupted = { ...reply(turn(9000, 300, "interrupted")), role: "user" };
+  const reply = (end) => message(null, { text: "Reply", tools: [], stream_key: "live", ...end });
+  const short = reply(ended(turn(100, 2999), "short"));
+  const long = reply(ended(turn(4000, 3000), "long"));
+  const failure = ended(turn(8000, 100, "failed"), "error");
+  const failed = { ...reply(failure), turn_row: { kind: "answer" } };
+  const partial = message("Reading", { tools: [], ...failure });
+  const interrupted = { ...reply(ended(turn(9000, 300, "interrupted"), "stop")), role: "user" };
   const history = [short, long, partial, failed, interrupted];
   const { rows, summaries } = filterHistoryRows(history, "result");
-  assert.deepEqual(rows, history);
+  assert.deepEqual(rows, [short, long, failed, interrupted]);
   assert.deepEqual([...summaries.keys()], [short, long, failed, interrupted]);
   assert.deepEqual([...summaries.values()].map((summary) => summary.quiet), [true, false, false, false]);
-  assert.deepEqual(summaries.get(failed).process, []);
+  assert.deepEqual(summaries.get(failed).process, [partial]);
+  assert.equal(summaries.get(failed).expanded, true);
+  assert.deepEqual(summaries.get(interrupted).process, []);
+});
+
+test("received messages fold in order with their own reply; standalone messages stay visible", () => {
+  const timing = turn(100, 400);
+  const peer = message(null, {
+    role: "user", ...ended(timing, "work"),
+    text: '[Peer message from {"session_id":"p"}. The source is routing metadata.]\nHello',
+  });
+  const swarm = message(null, {
+    role: "user", text: "[Swarm message from session_id=a to session_id=b]\n\nNext", ...ended(timing, "work"),
+  });
+  const tool = message(null, { tools: [{ name: "peer__send" }], turn_row: { kind: "process" }, ...ended(timing, "work") });
+  const answer = message(null, { text: "Done", tools: [], turn_row: { kind: "answer" }, ...ended(timing, "work") });
+  const standalone = { ...peer, turn_timing: undefined, turn_end: undefined };
+  const history = [peer, tool, swarm, answer, standalone];
+  const { rows, summaries } = filterHistoryRows(history, "result");
+  assert.deepEqual(rows, [answer, standalone]);
+  assert.deepEqual(summaries.get(answer).process, [peer, tool, swarm]);
+  assert.equal(summaries.get(answer).quiet, false);
+  assert.deepEqual(filterHistoryRows([peer], "result").rows, [peer]);
+  for (const mode of ["compact", "standard", "full"]) {
+    assert.deepEqual(filterHistoryRows(history, mode).rows, history);
+  }
+});
+
+test("recovery is expandable without timing and adjacent turns can share a timestamp", () => {
+  const step = (id, end) => message(null, { id, tools: [{ name: "fs__read", status: "cancelled" }], ...end });
+  const stopped = step("one", ended(turn(100, 0, "interrupted"), "one"));
+  const aborted = step("two", ended(turn(100, 400, "aborted"), "two"));
+  const recovered = step("three", { turn_end: { id: "three", outcome: "interrupted", recovered: true } });
+  const active = step("four", { turn_timing: { started_at_ms: 800, waiting_ms: 0 } });
+  const history = [stopped, aborted, recovered, active];
+  const view = filterHistoryRows(history, "result");
+  assert.deepEqual(view.rows.map(row => row.tools.length), [0, 0, 0, 1]);
+  const summaries = [...view.summaries.values()];
+  assert.deepEqual(summaries.map(s => s.expanded), [false, true, true]);
+  assert.deepEqual(summaries.map(s => s.process), [[stopped], [aborted], [recovered]]);
+  assert.equal(summaries[2].timing, undefined);
+  assert.deepEqual(filterHistoryRows(history, "full").rows, history);
 });

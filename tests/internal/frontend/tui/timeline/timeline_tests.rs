@@ -1625,7 +1625,7 @@ fn result_folds_work_across_agent_messages_and_keeps_real_prompts() {
     assert!((0..5).all(|index| !timeline.hidden_in_result(index)));
     timeline.push_assistant_delta(AssistantDeltaEvent::new("done"));
     timeline.push_tool_started(ToolStartedEvent::new("peer", "peer__send", "sent"));
-    timeline.finish_turn(true, None);
+    timeline.finish_turn(TurnOutcome::Completed, None);
     assert!(
         matches!(timeline.items(), [.., TimelineItem::TurnSummary(summary), TimelineItem::Assistant(_), TimelineItem::Tool(_)] if summary.has_process && summary.timing.is_none())
     );

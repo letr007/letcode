@@ -181,7 +181,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
   let lastScrollTop = 0;
   const [content, setContent] = createStore<ChildTimeline>({ messages: [], steps: [] });
-  const expandedTurns = new Set<number>();
+  const expandedTurns = new Map<string, boolean>();
   const filteredHistory = createMemo(() => filterHistoryRows(content.messages, processMode()));
   const filteredActive = createMemo(() => filterActiveSteps(content.steps, processMode()));
   const hasContent = () => content.messages.length > 0 || content.steps.length > 0;

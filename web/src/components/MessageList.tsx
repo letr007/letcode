@@ -90,7 +90,7 @@ function MessageRow(props: {
   message: HistoryMessageView;
   compactTitle?: string;
   summary?: TurnSummary;
-  expandedTurns: Set<number>;
+  expandedTurns: Map<string, boolean>;
   onInspectSubagent?: (id: string) => void;
 }) {
   const alreadyAnimated = Boolean(
@@ -103,6 +103,25 @@ function MessageRow(props: {
     () => props.message.stream_key ?? null,
     () => props.message.text ?? "",
   );
+
+  function RowTime() {
+    return (
+      <Show when={props.summary}>
+        {(summary) => (
+          <HistoryTime summary={summary()} expanded={props.expandedTurns}>
+            {(message, title) => (
+              <MessageRow
+                message={message}
+                compactTitle={title}
+                expandedTurns={props.expandedTurns}
+                onInspectSubagent={props.onInspectSubagent}
+              />
+            )}
+          </HistoryTime>
+        )}
+      </Show>
+    );
+  }
 
   function attachmentUrl(att: HistoryAttachmentView): string {
     const sessionId = store.snapshot?.session.id;
@@ -126,9 +145,7 @@ function MessageRow(props: {
             {t("messages.contextSummary")}
           </div>
           <MarkdownBlock content={props.message.text ?? ""} />
-          <Show when={props.summary}>
-            {(summary) => <TurnTime timing={summary().timing} quiet={summary().quiet} />}
-          </Show>
+          <RowTime />
         </div>
       }
     >
@@ -137,19 +154,8 @@ function MessageRow(props: {
         fallback={
           <div class={`${alreadyAnimated ? "" : "anim-fade-up "}assistant-row group flex flex-col gap-2`}>
             <AssistantHeading />
-            <Show when={!props.summary?.quiet && props.summary}>
-              {(summary) => (
-                <HistoryTime summary={summary()} expanded={props.expandedTurns}>
-                  {(message, title) => (
-                    <MessageRow
-                      message={message}
-                      compactTitle={title}
-                      expandedTurns={props.expandedTurns}
-                      onInspectSubagent={props.onInspectSubagent}
-                    />
-                  )}
-                </HistoryTime>
-              )}
+            <Show when={!props.summary?.quiet}>
+              <RowTime />
             </Show>
             <MessageReasoning
               text={props.message.reasoning}
@@ -162,8 +168,8 @@ function MessageRow(props: {
               </div>
               <div class="user-message-actions flex items-center gap-1">
                 <CopyButton text={props.message.text ?? ""} />
-                <Show when={props.summary?.quiet && props.summary}>
-                  {(summary) => <TurnTime timing={summary().timing} quiet />}
+                <Show when={props.summary?.quiet}>
+                  <RowTime />
                 </Show>
               </div>
             </Show>
@@ -255,9 +261,7 @@ function MessageRow(props: {
               </div>
             )}
           </UserMessageActions>
-          <Show when={props.summary}>
-            {(summary) => <TurnTime timing={summary().timing} />}
-          </Show>
+          <RowTime />
           <Show when={preview()}>
             {(url) => (
               <Portal>
@@ -280,10 +284,15 @@ function MessageRow(props: {
         </Show>
       }
     >
-      <AgentActivityCard
-        message={props.message}
-        onInspectSubagent={props.onInspectSubagent}
-      />
+      <Show when={!props.message.subagent_result} fallback={
+        <AgentActivityCard message={props.message} onInspectSubagent={props.onInspectSubagent} />
+      }>
+        <div class="assistant-row anim-fade-up flex flex-col gap-2">
+          <AssistantHeading />
+          <AgentActivityCard message={props.message} />
+          <RowTime />
+        </div>
+      </Show>
     </Show>
   );
 }
@@ -331,7 +340,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
   let scrollUnlockTimer: number | undefined;
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
   const [showSkeleton, setShowSkeleton] = createSignal(false);
-  const expandedTurns = new Set<number>();
+  const expandedTurns = new Map<string, boolean>();
 
   function stopProgrammaticScroll() {
     scrollingToBottom = false;

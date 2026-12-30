@@ -810,7 +810,16 @@ pub(crate) enum TurnRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub(crate) struct TurnEndView {
+    pub id: String,
+    pub outcome: crate::session::TurnOutcome,
+    pub recovered: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct HistoryMessageView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_end: Option<TurnEndView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_timing: Option<crate::projection::timing::TurnTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -29,16 +29,18 @@ pub(super) fn finished_duration(ms: u64) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TurnSummary {
+    pub outcome: TurnOutcome,
     pub timing: Option<TurnTiming>,
     pub has_process: bool,
     pub expanded: bool,
 }
 
 impl TurnSummary {
-    pub(super) fn show_duration(self) -> bool {
-        self.timing.is_some_and(|timing| {
-            timing.outcome != Some(TurnOutcome::Completed) || timing.elapsed_ms(0) >= SLOW_MS
-        })
+    pub(super) fn visible(self, result: bool) -> bool {
+        (result && (self.has_process || self.outcome != TurnOutcome::Completed))
+            || self.timing.is_some_and(|timing| {
+                self.outcome != TurnOutcome::Completed || timing.elapsed_ms(0) >= SLOW_MS
+            })
     }
 
     pub(super) fn label(self, result: bool, translator: &Translator, width: usize) -> String {
@@ -47,13 +49,13 @@ impl TurnSummary {
         if toggle {
             text.push_str(if self.expanded { "▴ " } else { "▸ " });
         }
+        let status = match self.outcome {
+            TurnOutcome::Interrupted => "status.interrupted",
+            TurnOutcome::Failed => "status.failed",
+            TurnOutcome::Aborted => "timing.aborted",
+            TurnOutcome::Completed => "timing.elapsed",
+        };
         if let Some(timing) = self.timing {
-            let status = match timing.outcome {
-                Some(TurnOutcome::Interrupted) => "status.interrupted",
-                Some(TurnOutcome::Failed) => "status.failed",
-                Some(TurnOutcome::Aborted) => "timing.aborted",
-                _ => "timing.elapsed",
-            };
             let status = translator.t(status);
             let duration = finished_duration(timing.elapsed_ms(0));
             if display_width(&text) + display_width(&status) + 1 + duration.len() > width {
@@ -68,11 +70,13 @@ impl TurnSummary {
                 text.push(' ');
                 text.push_str(&finished_duration(timing.waiting_ms));
             }
-            if toggle {
-                text.push_str(" · ");
-            }
+        } else if self.outcome != TurnOutcome::Completed {
+            text.push_str(&translator.t(status));
         }
         if toggle {
+            if self.timing.is_some() || self.outcome != TurnOutcome::Completed {
+                text.push_str(" · ");
+            }
             text.push_str(&translator.t(if self.expanded {
                 "timing.collapse"
             } else {

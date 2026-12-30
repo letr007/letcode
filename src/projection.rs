@@ -43,7 +43,8 @@ pub(crate) use snapshot::{
     project_runtime_active_context, project_runtime_restore_snapshot, resolve_branch_records,
     selected_source_records,
 };
-pub(crate) use turn::{BranchTurn, TurnProjection};
+pub use turn::TurnOutcome;
+pub(crate) use turn::{BranchTurn, TurnEnd, TurnProjection};
 pub(crate) use validation::{
     context_compaction_validation_scope, validate_context_compaction_event_in_scope,
     validate_history_event_in_scope,
