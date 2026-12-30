@@ -7,6 +7,24 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-30
+
+### Added
+
+- TUI 和 Web 显示回合耗时，包含等待审批和用户回答的时间。在 Web 中点击时钟可查看起止时间和累计等待时长。
+- 在 TUI 和 Web 的 `/display result` 模式下，点击最终回答上方的耗时行，可展开或收起本轮的思考过程和工具调用。
+- TUI 和 Web 显示工具调用和子代理任务的耗时。并行工具组从第一个工具开始计时，到最后一个工具结束为止。
+
+### Changed
+
+- Web 统一了会话列表、输入区和设置页的布局。手机上会根据可用高度调整输入框和菜单，方便在软键盘弹出后发送消息或停止任务。
+- Web 的文件读取详情默认显示文件内容，可切换查看参数和原始输出。窄屏下先显示文件名，展开后可查看完整路径。
+- Web 的工具卡和审批面板按文件展示代码差异和增删行数，可开启或关闭自动换行。
+
+### Fixed
+
+- 修复 Web 设置页的开关在提交或排队时上下跳动的问题。
+
 ## [1.2.0] - 2026-12-28
 
 ### Added
@@ -1033,7 +1051,8 @@
 - 运行时配置热重载；可选 Langfuse / OpenTelemetry 追踪
 - TUI 主题、工具输出展开、滚动条与 `/` 本地命令补全
 
-[Unreleased]: https://github.com/letr007/letcode/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/letr007/letcode/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/letr007/letcode/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/letr007/letcode/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/letr007/letcode/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/letr007/letcode/compare/v0.38.0...v1.0.0
