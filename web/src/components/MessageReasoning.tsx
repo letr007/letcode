@@ -41,7 +41,7 @@ export function MessageReasoning(props: {
         <Show
           when={props.text}
           fallback={
-            <div class="flex min-w-0 items-center gap-1.5 border-l-2 border-[var(--border-strong)] py-1 pl-3 text-xs">
+            <div class="flex min-w-0 items-center gap-2 py-1 pl-8 text-ui">
               <span
                 class={`shrink-0 font-medium ${
                   props.streaming ? "shimmer-text" : "text-[var(--text-secondary)]"
@@ -140,12 +140,13 @@ function ReasoningBlock(props: {
           rememberReasoningOpen(props.cacheKey, next);
         }}
         aria-expanded={open()}
-        class="group flex min-h-11 w-full min-w-0 items-center gap-2 rounded-lg px-1 py-1 text-left text-ui text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] sm:min-h-8"
+        class="group flex min-h-[var(--control-height)] w-full min-w-0 items-center gap-3 rounded-lg p-1 text-left text-ui text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
       >
         <svg
           viewBox="0 0 16 16"
           fill="currentColor"
-          class={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+          aria-hidden="true"
+          class={`size-4 shrink-0 transition-transform motion-reduce:transition-none ${
             open() ? "rotate-90 text-[var(--text-secondary)]" : ""
           }`}
         >
@@ -175,15 +176,15 @@ function ReasoningBlock(props: {
       <Show when={!open() && peekText()}>
         <pre
           ref={peekRef}
-          class="reasoning-peek max-h-20 overflow-hidden whitespace-pre-wrap break-words py-1 pl-6 text-ui leading-relaxed text-[var(--text-secondary)]"
+          class="reasoning-peek max-h-20 overflow-hidden whitespace-pre-wrap break-words py-1 pl-8 text-ui text-[var(--text-secondary)]"
         >
           {peekText()}
         </pre>
       </Show>
 
-      <div class="accordion-grid" data-open={open() ? "true" : "false"}>
+      <div class="accordion-grid" data-open={open()} inert={!open()}>
         <div class="accordion-inner">
-          <pre class="max-h-72 overflow-auto pb-1.5 pt-1 whitespace-pre-wrap break-words pl-6 text-ui leading-relaxed text-[var(--text-secondary)]">
+          <pre class="max-h-72 overflow-auto pb-2 pt-1 whitespace-pre-wrap break-words pl-8 text-ui text-[var(--text-secondary)]">
             {props.text.trim() || props.text}
           </pre>
         </div>

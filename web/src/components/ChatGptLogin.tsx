@@ -5,8 +5,10 @@ import { animateParentHeight } from "./heightMotion";
 import { useModalExit } from "./useModalExit";
 import { SelectMenu } from "./SelectMenu";
 
-const button = "press-scale rounded-lg transition-colors motion-reduce:transition-none border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50";
-const primary = "press-scale rounded-lg transition-colors motion-reduce:transition-none bg-[var(--text-primary)] px-3 py-2 text-xs font-medium text-[var(--bg-canvas)] disabled:opacity-50";
+const action = "settings-action press-scale rounded-lg text-ui font-medium transition-colors motion-reduce:transition-none disabled:opacity-50";
+const button = `${action} border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[var(--text-primary)] enabled:hover:border-[var(--border-strong)] enabled:hover:bg-[var(--bg-surface-hover)]`;
+const primary = `${action} bg-[var(--btn-primary-bg)] px-4 text-[var(--btn-primary-fg)] enabled:hover:opacity-90`;
+const ghost = `${action} px-2 hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]`;
 
 export function ChatGptLogin(props: {
   account?: string;
@@ -165,14 +167,12 @@ export function ChatGptLogin(props: {
 
   return (
     <div
-      class="min-w-0 text-xs text-[var(--text-secondary)]"
+      class="min-w-0 text-ui text-[var(--text-secondary)] [overflow-wrap:anywhere]"
       classList={{ contents: !!props.onAccountsChange, "mb-3": !props.onAccountsChange }}
     >
       <button
         ref={trigger}
-        class={props.account
-          ? "press-scale min-h-8 rounded-md px-2 transition-colors hover:bg-[var(--bg-surface-hover)] motion-reduce:transition-none"
-          : button}
+        class={props.account ? ghost : button}
         classList={{ "bg-[var(--bg-surface-hover)]": open() }}
         type="button"
         aria-expanded={open()}
@@ -189,7 +189,7 @@ export function ChatGptLogin(props: {
       <div
         id={panelId}
         class="accordion-grid order-last w-full min-w-0 basis-full"
-        classList={{ "-mt-2": !!props.onAccountsChange && !props.account, "-mt-0.5": !!props.account }}
+        classList={{ "-mt-2": !!props.onAccountsChange && !props.account, "-mt-1": !!props.account }}
         data-open={open() ? "true" : "false"}
         inert={!open() ? true : undefined}
       >
@@ -199,20 +199,20 @@ export function ChatGptLogin(props: {
               class="pt-2 transition-opacity duration-150 motion-reduce:transition-none"
               classList={{ "opacity-0": !open() }}
             >
-              <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]">
-                <div ref={animateParentHeight} class="space-y-3 p-3">
+              <div class="overflow-hidden border-y border-[var(--border-subtle)]">
+                <div ref={animateParentHeight} class="space-y-3 py-3">
                   <div class="flex items-center justify-between gap-3">
                     <strong class="text-sm text-[var(--text-primary)]">{t("chatgpt.manage")}</strong>
-                    <button type="button" class="press-scale rounded-md px-2 py-1 transition-colors hover:bg-[var(--bg-surface-hover)] motion-reduce:transition-none" onClick={dismiss}>{t("chatgpt.cancel")}</button>
+                    <button type="button" class={ghost} onClick={dismiss}>{t("chatgpt.cancel")}</button>
                   </div>
-                  <p>{t("chatgpt.plan")} <a href="https://chatgpt.com/#settings/Usage" target="_blank" rel="noreferrer" class="underline">{t("chatgpt.usage")}</a></p>
+                  <p class="text-meta text-[var(--text-muted)]">{t("chatgpt.plan")} <a href="https://chatgpt.com/#settings/Usage" target="_blank" rel="noreferrer" class="underline">{t("chatgpt.usage")}</a></p>
                   <Show when={login()}>{(attempt) =>
                     <div class="anim-inline-in space-y-2">
                       <a class="font-medium underline" href={attempt().url} target="_blank" rel="noreferrer">{t("chatgpt.open")}</a>
-                      <p>{t("chatgpt.remote")}</p>
+                      <p class="text-meta text-[var(--text-muted)]">{t("chatgpt.remote")}</p>
                       <div class="flex flex-wrap gap-2">
                         <input type="password" ref={callback} autocomplete="off" spellcheck={false}
-                          class="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-2"
+                          class="settings-input flex-[1_1_12rem] text-ui"
                           placeholder={t("chatgpt.callback_input")} aria-label={t("chatgpt.callback_input")}
                           onKeyDown={(e) => { if (e.key === "Enter") {e.preventDefault(); paste();} }} />
                         <button type="button" class={button} onClick={paste}>{t("chatgpt.submit")}</button>
@@ -222,7 +222,7 @@ export function ChatGptLogin(props: {
                   <Show when={!login() && models().length === 0}>
                     <For each={accounts()}>{(account) =>
                       <div class="anim-inline-in flex flex-wrap items-center gap-2">
-                        <span class="min-w-0 flex-1 break-words">{account.label}</span>
+                        <span class="min-w-0 flex-[1_1_10rem] break-words">{account.label}</span>
                         <Show when={account.signed_in && props.onConnect}>
                           <button type="button" class={button} disabled={busy()} onClick={() => void run(() => choose(account))}>{t("chatgpt.models")}</button>
                         </Show>
@@ -242,8 +242,8 @@ export function ChatGptLogin(props: {
                   </Show>
                   <Show when={!login() && selected()}>{(account) =>
                     <div class="anim-inline-in space-y-2">
-                      <p class="flex items-center gap-1.5 text-[var(--ok)]" role="status">
-                        <svg class="anim-check-in size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                      <p class="flex items-center gap-2 text-[var(--ok)]" role="status">
+                        <svg class="anim-check-in size-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
                           <path d="m3 8 3 3 7-7" />
                         </svg>
                         <span class="break-all">{t("chatgpt.connected")} · {account().label}</span>

@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, type JSX } from "solid-js";
 import { t } from "../i18n";
 import { copyText } from "../clipboard";
+import { TaskStatus } from "./TaskStatus";
 import {
   type AgentJobsView,
   type CommandStream,
@@ -58,7 +59,7 @@ function MetaNote(props: { tone?: "warn" | "muted"; children: string }) {
   return (
     <div
       data-testid="tool-output-note"
-      class={`mt-1.5 break-all font-mono ${
+      class={`mt-2 break-all font-mono ${
         props.tone === "warn" ? "text-[var(--warn)]" : "text-[var(--text-muted)]"
       }`}
     >
@@ -71,19 +72,19 @@ function Badge(props: { tone?: "ok" | "danger" | "warn" | "accent" | "muted"; ch
   const toneClass = () => {
     switch (props.tone) {
       case "ok":
-        return "border-[var(--ok)]/30 bg-[var(--ok)]/10 text-[var(--ok)]";
+        return "text-[var(--ok)]";
       case "danger":
-        return "border-[var(--danger)]/30 bg-[var(--danger)]/10 text-[var(--danger)]";
+        return "text-[var(--danger)]";
       case "warn":
-        return "border-[var(--warn)]/30 bg-[var(--warn)]/10 text-[var(--warn)]";
+        return "text-[var(--warn)]";
       case "accent":
-        return "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]";
+        return "text-[var(--text-primary)]";
       default:
-        return "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]";
+        return "text-[var(--text-muted)]";
     }
   };
   return (
-    <span class={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono leading-none ${toneClass()}`}>
+    <span class={`min-w-0 font-medium tabular-nums [overflow-wrap:anywhere] ${toneClass()}`}>
       {props.children}
     </span>
   );
@@ -106,7 +107,7 @@ function ScrollableText(props: { text: string; tone?: "default" | "warn" | "dang
   return (
     <>
       <pre
-        class={`max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono leading-relaxed ${textClass()}`}
+        class={`max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3 font-mono leading-5 ${textClass()}`}
       >
         {visible()}
       </pre>
@@ -114,7 +115,7 @@ function ScrollableText(props: { text: string; tone?: "default" | "warn" | "dang
         <button
           type="button"
           onClick={() => setShowAll(true)}
-          class="press-scale mt-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
+          class="press-scale mt-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1 font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
         >
           {t("tool.showFull", { kb: Math.round(props.text.length / 1024) })}
         </button>
@@ -125,13 +126,13 @@ function ScrollableText(props: { text: string; tone?: "default" | "warn" | "dang
 
 export function FieldsList(props: { fields: KeyValueField[] }) {
   return (
-    <div class="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5">
+    <div class="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3">
       <For each={props.fields}>
         {(field) => (
           <Show
             when={field.multiline}
             fallback={
-              <div class="flex items-baseline gap-2.5">
+              <div class="flex items-baseline gap-2">
                 <span class="max-w-[40%] shrink-0 font-mono text-[var(--text-muted)]">
                   {field.key}
                 </span>
@@ -147,7 +148,7 @@ export function FieldsList(props: { fields: KeyValueField[] }) {
           >
             <div class="space-y-1">
               <div class="font-mono text-[var(--text-muted)]">{field.key}</div>
-              <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono leading-relaxed text-[var(--text-secondary)]">
+              <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono leading-5 text-[var(--text-secondary)]">
                 {field.value}
               </pre>
             </div>
@@ -162,18 +163,18 @@ function TodoStatusDot(props: { status: string }) {
   switch (props.status) {
     case "completed":
       return (
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ok)]">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="mt-0 size-4 shrink-0 text-[var(--ok)]">
           <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
         </svg>
       );
     case "in_progress":
-      return <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]" />;
+      return <span class="mt-1 h-2 w-2 shrink-0 rounded-full bg-[var(--accent)]" />;
     case "blocked":
-      return <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[var(--warn)]" />;
+      return <span class="mt-1 h-2 w-2 shrink-0 rounded-full bg-[var(--warn)]" />;
     case "cancelled":
-      return <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[var(--text-muted)] opacity-50" />;
+      return <span class="mt-1 h-2 w-2 shrink-0 rounded-full bg-[var(--text-muted)] opacity-50" />;
     default:
-      return <span class="mt-1.5 h-2 w-2 shrink-0 rounded-full border border-[var(--border-strong)]" />;
+      return <span class="mt-1 h-2 w-2 shrink-0 rounded-full border border-[var(--border-strong)]" />;
   }
 }
 
@@ -182,7 +183,7 @@ export function TodosList(props: { items: TodoEntry[] }) {
     <Show
       when={props.items.length > 0}
       fallback={
-        <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 text-[var(--text-muted)]">
+        <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)]">
           {t("tool.todos.empty")}
         </div>
       }
@@ -190,7 +191,7 @@ export function TodosList(props: { items: TodoEntry[] }) {
       <div class="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)]">
         <For each={props.items}>
           {(item) => (
-            <div class="flex items-start gap-2 px-2.5 py-1.5 leading-relaxed">
+            <div class="flex items-start gap-2 px-3 py-2 leading-5">
               <TodoStatusDot status={item.status} />
               <span
                 class={`min-w-0 flex-1 break-words ${
@@ -203,9 +204,7 @@ export function TodosList(props: { items: TodoEntry[] }) {
               >
                 {item.content}
               </span>
-              <span class="shrink-0 font-mono text-[var(--text-muted)]">
-                {item.status}
-              </span>
+              <TaskStatus status={item.status} />
             </div>
           )}
         </For>
@@ -221,7 +220,7 @@ function ReadRows(props: { view: ReadView; showAll: boolean; onExpand: () => voi
   );
   return (
     <>
-      <div class="tool-read-code max-h-80 overflow-auto py-2 font-mono leading-relaxed">
+      <div class="tool-read-code max-h-80 overflow-auto py-2 font-mono leading-5">
         <For each={visible()}>
           {(line, index) => (
             <div class="flex min-w-max">
@@ -238,7 +237,7 @@ function ReadRows(props: { view: ReadView; showAll: boolean; onExpand: () => voi
           <button
             type="button"
             onClick={props.onExpand}
-            class="sticky bottom-0 left-0 flex w-full items-center justify-center border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+            class="sticky bottom-0 left-0 flex w-full items-center justify-center border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
           >
             {t("tool.output.expand", { count: lines().length })}
           </button>
@@ -306,7 +305,7 @@ function ListViewBlock(props: { view: ListView }) {
   );
   return (
     <div data-testid="tool-output-formatted">
-      <div class="mb-1.5 text-[var(--text-muted)]">
+      <div class="mb-2 text-[var(--text-muted)]">
         {props.view.returned < props.view.total
           ? t("tool.list.summary", { returned: props.view.returned, total: props.view.total })
           : t("tool.list.summaryAll", { total: props.view.total })}
@@ -314,15 +313,15 @@ function ListViewBlock(props: { view: ListView }) {
       <Show
         when={props.view.entries.length > 0}
         fallback={
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 text-[var(--text-muted)]">
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)]">
             {t("tool.list.empty")}
           </div>
         }
       >
-        <div class="max-h-80 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1 font-mono leading-relaxed">
+        <div class="max-h-80 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1 font-mono leading-5">
           <For each={visible()}>
             {(entry) => (
-              <div class="flex items-center justify-between gap-3 px-2.5 py-0.5 hover:bg-[var(--bg-surface-hover)]/40">
+              <div class="flex items-center justify-between gap-3 px-3 py-1 hover:bg-[var(--bg-surface-hover)]/40">
                 <span
                   class={`min-w-0 ${
                     entry.kind === "dir"
@@ -347,7 +346,7 @@ function ListViewBlock(props: { view: ListView }) {
             <button
               type="button"
               onClick={() => setShowAll(true)}
-              class="sticky bottom-0 left-0 w-full border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              class="sticky bottom-0 left-0 w-full border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               {t("tool.output.expand", { count: props.view.entries.length })}
             </button>
@@ -391,13 +390,13 @@ function MatchesBody(props: { view: MatchesView }) {
         fallback={
           <div
             data-testid="tool-search-none"
-            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 text-[var(--text-muted)]"
+            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)]"
           >
             {t("tool.search.none")}
           </div>
         }
       >
-        <div class="max-h-80 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1 font-mono leading-relaxed">
+        <div class="max-h-80 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1 font-mono leading-5">
           <For each={visible()}>
             {(row) => (
               <Switch>
@@ -405,7 +404,7 @@ function MatchesBody(props: { view: MatchesView }) {
                   {(file) => (
                     <div
                       data-testid="tool-search-file"
-                      class="sticky top-0 left-0 flex items-center gap-2 bg-[var(--bg-code-header)] px-2.5 py-1 text-[var(--text-secondary)]"
+                      class="sticky top-0 left-0 flex items-center gap-2 bg-[var(--bg-code-header)] px-3 py-1 text-[var(--text-secondary)]"
                     >
                       <span class="min-w-0">{file().path}</span>
                       <span class="shrink-0 text-[var(--text-muted)]">
@@ -441,7 +440,7 @@ function MatchesBody(props: { view: MatchesView }) {
           <button
             type="button"
             onClick={() => setShowAll(true)}
-            class="mt-1.5 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+            class="mt-2 w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1 text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
           >
             {t("tool.output.expand", { count: rows().length })}
           </button>
@@ -470,7 +469,7 @@ function SearchSummary(props: { view: SearchView }) {
   return (
     <div
       data-testid="tool-output-meta"
-      class="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[var(--text-muted)]"
+      class="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[var(--text-muted)]"
     >
       <Show when={props.view.pattern}>
         {(pattern) => (
@@ -507,11 +506,11 @@ function SearchViewBlock(props: { view: SearchView }) {
         {(view) => <MatchesBody view={view()} />}
       </Show>
       <Show when={props.view.kind !== "matches"}>
-        <div class="max-h-80 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1 font-mono leading-relaxed">
+        <div class="max-h-80 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] py-1 font-mono leading-5">
           <Show
             when={entries().length > 0}
             fallback={
-              <div data-testid="tool-search-none" class="px-2.5 py-1 text-[var(--text-muted)]">
+              <div data-testid="tool-search-none" class="px-3 py-1 text-[var(--text-muted)]">
                 {t("tool.search.none")}
               </div>
             }
@@ -520,14 +519,14 @@ function SearchViewBlock(props: { view: SearchView }) {
               {(entry) => (
                 <div
                   data-testid={entry.count === null ? "tool-search-file-path" : "tool-search-count"}
-                  class="flex py-0.5"
+                  class="flex py-1"
                 >
                   <Show when={entry.count !== null}>
                     <span class="min-w-[6ch] shrink-0 select-none whitespace-nowrap px-1 text-right text-[var(--text-muted)]">
                       {entry.count}
                     </span>
                   </Show>
-                  <span class="min-w-0 whitespace-pre-wrap px-2.5 text-[var(--text-secondary)]">
+                  <span class="min-w-0 whitespace-pre-wrap px-3 text-[var(--text-secondary)]">
                     {entry.path}
                   </span>
                 </div>
@@ -537,7 +536,7 @@ function SearchViewBlock(props: { view: SearchView }) {
               <button
                 type="button"
                 onClick={() => setShowAll(true)}
-                class="sticky bottom-0 left-0 w-full border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                class="sticky bottom-0 left-0 w-full border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
                 {t("tool.output.expand", { count: entries().length })}
               </button>
@@ -582,7 +581,7 @@ function CommandViewBlock(props: {
 
   return (
     <div data-testid="tool-output-formatted" class="space-y-2">
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-2">
         <Switch>
           <Match when={props.view.state === "background"}>
             <Badge tone="accent">{t("tool.command.background")}</Badge>
@@ -644,7 +643,7 @@ function CommandViewBlock(props: {
       </Show>
 
       <Show when={props.view.state !== "background" && props.view.state !== "timeout" && !hasStdout() && !hasStderr()}>
-        <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[var(--text-muted)]">
+        <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)]">
           {t("tool.command.noOutput")}
         </div>
       </Show>
@@ -663,7 +662,7 @@ function ShellTaskViewBlock(props: { view: ShellTaskView }) {
           : "danger";
   return (
     <div data-testid="tool-output-formatted" class="space-y-2">
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-2">
         <Badge tone={tone()}>
           {props.view.exitCode !== null
             ? t("tool.command.exit", { code: props.view.exitCode })
@@ -680,7 +679,7 @@ function ShellTaskViewBlock(props: { view: ShellTaskView }) {
       <Show
         when={props.view.text.length > 0}
         fallback={
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[var(--text-muted)]">
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)]">
             {t("tool.command.noOutput")}
           </div>
         }
@@ -700,7 +699,7 @@ function DiffPreviewViewBlock(props: {
 }) {
   return (
     <div data-testid="tool-output-formatted" class="space-y-2">
-      <div class="flex flex-wrap items-center gap-1.5 text-[var(--text-muted)]">
+      <div class="flex flex-wrap items-center gap-2 text-[var(--text-muted)]">
         <Show when={props.view.language}>{(lang) => <Badge>{lang()}</Badge>}</Show>
         <Show when={props.view.path}>
           {(path) => <span class="font-mono text-[var(--text-secondary)]">{path()}</span>}
@@ -709,7 +708,7 @@ function DiffPreviewViewBlock(props: {
       <Show
         when={props.view.diff.trim().length > 0}
         fallback={
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[var(--text-muted)]">
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)]">
             {t("tool.diff.empty")}
           </div>
         }
@@ -729,7 +728,7 @@ function DiffPreviewViewBlock(props: {
 function WebFetchViewBlock(props: { view: WebFetchView }) {
   return (
     <div data-testid="tool-output-formatted" class="space-y-2">
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-2">
         <Badge tone={props.view.status >= 200 && props.view.status < 300 ? "ok" : "warn"}>
           {`HTTP ${props.view.status}`}
         </Badge>
@@ -769,7 +768,7 @@ function QuestionViewBlock(props: { view: QuestionView }) {
         <div class="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)]">
           <For each={props.view.pairs}>
             {(pair, index) => (
-              <div class="space-y-1 px-2.5 py-2">
+              <div class="space-y-1 px-3 py-2">
                 <div class="flex items-baseline gap-2">
                   <Show when={pair.header}>
                     {(header) => <Badge tone="accent">{header()}</Badge>}
@@ -793,7 +792,7 @@ function QuestionViewBlock(props: { view: QuestionView }) {
 function SkillViewBlock(props: { view: SkillView }) {
   return (
     <div data-testid="tool-output-formatted" class="space-y-2">
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-2">
         <Badge tone="accent">{props.view.name}</Badge>
         <Show when={props.view.location}>{(loc) => <Badge>{loc()}</Badge>}</Show>
         <Show when={props.view.path}>
@@ -811,7 +810,7 @@ function SkillViewBlock(props: { view: SkillView }) {
 function ConfigValidateViewBlock(props: { view: ConfigValidateView }) {
   return (
     <div data-testid="tool-output-formatted" class="space-y-2">
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-2">
         <Badge tone={props.view.valid ? "ok" : "danger"}>
           {props.view.valid ? t("tool.config.valid") : t("tool.config.invalid")}
         </Badge>
@@ -842,7 +841,7 @@ function ConfigValidateViewBlock(props: { view: ConfigValidateView }) {
 
 function ContextSearchViewBlock(props: { view: ContextSearchView }) {
   return (
-    <div data-testid="tool-output-formatted" class="space-y-1.5">
+    <div data-testid="tool-output-formatted" class="space-y-2">
       <div class="text-[var(--text-muted)]">
         {t("tool.context.summary", {
           count: props.view.results.length,
@@ -852,7 +851,7 @@ function ContextSearchViewBlock(props: { view: ContextSearchView }) {
       <Show
         when={props.view.results.length > 0}
         fallback={
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 text-[var(--text-muted)]">
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)]">
             {t("tool.context.empty")}
           </div>
         }
@@ -860,8 +859,8 @@ function ContextSearchViewBlock(props: { view: ContextSearchView }) {
         <div class="max-h-80 divide-y divide-[var(--border-subtle)] overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)]">
           <For each={props.view.results}>
             {(item) => (
-              <div class="space-y-1 px-2.5 py-2">
-                <div class="flex items-center gap-1.5">
+              <div class="space-y-1 px-3 py-2">
+                <div class="flex items-center gap-2">
                   <span class="font-mono text-[var(--text-primary)]">{item.id}</span>
                   <Show when={item.kind}>{(kind) => <Badge>{kind()}</Badge>}</Show>
                 </div>
@@ -879,9 +878,9 @@ function ContextSearchViewBlock(props: { view: ContextSearchView }) {
 
 function TextDocumentViewBlock(props: { view: TextDocumentView }) {
   return (
-    <div data-testid="tool-output-formatted" class="space-y-1.5">
+    <div data-testid="tool-output-formatted" class="space-y-2">
       <Show when={props.view.title || props.view.badge || props.view.meta}>
-        <div class="flex flex-wrap items-center gap-1.5">
+        <div class="flex flex-wrap items-center gap-2">
           <Show when={props.view.title}>
             {(title) => <span class="font-mono text-[var(--text-secondary)]">{title()}</span>}
           </Show>
@@ -903,7 +902,7 @@ function PeerDiscoverViewBlock(props: { view: PeerDiscoverView }) {
       <Show
         when={props.view.peers.length > 0}
         fallback={
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 text-[var(--text-muted)]">
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)]">
             {t("tool.peers.empty")}
           </div>
         }
@@ -911,7 +910,7 @@ function PeerDiscoverViewBlock(props: { view: PeerDiscoverView }) {
         <div class="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)]">
           <For each={props.view.peers}>
             {(peer) => (
-              <div class="space-y-0.5 px-2.5 py-2">
+              <div class="space-y-1 px-3 py-2">
                 <div class="flex flex-wrap items-center justify-between gap-x-2">
                   <span class="font-medium text-[var(--text-primary)]">
                     {peer.title || peer.sessionId}
@@ -936,18 +935,12 @@ function AgentJobsViewBlock(props: {
   view: AgentJobsView;
   onInspectSubagent?: (id: string) => void;
 }) {
-  const statusTone = (status: string) => {
-    if (status === "completed" || status === "succeeded") return "ok";
-    if (status === "failed" || status === "error") return "danger";
-    if (status === "running" || status === "pending") return "accent";
-    return "muted";
-  };
   return (
     <div data-testid="tool-output-formatted">
       <Show
         when={props.view.jobs.length > 0}
         fallback={
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 text-[var(--text-muted)]">
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)]">
             {t("tool.agents.empty")}
           </div>
         }
@@ -955,9 +948,9 @@ function AgentJobsViewBlock(props: {
         <div class="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)]">
           <For each={props.view.jobs}>
             {(job) => (
-              <div class="space-y-1 px-2.5 py-2">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <Badge tone={statusTone(job.status)}>{job.status}</Badge>
+              <div class="space-y-1 px-3 py-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <TaskStatus status={job.status} />
                   <Show when={job.agentName}>
                     <span class="font-mono font-medium text-[var(--text-primary)]">{job.agentName}</span>
                   </Show>
@@ -969,7 +962,7 @@ function AgentJobsViewBlock(props: {
                     <button
                       type="button"
                       onClick={() => job.childSessionId && props.onInspectSubagent?.(job.childSessionId)}
-                      class="press-scale ml-auto rounded-md px-1.5 py-0.5 font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
+                      class="press-scale ml-auto rounded-md px-2 py-1 font-medium text-[var(--accent)] transition hover:bg-[var(--accent-soft)]"
                     >
                       {t("activity.openSession")}
                     </button>
@@ -994,19 +987,19 @@ function AgentJobsViewBlock(props: {
 function McpViewBlock(props: { view: McpView }) {
   return (
     <div data-testid="tool-output-formatted" class="space-y-2">
-      <div class="flex flex-wrap items-center gap-1.5">
+      <div class="flex flex-wrap items-center gap-2">
         <Badge tone="accent">{props.view.server}</Badge>
         <span class="font-mono text-[var(--text-secondary)]">{props.view.tool}</span>
       </div>
       <Show
         when={props.view.blocks.length > 0}
         fallback={
-          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 text-[var(--text-muted)]">
+          <div class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 text-[var(--text-muted)]">
             {t("tool.command.noOutput")}
           </div>
         }
       >
-        <div class="space-y-1.5">
+        <div class="space-y-2">
           <For each={props.view.blocks}>{(block) => <ScrollableText text={block.text} />}</For>
         </div>
       </Show>
@@ -1023,7 +1016,7 @@ function ErrorViewBlock(props: {
     <div class="space-y-2">
       <div
         data-testid="tool-output-error"
-        class="whitespace-pre-wrap rounded-md bg-[var(--danger-soft)] px-2.5 py-2 font-mono leading-relaxed text-[var(--danger)]"
+        class="whitespace-pre-wrap rounded-md bg-[var(--danger-soft)] px-3 py-2 font-mono leading-5 text-[var(--danger)]"
       >
         {props.message}
       </div>
@@ -1120,7 +1113,7 @@ export function ToolOutput(props: {
         </span>
         <button type="button" class="tool-copy press-scale" disabled={!copyValue()} onClick={copy}
           aria-label={copied() ? t("messages.copied") : t("messages.copy")} title={copied() ? t("messages.copied") : t("messages.copy")}>
-          <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" class="size-3.5">
+          <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" class="size-4">
             <Show when={copied()} fallback={<>
               <rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6" />
               <path stroke-linecap="round" d="M3.5 10.8H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6.3A1.5 1.5 0 0 1 10.8 3v.5" />
@@ -1132,7 +1125,7 @@ export function ToolOutput(props: {
       </div>
 
       <Show when={activeMode() === "args"}>
-        <pre class="tool-args-json max-h-56 overflow-auto whitespace-pre-wrap break-words p-3 font-mono leading-relaxed text-[var(--text-secondary)]">{props.argumentsText}</pre>
+        <pre class="tool-args-json max-h-56 overflow-auto whitespace-pre-wrap break-words p-3 font-mono leading-5 text-[var(--text-secondary)]">{props.argumentsText}</pre>
       </Show>
       <Show when={activeMode() === "raw" || (activeMode() === "formatted" && !view())}>
         <Show
@@ -1140,7 +1133,7 @@ export function ToolOutput(props: {
           fallback={
             <pre
               data-testid="tool-output-raw"
-              class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono leading-relaxed text-[var(--text-secondary)]"
+              class="max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3 font-mono leading-5 text-[var(--text-secondary)]"
             >
               {rawVisible()}
             </pre>
@@ -1152,7 +1145,7 @@ export function ToolOutput(props: {
           <button
             type="button"
             onClick={() => setShowFull(true)}
-            class="press-scale mt-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
+            class="press-scale mt-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1 font-medium text-[var(--accent)] hover:border-[var(--accent-border)]"
           >
             {t("tool.showFull", { kb: Math.round(props.output.length / 1024) })}
           </button>

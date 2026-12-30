@@ -83,7 +83,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     left: 8,
     top: 56,
     width: 316,
-    maxListHeight: 280,
+    maxHeight: 448,
   });
   const [pickerOpen, setPickerOpen] = createSignal(false);
   const [remoteModalOpen, setRemoteModalOpen] = createSignal(false);
@@ -114,6 +114,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     const host = activeRemoteHost();
     return host ? `${host} · ${compact}` : compact;
   };
+  const triggerLabel = () => [t("workspace.title"), name(), activeRemoteHost()].filter(Boolean).join(" · ");
   const activeStatus = (): WorkspaceStatus | undefined =>
     active()?.status ?? (store.snapshot ? "running" : undefined);
   const busy = () => store.workspaceTransition || pendingActionId() !== null;
@@ -158,12 +159,13 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     const offsetLeft = drawerRect ? drawerRect.left : 0;
     const offsetTop = drawerRect ? drawerRect.top : 0;
     const containerWidth = drawer ? drawer.clientWidth : window.innerWidth;
-    const containerHeight = drawer ? drawer.clientHeight : window.innerHeight;
+    const visibleHeight = window.visualViewport?.height ?? window.innerHeight;
+    const containerHeight = drawer ? Math.min(drawer.clientHeight, visibleHeight) : visibleHeight;
     const anchor =
       triggerButton.closest<HTMLElement>("[data-workspace-anchor]") ?? triggerButton;
     const anchorRect = anchor.getBoundingClientRect();
     const margin = 8;
-    const gap = 6;
+    const gap = 8;
     const width = Math.min(316, containerWidth - margin * 2);
     const left = Math.max(
       margin,
@@ -171,10 +173,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     );
     const top = Math.max(
       margin,
-      Math.min(containerHeight - margin - 160, triggerRect.bottom - offsetTop + gap),
+      Math.min(containerHeight - margin - 256, triggerRect.bottom - offsetTop + gap),
     );
-    const maxListHeight = Math.max(120, Math.min(300, containerHeight - top - margin - 110));
-    setPanelStyle({ left, top, width, maxListHeight });
+    setPanelStyle({ left, top, width, maxHeight: containerHeight - top - margin });
     return true;
   }
 
@@ -391,6 +392,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     };
     reduced.addEventListener("change", onResize);
     window.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("resize", onResize);
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown, true);
     onCleanup(() => {
@@ -398,6 +400,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
       clearCloseTimer();
       reduced.removeEventListener("change", onResize);
       window.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("resize", onResize);
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown, true);
     });
@@ -458,20 +461,26 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
     const label = () => props.client.name || remoteHostLabel(props.client.url);
     const confirming = () => confirmAction()?.kind === "disconnect" && confirmAction()?.id === props.client.id;
     return (
-      <div class="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">
-        <div class="flex items-center gap-2">
-          <span class="min-w-0 flex-1 truncate font-medium" title={props.client.url}>{label()}</span>
+      <div class="px-2 py-1 text-meta text-[var(--text-secondary)]">
+        <div class="flex items-center gap-1">
+          <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            <span class="font-semibold">{label()}</span>
+            <Show when={props.client.name && props.client.name !== remoteHostLabel(props.client.url)}>
+              <span class="block font-mono text-[var(--text-muted)]">{remoteHostLabel(props.client.url)}</span>
+            </Show>
+          </span>
           <button type="button" disabled={busy()} onClick={() => void refreshClient(props.client.id)}
-            class="py-1 hover:text-[var(--text-primary)] disabled:opacity-40">{t("workspace.remote.sync")}</button>
+            class="min-h-[var(--control-height)] min-w-11 rounded-md px-2 enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40">{t("workspace.remote.sync")}</button>
           <button type="button" disabled={busy()} onClick={() => setConfirmAction({ id: props.client.id, kind: "disconnect" })}
-            class="py-1 hover:text-[var(--danger)] disabled:opacity-40">{t("workspace.remote.disconnect")}</button>
+            class="min-h-[var(--control-height)] rounded-md px-2 enabled:hover:bg-[var(--danger-soft)] enabled:hover:text-[var(--danger)] disabled:opacity-40">{t("workspace.remote.disconnect")}</button>
         </div>
         <Show when={confirming()}>
-          <div class="py-1 text-[var(--danger)]">{t("workspace.remote.disconnectConfirm")}</div>
-          <div class="flex justify-end gap-3">
-            <button type="button" disabled={busy()} onClick={() => setConfirmAction(null)}>{t("workspace.cancel")}</button>
+          <div class="py-2 text-ui text-[var(--danger)]">{t("workspace.remote.disconnectConfirm")}</div>
+          <div class="flex justify-end gap-2 text-ui">
+            <button type="button" disabled={busy()} onClick={() => setConfirmAction(null)}
+              class="min-h-[var(--control-height)] rounded-lg px-3 enabled:hover:bg-[var(--bg-surface-hover)] disabled:opacity-45">{t("workspace.cancel")}</button>
             <button type="button" disabled={busy()} onClick={() => void runConfirmedAction()}
-              class="py-1 text-[var(--danger)]">{t("workspace.remote.disconnect")}</button>
+              class="min-h-[var(--control-height)] rounded-lg bg-[var(--danger)] px-3 font-medium text-[var(--bg-canvas)] enabled:hover:opacity-90 disabled:opacity-45">{t("workspace.remote.disconnect")}</button>
           </div>
         </Show>
       </div>
@@ -512,23 +521,23 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
             type="button"
             onClick={(event) => setMenuOpen(!open(), event)}
             title={fullPath() || t("workspace.title")}
-            aria-label={t("workspace.title")}
+            aria-label={triggerLabel()}
             aria-expanded={open()}
             data-picker-active={mounted() ? "" : undefined}
             aria-haspopup="dialog"
-            class="press-scale flex w-full min-w-0 items-center gap-1.5 rounded-lg bg-[var(--bg-sidebar)] px-1.5 py-1 text-left transition hover:bg-[var(--bg-surface-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
+            class="press-scale flex min-h-11 w-full min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-[var(--bg-surface-hover)] aria-expanded:bg-[var(--bg-surface-hover)]"
           >
             <span
-              class={`h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(activeStatus())}`}
+              class={`size-2 shrink-0 rounded-full ${workspaceDotClass(activeStatus())}`}
               aria-hidden="true"
             />
             <span class="min-w-0 flex-1">
-              <span class="block truncate text-ui font-semibold leading-tight tracking-[-0.015em] text-[var(--text-primary)]">
+              <span class="block truncate text-sm font-semibold text-[var(--text-primary)]">
                 {name()}
               </span>
-              <Show when={shortPath()}>
+              <Show when={shortPath() && shortPath() !== name()}>
                 <span
-                  class="mt-0.5 block truncate font-mono text-[11px] leading-tight text-[var(--text-muted)]"
+                  class="block truncate font-mono text-meta text-[var(--text-muted)]"
                   title={fullPath()}
                 >
                   {shortPath()}
@@ -542,7 +551,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
               viewBox="0 0 16 16"
               fill="none"
               stroke="currentColor"
-              stroke-width="1.6"
+              stroke-width="1.5"
               class="picker-chevron h-3 w-3 shrink-0 text-[var(--text-muted)]"
             >
               <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 6 3.5 3.5L11.5 6" />
@@ -555,19 +564,19 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
           type="button"
           onClick={(event) => setMenuOpen(!open(), event)}
           title={fullPath() || t("workspace.title")}
-          aria-label={t("workspace.title")}
+          aria-label={triggerLabel()}
           aria-expanded={open()}
           data-picker-active={mounted() ? "" : undefined}
           aria-haspopup="dialog"
-          class="press-scale inline-flex h-11 max-w-[24vw] items-center gap-1 rounded-lg px-1 text-meta font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] sm:h-8 sm:max-w-[180px] sm:gap-1.5 sm:px-2"
+          class="press-scale inline-flex h-[var(--control-height)] min-w-11 max-w-[24vw] items-center gap-1 rounded-lg px-1 text-ui font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] aria-expanded:bg-[var(--bg-surface-hover)] sm:max-w-[180px] sm:gap-2 sm:px-2"
         >
           <span
-            class={`h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(activeStatus())}`}
+            class={`size-2 shrink-0 rounded-full ${workspaceDotClass(activeStatus())}`}
             aria-hidden="true"
           />
-          <Show when={active()?.remote_url}>
-            <span class="max-w-[55%] shrink-0 truncate rounded bg-[var(--accent-soft)] px-1 py-px font-mono text-[11px] text-[var(--accent)]">
-              {active()?.remote_client_name || "remote"}
+          <Show when={activeRemoteHost()}>
+            <span class="hidden max-w-[40%] shrink-0 truncate text-meta text-[var(--text-muted)] sm:block">
+              {activeRemoteHost()}
             </span>
           </Show>
           <span class="min-w-0 truncate">{name()}</span>
@@ -578,14 +587,14 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                 viewBox="0 0 16 16"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.6"
+                stroke-width="1.5"
                 class="picker-chevron h-3 w-3 shrink-0 text-[var(--text-muted)]"
               >
                 <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 6 3.5 3.5L11.5 6" />
               </svg>
             }
           >
-            <span class="h-2.5 w-2.5 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+            <span class="size-3 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
           </Show>
         </button>
       </Show>
@@ -606,22 +615,23 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                 left: `${panelStyle().left}px`,
                 top: `${panelStyle().top}px`,
                 width: `${panelStyle().width}px`,
+                "max-height": `${panelStyle().maxHeight}px`,
               }}
-              class="model-picker fixed z-30 rounded-xl border border-transparent [&[data-expanded=true]>.model-picker-surface]:border-[var(--border-strong)]"
+              class="model-picker fixed z-30 flex flex-col rounded-xl border border-transparent text-ui"
             >
             <div class="model-picker-surface" aria-hidden="true" />
 
             <Show when={showSearch()}>
               <div
                 data-picker-row
-                class="model-picker-detail flex items-center gap-2 border-b border-[var(--border-subtle)] px-2.5 py-2"
+                class="model-picker-detail mx-1 mt-1 flex shrink-0 items-center gap-2 rounded-lg bg-[var(--bg-input)] pl-2 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-[var(--accent-border)]"
               >
                 <svg
                   viewBox="0 0 16 16"
                   fill="none"
                   stroke="currentColor"
                   stroke-width="1.5"
-                  class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                  class="size-4 shrink-0 text-[var(--text-muted)]"
                 >
                   <circle cx="7.2" cy="7.2" r="4.2" />
                   <path stroke-linecap="round" d="m10.5 10.5 3 3" />
@@ -635,17 +645,18 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                     setActiveIndex(0);
                   }}
                   placeholder={t("workspace.searchPlaceholder")}
-                  class="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  aria-label={t("workspace.searchPlaceholder")}
+                  class="h-[var(--control-height)] min-w-0 flex-1 bg-transparent pr-2 text-base text-[var(--text-primary)] placeholder:text-ui placeholder:text-[var(--text-muted)] focus:outline-none lg:text-ui"
                 />
                 <Show when={query().length > 0}>
                   <button
                     type="button"
                     onClick={() => setQuery("")}
                     aria-label={t("sidebar.clearSearch")}
-                    class="rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    class="flex size-[var(--control-height)] shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-2"
                   >
-                    <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3">
-                      <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="size-4" aria-hidden="true">
+                      <path stroke-linecap="round" d="m4 4 8 8m0-8-8 8" />
                     </svg>
                   </button>
                 </Show>
@@ -655,10 +666,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
             <div
               ref={listRef}
               data-picker-list
-              style={{ "max-height": `${panelStyle().maxListHeight}px` }}
-              class="relative overflow-y-auto p-1.5"
+              class="relative min-h-0 max-h-72 overflow-y-auto overscroll-contain p-1"
             >
-              <div class="space-y-0.5">
+              <div>
                 <For each={filteredWorkspaces()}>
                   {(item, index) => {
                     const isActive = () => item.id === store.activeWorkspaceId;
@@ -675,9 +685,9 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                       index() === 0 || filteredWorkspaces()[index() - 1]?.remote_url !== item.remote_url;
                     return (
                       <div data-workspace-index={index()}>
-                        <Show when={firstInGroup() && store.remoteClients.length}>
+                        <Show when={firstInGroup() && (store.remoteClients.length > 0 || item.remote_url)}>
                           <Show when={store.remoteClients.find((client) => client.url === item.remote_url)}
-                            fallback={<div class="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">{t("workspace.local")}</div>}>
+                            fallback={<div class="truncate px-2 py-2 text-meta font-medium text-[var(--text-muted)]">{remoteHostLabel(item.remote_url) || t("workspace.local")}</div>}>
                             {(client) => <ClientHeader client={client()} />}
                           </Show>
                         </Show>
@@ -687,41 +697,37 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                             <div
                               data-picker-row
                               onPointerEnter={() => setActiveIndex(index())}
-                              class={`model-picker-detail group relative flex items-center gap-1 rounded-lg transition ${
+                              class={`model-picker-detail relative flex items-center rounded-lg ${
                                 isActive()
-                                  ? "bg-[var(--bg-surface-hover)]"
+                                  ? "bg-[var(--session-active-bg)]"
                                   : activeIndex() === index()
-                                    ? "bg-[var(--bg-surface-hover)]/70"
+                                    ? "bg-[var(--bg-surface-hover)]"
                                     : "hover:bg-[var(--bg-surface-hover)]"
                               }`}
                             >
                               <button
                                 type="button"
                                 data-workspace-select
+                                aria-current={isActive() ? "true" : undefined}
                                 onClick={() => void selectWorkspace(item)}
                                 disabled={busy() || isRowBusy()}
-                                class="flex min-w-0 flex-1 items-start gap-2 px-2 py-1.5 text-left disabled:cursor-not-allowed disabled:opacity-55"
+                                class="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-2 text-left focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-55"
                               >
                                 <span
-                                  class={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(item.status)}`}
+                                  class={`size-2 shrink-0 rounded-full ${workspaceDotClass(item.status)}`}
                                   title={statusLabel(item.status)}
                                 />
                                 <span class="min-w-0 flex-1">
-                                  <span class="flex items-center gap-1.5">
-                                    <span class="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
+                                  <span class="flex items-center gap-1">
+                                    <span class={`truncate text-ui text-[var(--text-primary)] ${isActive() ? "font-semibold" : "font-medium"}`}>
                                       {item.name}
                                     </span>
-                                    <Show when={item.remote_url}>
-                                      <span class="shrink-0 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1 py-px font-mono text-[9.5px] leading-tight text-[var(--accent)]">
-                                        {t("workspace.remoteBadge")}
-                                      </span>
-                                    </Show>
                                     <Show when={isActive()}>
                                       <svg
                                         viewBox="0 0 16 16"
                                         fill="none"
                                         stroke="currentColor"
-                                        stroke-width="2"
+                                        stroke-width="1.5"
                                         class="h-3 w-3 shrink-0 text-[var(--text-primary)]"
                                         aria-hidden="true"
                                       >
@@ -730,16 +736,14 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                     </Show>
                                   </span>
                                   <span
-                                    class="block truncate font-mono text-[10.5px] text-[var(--text-muted)]"
+                                    class="block truncate font-mono text-meta text-[var(--text-muted)]"
                                     title={item.remote_url ? `${item.remote_url} · ${item.path}` : item.path}
                                   >
-                                    {item.remote_url
-                                      ? `${remoteHostLabel(item.remote_url)} · ${compactWorkspacePath(item.path, 2)}`
-                                      : compactWorkspacePath(item.path, 3)}
+                                    {compactWorkspacePath(item.path, 3)}
                                   </span>
                                   <Show when={item.status === "failed" && item.error}>
                                     <span
-                                      class="mt-0.5 block truncate text-[10.5px] text-[var(--danger)]"
+                                      class="mt-1 block truncate text-meta text-[var(--danger)]"
                                       title={item.error ?? undefined}
                                     >
                                       {item.error}
@@ -748,10 +752,10 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                 </span>
                               </button>
 
-                              <div class="flex shrink-0 items-center gap-0.5 pr-1.5">
+                              <div class="flex shrink-0 items-center pr-1">
                                 <Show when={isRowBusy()}>
-                                  <span class="inline-flex items-center gap-1 px-1 font-mono text-[10px] text-[var(--text-muted)]">
-                                    <span class="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+                                  <span class="inline-flex items-center gap-1 px-1 text-meta text-[var(--text-secondary)]">
+                                    <span class="size-3 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
                                     <span>{statusLabel(item.status)}</span>
                                   </span>
                                 </Show>
@@ -765,14 +769,14 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                     disabled={busy()}
                                     title={t("workspace.restart")}
                                     aria-label={t("workspace.restart")}
-                                    class="press-scale flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
+                                    class="press-scale flex size-[var(--control-height)] items-center justify-center rounded-lg text-[var(--text-muted)] enabled:hover:bg-[var(--bg-surface)] enabled:hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                                   >
                                     <svg
                                       viewBox="0 0 16 16"
                                       fill="none"
                                       stroke="currentColor"
                                       stroke-width="1.5"
-                                      class="h-3.5 w-3.5"
+                                      class="size-4"
                                     >
                                       <path
                                         stroke-linecap="round"
@@ -797,12 +801,14 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                         ? t("workspace.disconnect")
                                         : t("workspace.stopWorker")
                                     }
-                                    class="press-scale flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] opacity-55 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
+                                    class="press-scale flex size-[var(--control-height)] items-center justify-center rounded-lg text-[var(--text-muted)] enabled:hover:bg-[var(--danger-soft)] enabled:hover:text-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-40"
                                   >
                                     <svg
                                       viewBox="0 0 16 16"
-                                      fill="currentColor"
-                                      class="h-3 w-3"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      stroke-width="1.5"
+                                      class="size-4"
                                     >
                                       <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
                                     </svg>
@@ -810,7 +816,7 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                 </Show>
 
                                 <Show when={!isRowBusy() && canRemove()}>
-                                  <span class="px-1 font-mono text-[10px] text-[var(--text-muted)]">
+                                  <span class="px-1 text-meta text-[var(--text-secondary)]">
                                     {statusLabel(item.status)}
                                   </span>
                                   <button
@@ -821,14 +827,14 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                     disabled={busy()}
                                     title={t("workspace.remove")}
                                     aria-label={t("workspace.remove")}
-                                    class="press-scale flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] opacity-65 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-30"
+                                    class="press-scale flex size-[var(--control-height)] items-center justify-center rounded-lg text-[var(--text-muted)] enabled:hover:bg-[var(--danger-soft)] enabled:hover:text-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-40"
                                   >
                                     <svg
                                       viewBox="0 0 16 16"
                                       fill="none"
                                       stroke="currentColor"
-                                      stroke-width="1.45"
-                                      class="h-3.5 w-3.5"
+                                      stroke-width="1.5"
+                                      class="size-4"
                                     >
                                       <path
                                         stroke-linecap="round"
@@ -842,32 +848,32 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                             </div>
                           }
                         >
-                          <div class="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-2">
+                          <div class="rounded-lg bg-[var(--danger-soft)] px-3 py-2">
                             <div
-                              class="truncate text-[12px] font-medium text-[var(--text-primary)]"
+                              class="text-ui font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere]"
                               title={item.name}
                             >
                               {item.name}
                             </div>
-                            <div
-                              class="truncate font-mono text-[10px] text-[var(--text-muted)]"
-                              title={item.path}
-                            >
-                              {compactWorkspacePath(item.path, 3)}
+                            <div class="font-mono text-meta text-[var(--text-secondary)] [overflow-wrap:anywhere]">
+                              <Show when={remoteHostLabel(item.remote_url)}>
+                                {(host) => <div>{host()}</div>}
+                              </Show>
+                              {item.path}
                             </div>
-                            <div class="mt-1 text-[11px] leading-snug text-[var(--danger)]">
+                            <div class="mt-2 text-ui text-[var(--danger)]">
                               {confirmKind() === "restart" ? t("workspace.remote.restartConfirm")
                                 : confirmKind() === "stop"
                                 ? item.remote_workspace_id ? t("workspace.remote.stopConfirm")
                                   : item.remote_url ? t("workspace.disconnectConfirm") : t("workspace.stopConfirm")
                                 : item.remote_workspace_id ? t("workspace.remote.removeConfirm") : t("workspace.removeConfirm")}
                             </div>
-                            <div class="mt-2 flex justify-end gap-1.5">
+                            <div class="mt-2 flex flex-wrap justify-end gap-2">
                               <button
                                 type="button"
                                 onClick={() => setConfirmAction(null)}
                                 disabled={pendingActionId() !== null}
-                                class="rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                                class="min-h-[var(--control-height)] rounded-lg px-3 text-ui text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-45"
                               >
                                 {t("workspace.cancel")}
                               </button>
@@ -875,10 +881,10 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                                 type="button"
                                 onClick={() => void runConfirmedAction()}
                                 disabled={pendingActionId() !== null}
-                                class="inline-flex items-center gap-1 rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-medium text-[var(--bg-canvas)] disabled:opacity-45"
+                                class="inline-flex min-h-[var(--control-height)] items-center gap-2 rounded-lg bg-[var(--danger)] px-3 text-ui font-medium text-[var(--bg-canvas)] enabled:hover:opacity-90 disabled:opacity-45"
                               >
                                 <Show when={pendingActionId() === item.id}>
-                                  <span class="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-white/35 border-t-white" />
+                                  <span class="size-3 animate-spin rounded-full border-[1.5px] border-current/35 border-t-current" />
                                 </Show>
                                 <span>
                                   {confirmKind() === "restart" ? t("workspace.restart")
@@ -899,13 +905,13 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
 
                 <For each={emptyClients()}>{(client) => <ClientHeader client={client} />}</For>
                 <Show when={store.workspaces.length === 0 && emptyClients().length === 0}>
-                  <div class="px-2.5 py-3 text-center text-[11.5px] text-[var(--text-muted)]">
+                  <div class="px-3 py-4 text-center text-ui text-[var(--text-muted)]">
                     {t("workspace.empty")}
                   </div>
                 </Show>
 
                 <Show when={store.workspaces.length > 0 && filteredWorkspaces().length === 0 && emptyClients().length === 0}>
-                  <div class="px-2.5 py-3 text-center text-[11.5px] text-[var(--text-muted)]">
+                  <div class="px-3 py-4 text-center text-ui text-[var(--text-muted)]">
                     {t("workspace.noMatches")}
                   </div>
                 </Show>
@@ -914,21 +920,21 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
 
             <div
               data-picker-row
-              class="model-picker-detail space-y-1.5 border-t border-[var(--border-subtle)] p-1.5"
+              class="model-picker-detail shrink-0 border-t border-[var(--border-subtle)] p-1"
             >
               <button
                 ref={openDirectoryButton}
                 type="button"
                 onClick={openPicker}
                 disabled={busy()}
-                class="press-scale flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                class="press-scale flex min-h-[var(--control-height)] w-full items-center gap-2 rounded-lg px-2 py-2 text-ui font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <svg
                   viewBox="0 0 16 16"
                   fill="none"
                   stroke="currentColor"
-                  stroke-width="1.6"
-                  class="h-3.5 w-3.5"
+                  stroke-width="1.5"
+                  class="size-4"
                 >
                   <path stroke-linecap="round" d="M8 3.5v9M3.5 8h9" />
                 </svg>
@@ -938,14 +944,14 @@ export function WorkspaceSwitcher(props: WorkspaceSwitcherProps) {
                 type="button"
                 onClick={openRemoteModal}
                 disabled={busy()}
-                class="press-scale flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-transparent px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+                class="press-scale flex min-h-[var(--control-height)] w-full items-center gap-2 rounded-lg px-2 py-2 text-ui text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <svg
                   viewBox="0 0 16 16"
                   fill="none"
                   stroke="currentColor"
-                  stroke-width="1.45"
-                  class="h-3.5 w-3.5"
+                  stroke-width="1.5"
+                  class="size-4"
                 >
                   <circle cx="8" cy="8" r="5.5" />
                   <path stroke-linecap="round" d="M2.8 8h10.4M8 2.5c1.7 1.6 1.7 9.4 0 11M8 2.5c-1.7 1.6-1.7 9.4 0 11" />

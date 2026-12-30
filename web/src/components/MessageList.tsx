@@ -42,7 +42,8 @@ function CopyButton(props: { text: string }) {
       type="button"
       onClick={copy}
       title={t("messages.copyMessage")}
-      class={`press-scale inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-meta transition ${
+      aria-label={copied() ? t("messages.copied") : t("messages.copyMessage")}
+      class={`press-scale inline-flex items-center justify-center rounded-md p-1 text-meta transition ${
         copied()
           ? "text-[var(--ok)]"
           : "text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
@@ -51,17 +52,16 @@ function CopyButton(props: { text: string }) {
       <Show
         when={copied()}
         fallback={
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="size-4">
             <rect x="5.2" y="5.2" width="8.3" height="8.3" rx="1.6" />
             <path stroke-linecap="round" d="M3.5 10.8H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6.3A1.5 1.5 0 0 1 10.8 3v.5" />
           </svg>
         }
       >
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-3.5 w-3.5">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="size-4">
           <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
         </svg>
       </Show>
-      <span>{copied() ? t("messages.copied") : t("messages.copy")}</span>
     </button>
   );
 }
@@ -80,7 +80,7 @@ function markStreamKeySeen(key?: string | null) {
 function AssistantHeading() {
   return (
     <div class="assistant-heading">
-      <img src="/icon.svg" alt="" width="22" height="22" />
+      <img src="/icon.svg" alt="" width="20" height="20" />
       letcode
     </div>
   );
@@ -120,9 +120,9 @@ function MessageRow(props: {
           when={props.message.role !== "summary"}
           fallback={
         <div
-          class="anim-fade-up rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--text-secondary)]"
+          class="anim-fade-up border-y border-[var(--border-subtle)] py-3 text-meta text-[var(--text-secondary)]"
         >
-          <div class="mb-1.5 text-meta font-medium text-[var(--text-muted)]">
+          <div class="mb-2 text-meta font-medium text-[var(--text-muted)]">
             {t("messages.contextSummary")}
           </div>
           <MarkdownBlock content={props.message.text ?? ""} />
@@ -184,12 +184,12 @@ function MessageRow(props: {
           >
             {(content) => (
               <div class="user-bubble text-body text-[var(--text-primary)]">
-                <div class="min-w-0 space-y-1.5">
+                <div class="min-w-0 space-y-2">
                   <Show when={props.message.selected_skills?.length}>
-                    <div class="flex flex-wrap gap-1.5">
+                    <div class="flex flex-wrap gap-2">
                       <For each={props.message.selected_skills}>
                         {(name) => (
-                          <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-meta text-[var(--text-secondary)]">
+                          <span class="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-meta text-[var(--text-secondary)]">
                             [Skill: {name}]
                           </span>
                         )}
@@ -197,13 +197,13 @@ function MessageRow(props: {
                     </div>
                   </Show>
                   <Show when={attachments().length > 0}>
-                    <div class="flex flex-wrap gap-1.5">
+                    <div class="flex flex-wrap gap-2">
                       <For each={attachments()}>
                         {(att) => (
                           <Show
                             when={att.mime.startsWith("image/") && attachmentUrl(att).length > 0}
                             fallback={
-                              <span class="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-meta text-[var(--text-secondary)]">
+                              <span class="inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-meta text-[var(--text-secondary)]">
                                 <Show
                                   when={att.mime.startsWith("audio/")}
                                   fallback={
@@ -268,7 +268,7 @@ function MessageRow(props: {
                   <img
                     src={url()}
                     alt=""
-                    class="max-h-full max-w-full rounded-lg object-contain shadow-2xl"
+                    class="max-h-full max-w-full rounded-lg object-contain shadow-[var(--shadow-elevated)]"
                     onClick={(event) => event.stopPropagation()}
                   />
                 </div>
@@ -521,13 +521,13 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
         onScroll={handleScroll}
         onWheel={stopProgrammaticScroll}
         onTouchStart={stopProgrammaticScroll}
-        class="h-full overflow-y-auto overscroll-y-contain px-3.5 pb-4 pt-6 sm:px-6 sm:pt-8"
+        class="h-full overflow-y-auto overscroll-y-contain px-4 pb-4 pt-6 sm:px-6 sm:pt-8"
       >
         <div class="thread mx-auto max-w-thread" data-process-mode={processMode()}>
           <Show when={showSkeleton()}>
-            <div class="space-y-5" aria-hidden="true">
+            <div class="space-y-4" aria-hidden="true">
               <div class="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]" />
-              <div class="space-y-2.5">
+              <div class="space-y-3">
                 <div class="h-3 w-11/12 rounded bg-[var(--bg-surface)]" />
                 <div class="h-3 w-4/5 rounded bg-[var(--bg-surface)]" />
                 <div class="h-3 w-2/3 rounded bg-[var(--bg-surface)]" />
@@ -541,7 +541,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
                 type="button"
                 disabled={store.loadingEarlier}
                 onClick={() => void handleLoadEarlier()}
-                class="press-scale rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                class="press-scale min-h-[var(--control-height)] rounded-lg px-3 py-2 text-meta font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
               >
                 {store.loadingEarlier
                   ? t("messages.loading")
@@ -576,9 +576,9 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
           </For>
 
           <Show when={activeTurn()?.timing || showWaitingIndicator()}>
-            <div class="flex items-center gap-2.5 py-1 text-xs">
+            <div class="flex items-center gap-2 py-1 text-meta">
               <Show when={showWaitingIndicator() && activeTurn()?.timing?.waiting_since_ms == null}>
-                <span class="tui-scanner inline-flex items-center gap-[2px]" aria-hidden="true">
+                <span class="tui-scanner inline-flex items-center gap-1" aria-hidden="true">
                   <span class="tui-scanner-cell" style={{ "--i": "0" }} />
                   <span class="tui-scanner-cell" style={{ "--i": "1" }} />
                   <span class="tui-scanner-cell" style={{ "--i": "2" }} />
@@ -595,9 +595,9 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
           </Show>
 
           <Show when={store.compactionPreview !== null}>
-            <div class="anim-fade-up rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 text-xs">
-              <div class="mb-1.5 flex items-center gap-2 font-mono text-meta text-[var(--text-secondary)]">
-                <span class="tui-scanner inline-flex items-center gap-[2px]" aria-hidden="true">
+            <div class="anim-fade-up rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 text-meta">
+              <div class="mb-2 flex items-center gap-2 font-mono text-meta text-[var(--text-secondary)]">
+                <span class="tui-scanner inline-flex items-center gap-1" aria-hidden="true">
                   <span class="tui-scanner-cell" style={{ "--i": "0" }} />
                   <span class="tui-scanner-cell" style={{ "--i": "1" }} />
                   <span class="tui-scanner-cell" style={{ "--i": "2" }} />
@@ -622,7 +622,7 @@ export function MessageList(props: { onInspectSubagent?: (id: string) => void })
           type="button"
           onClick={scrollToBottom}
           aria-label={t("messages.scrollBottom")}
-          class={`${scrollButton.closing() ? "list-item-leaving" : "anim-popover"} press-scale absolute bottom-4 right-5 flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-[var(--shadow-popover)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]`}
+          class={`${scrollButton.closing() ? "list-item-leaving" : "anim-popover"} press-scale absolute bottom-4 right-4 flex size-[var(--control-height)] items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-[var(--shadow-popover)] hover:border-[var(--accent-border)] hover:text-[var(--text-primary)]`}
         >
           <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
             <path

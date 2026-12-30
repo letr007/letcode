@@ -112,7 +112,7 @@ export function TurnTime(props: {
           aria-describedby={anchor() ? id : undefined}
           onClick={() => { hide(); props.onToggle?.(); }}
         >
-          <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5" aria-hidden="true">
+          <svg viewBox="0 0 16 16" fill="currentColor" class="size-4" aria-hidden="true">
             <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
           </svg>
           {label()}
@@ -132,7 +132,7 @@ export function TurnTime(props: {
         }}
       >
         <Show when={props.onToggle || props.quiet} fallback={label()}>
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-3.5 w-3.5" aria-hidden="true">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="size-4" aria-hidden="true">
             <circle cx="8" cy="8" r="6" />
             <path stroke-linecap="round" stroke-linejoin="round" d="M8 4.5V8l2.5 1.5" />
           </svg>

@@ -28,25 +28,12 @@ import { groupReviewerTimeline } from "./reviewerCards";
 import { ToolList } from "./ToolCard";
 import { HistoryTime, TaskTime, TurnTime } from "./TimingLabel";
 import { waitingKind } from "./timing";
+import { TaskStatus } from "./TaskStatus";
 
 interface SubagentDrawerProps {
   open: boolean;
   initialChildId?: string | null;
   onClose: () => void;
-}
-
-function statusBadgeStyle(status: string): string {
-  const lower = status.toLowerCase();
-  if (lower === "running" || lower === "in_progress") {
-    return "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]";
-  }
-  if (lower === "completed" || lower === "done" || lower === "success") {
-    return "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]";
-  }
-  if (lower === "failed" || lower === "error") {
-    return "border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)]";
-  }
-  return "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]";
 }
 
 function isRunningStatus(status: string): boolean {
@@ -110,7 +97,7 @@ function ChildMessageItem(props: {
         <Show
           when={isUser()}
           fallback={
-        <div class="space-y-2.5">
+        <div class="space-y-3">
           <MessageReasoning text={props.message.reasoning} compactTitle={props.compactTitle} />
 
           <Show
@@ -120,7 +107,7 @@ function ChildMessageItem(props: {
                 when={reviewDecision()}
                 fallback={
                   <Show when={props.message.text.trim().length > 0}>
-                    <div class="text-[13.5px] leading-relaxed text-[var(--text-primary)]">
+                    <div class="text-body text-[var(--text-prose)]">
                       <MarkdownBlock content={props.message.text} />
                     </div>
                   </Show>
@@ -146,10 +133,10 @@ function ChildMessageItem(props: {
           onClick={togglePrompt}
           class="flex w-full items-center justify-between gap-2 text-left text-meta font-medium text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
         >
-          <span class="font-mono uppercase tracking-wider text-[10.5px] text-[var(--text-muted)]">
+          <span class="text-ui font-medium text-[var(--text-secondary)]">
             {t("subagents.prompt")}
           </span>
-          <span class="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
+          <span class="inline-flex items-center gap-1 text-meta text-[var(--text-muted)]">
             <span>{promptExpanded() ? t("subagents.collapse") : t("subagents.expand")}</span>
             <svg
               viewBox="0 0 16 16"
@@ -162,7 +149,7 @@ function ChildMessageItem(props: {
         </button>
         <div
           ref={promptBodyRef}
-          class={`mt-1.5 whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-[var(--text-secondary)] ${
+          class={`mt-2 whitespace-pre-wrap break-words font-mono text-meta leading-5 text-[var(--text-secondary)] ${
             promptExpanded() ? "" : "line-clamp-3"
           }`}
         >
@@ -395,17 +382,17 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
           ref={modalRef}
           class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[86dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:h-[80dvh] sm:rounded-2xl`}
         >
-          <div class="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
-            <div class="flex min-w-0 items-center gap-2.5">
+          <div class="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3">
+            <div class="flex min-w-0 items-center gap-2">
               <Show when={navStack().length > 0}>
                 <button
                   type="button"
                   onClick={goBackChild}
                   aria-label={t("subagents.back")}
                   title={t("subagents.back")}
-                  class="press-scale flex size-11 sm:size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                  class="press-scale flex size-[var(--control-height)] shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                 >
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-3.5 w-3.5">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="size-4">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M10 3.5 5.5 8 10 12.5" />
                   </svg>
                 </button>
@@ -413,28 +400,28 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
               <h2 class="text-body font-semibold text-[var(--text-primary)]">
                 {t("subagents.title")}
               </h2>
-              <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+              <span class="text-meta tabular-nums text-[var(--text-muted)]">
                 {children().length}
               </span>
             </div>
-            <div class="flex items-center gap-1.5">
+            <div class="flex items-center gap-2">
               <Show when={selectedChild()}>
                 {(child) => (
                   <button
                     type="button"
                     onClick={() => void loadChild(child().child_session_id, false)}
-                    class="press-scale inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-meta text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                    class="press-scale inline-flex min-h-[var(--control-height)] min-w-[var(--control-height)] items-center justify-center gap-2 rounded-lg px-2 py-1 text-meta text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                   >
                     <svg
                       viewBox="0 0 16 16"
                       fill="none"
                       stroke="currentColor"
-                      stroke-width="1.6"
+                      stroke-width="1.5"
                       class={`h-3 w-3 ${loading() ? "animate-spin" : ""}`}
                     >
                       <path stroke-linecap="round" stroke-linejoin="round" d="M13 8a5 5 0 1 1-1.35-3.42M13 3.2v2.4h-2.4" />
                     </svg>
-                    <span>{t("subagents.refresh")}</span>
+                    <span class="max-sm:sr-only">{t("subagents.refresh")}</span>
                   </button>
                 )}
               </Show>
@@ -442,9 +429,9 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                 type="button"
                 onClick={() => props.onClose()}
                 aria-label={t("settings.close")}
-                class="press-scale flex size-11 sm:size-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="press-scale flex size-[var(--control-height)] items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
               >
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4">
                   <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
                 </svg>
               </button>
@@ -454,7 +441,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
           <Show
             when={children().length > 0}
             fallback={
-              <div class="flex flex-1 items-center justify-center p-8 text-center text-[13px] text-[var(--text-muted)]">
+              <div class="flex flex-1 items-center justify-center p-8 text-center text-ui text-[var(--text-muted)]">
                 {t("subagents.empty")}
               </div>
             }
@@ -477,39 +464,36 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                       <button
                         type="button"
                         data-nav-key={child.child_session_id}
+                        aria-current={active() ? "true" : undefined}
                         onClick={() => {
                           setNavStack([]);
                           setSelectedId(child.child_session_id);
                         }}
-                        class={`press-scale relative z-10 shrink-0 rounded-lg border px-2.5 py-2 text-left transition sm:w-full ${
+                        class={`press-scale relative z-10 min-h-[var(--control-height)] max-w-full shrink-0 rounded-lg border px-3 py-2 text-left transition sm:w-full ${
                           active()
                             ? "border-transparent text-[var(--text-primary)]"
                             : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                         }`}
                       >
                         <div class="flex items-center justify-between gap-2">
-                          <span class="truncate font-mono text-[12px] font-medium">
+                          <span class="truncate font-mono text-meta font-medium">
                             {child.agent_name}
                             <Show when={child.pool_ordinal > 0}>
                               <span class="text-[var(--text-muted)]">#{child.pool_ordinal}</span>
                             </Show>
                           </span>
-                          <span
-                            class={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[9.5px] uppercase transition-colors ${statusBadgeStyle(
-                              child.status,
-                            )}`}
-                          >
+                          <span class="inline-flex shrink-0 items-center gap-1">
                             <Show when={isRunningStatus(child.status)}>
-                              <span class="h-2 w-2 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                              <span class="size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent motion-reduce:animate-none" />
                             </Show>
-                            <span>{child.status}</span>
+                            <TaskStatus status={child.status} />
                           </span>
                         </div>
                         <Show when={isRunningStatus(child.status)}>
                           <TaskTime start={store.snapshot?.tasks.find((task) => task.child_session_id === child.child_session_id)?.started_at_ms} />
                         </Show>
                         <Show when={child.summary}>
-                          <div class="mt-1 line-clamp-2 text-[11px] leading-snug text-[var(--text-muted)]">
+                          <div class="mt-1 line-clamp-2 text-meta leading-4 text-[var(--text-muted)]">
                             {child.summary}
                           </div>
                         </Show>
@@ -519,10 +503,10 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                 </For>
               </nav>
 
-              <div ref={bindContent} onScroll={handleContentScroll} class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div ref={bindContent} onScroll={handleContentScroll} class="min-h-0 flex-1 overflow-y-auto px-4 py-4">
                 <Show when={error()}>
                   {(err) => (
-                    <div class="anim-inline-in mb-3 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]">
+                    <div class="anim-inline-in mb-3 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-meta text-[var(--danger)]">
                       {err()}
                     </div>
                   )}
@@ -531,7 +515,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                 <Show
                   when={!loading() || hasContent()}
                   fallback={
-                    <div class="py-10 text-center text-xs text-[var(--text-muted)]">
+                    <div class="py-8 text-center text-meta text-[var(--text-muted)]">
                       {t("messages.loading")}
                     </div>
                   }
@@ -635,7 +619,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                             hasTurnTiming={!!content.timing}
                           />
                           <Show when={step.assistant_text.trim().length > 0}>
-                            <div class="text-[13.5px] leading-relaxed text-[var(--text-primary)]">
+                            <div class="text-body text-[var(--text-prose)]">
                               <MarkdownBlock
                                 content={step.assistant_text}
                                 streaming={
@@ -656,7 +640,7 @@ export function SubagentDrawer(props: SubagentDrawerProps) {
                       {(timing) => <TurnTime timing={timing()} waitKind={waitingKind(store.snapshot, selectedChildId())} />}
                     </Show>
                     <Show when={!loading() && !hasContent() && !content.timing}>
-                      <div class="py-10 text-center text-xs text-[var(--text-muted)]">
+                      <div class="py-8 text-center text-meta text-[var(--text-muted)]">
                         {t("subagents.noActivity")}
                       </div>
                     </Show>

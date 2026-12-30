@@ -247,6 +247,14 @@ function formatCtx(tokens?: number | null): string {
   return `${Math.round(tokens / 1000)}K`;
 }
 
+function DismissIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
+      <path stroke-linecap="round" d="m4 4 8 8m0-8-8 8" />
+    </svg>
+  );
+}
+
 export function Composer(props: ComposerProps) {
   const draftKey = createMemo(() =>
     composerDraftKey(
@@ -324,6 +332,11 @@ export function Composer(props: ComposerProps) {
     resetModelFilter = false;
   }
 
+  function pickerRoom(anchorTop: number) {
+    const stageTop = rootRef?.closest(".session-stage")?.getBoundingClientRect().top ?? 0;
+    return `${Math.max(0, anchorTop - stageTop - 16)}px`;
+  }
+
   function positionPicker(panel: HTMLElement, trigger: HTMLElement) {
     const parent = panel.offsetParent;
     if (!(parent instanceof HTMLElement)) return;
@@ -332,6 +345,7 @@ export function Composer(props: ComposerProps) {
     const left = Math.max(0, Math.min(anchor.left - bounds.left - parent.clientLeft, parent.clientWidth - panel.offsetWidth));
     panel.style.left = `${left}px`;
     panel.style.bottom = `${bounds.bottom - anchor.top + 8}px`;
+    panel.style.setProperty("--picker-room", pickerRoom(anchor.top));
   }
 
   function applyPickerGeometry(
@@ -350,7 +364,9 @@ export function Composer(props: ComposerProps) {
     }
     positionPicker(panel, trigger);
     if (open && keyboard && kind !== "model") {
-      (panel.querySelector<HTMLElement>('button[aria-pressed="true"]') ?? panel.querySelector('button'))?.focus({ preventScroll: true });
+      const option = panel.querySelector<HTMLElement>('button[aria-pressed="true"]') ?? panel.querySelector('button');
+      option?.focus({ preventScroll: true });
+      option?.scrollIntoView({ block: "nearest" });
     }
     const duration = pickerDuration(open, keyboard, touch);
     if (!setPickerMotion(panel, trigger, duration, open)) {
@@ -405,7 +421,7 @@ export function Composer(props: ComposerProps) {
     }
   }
 
-  function highlightSlashRow(index: number) {
+  function highlightSlashRow(index: number, reveal = false) {
     if (!slashScroll || !slashHighlight) return;
     const row = slashScroll.querySelector<HTMLElement>(`[data-slash-index="${index}"]`);
     if (!row) return;
@@ -416,6 +432,10 @@ export function Composer(props: ComposerProps) {
     marker.style.height = `${rect.height}px`;
     marker.style.transform = `translate(${rect.left - list.left}px, ${rect.top - list.top + slashScroll.scrollTop}px)`;
     marker.hidden = false;
+    if (reveal) {
+      if (rect.top < list.top) slashScroll.scrollTop -= list.top - rect.top;
+      else if (rect.bottom > list.bottom) slashScroll.scrollTop += rect.bottom - list.bottom;
+    }
   }
 
   function highlightModel(row: HTMLButtonElement) {
@@ -592,7 +612,7 @@ export function Composer(props: ComposerProps) {
     const index = slashIndex();
     const rows = slashRows();
     if (!slashMounted() || rows.length === 0) return;
-    requestAnimationFrame(() => highlightSlashRow(index % rows.length));
+    requestAnimationFrame(() => highlightSlashRow(index % rows.length, true));
   });
 
   createEffect(
@@ -605,8 +625,9 @@ export function Composer(props: ComposerProps) {
           setSlashRows(matchingSlashCommands());
           setSlashMounted(true);
           queueMicrotask(() => {
-            if (change !== slashChange || !slashPanel || !textareaRef || !showSlashMenu()) return;
+            if (change !== slashChange || !slashPanel || !textareaRef || !rootRef || !showSlashMenu()) return;
             const from = textareaRef.getBoundingClientRect();
+            slashPanel.style.setProperty("--picker-room", pickerRoom(rootRef.getBoundingClientRect().top));
             const to = slashPanel.getBoundingClientRect();
             if (!from.width || !from.height || !to.width || !to.height) {
               slashPanel.dataset.expanded = "true";
@@ -659,6 +680,9 @@ export function Composer(props: ComposerProps) {
       }
     };
     const settleModel = () => {
+      if (slashPanel?.isConnected && rootRef) {
+        slashPanel.style.setProperty("--picker-room", pickerRoom(rootRef.getBoundingClientRect().top));
+      }
       const kind = mountedPopover();
       const panel = kind
         ? rootRef?.querySelector<HTMLElement>(`[data-picker="${kind}"]`)
@@ -672,6 +696,7 @@ export function Composer(props: ComposerProps) {
       }
     };
     window.addEventListener("resize", settleModel);
+    window.visualViewport?.addEventListener("resize", settleModel);
     document.addEventListener("pointerdown", onDocPointerDown);
     document.addEventListener("keydown", onDocKeyDown);
     onCleanup(() => {
@@ -679,6 +704,7 @@ export function Composer(props: ComposerProps) {
       clearUndoState();
       ++popoverChange;
       window.removeEventListener("resize", settleModel);
+      window.visualViewport?.removeEventListener("resize", settleModel);
       document.removeEventListener("pointerdown", onDocPointerDown);
       document.removeEventListener("keydown", onDocKeyDown);
     });
@@ -727,7 +753,7 @@ export function Composer(props: ComposerProps) {
       return;
     }
     textareaRef.style.height = "auto";
-    textareaRef.style.height = `${Math.min(textareaRef.scrollHeight, 180)}px`;
+    textareaRef.style.height = `${textareaRef.scrollHeight}px`;
   }
 
   function currentComposerSnapshot(): ComposerSnapshot {
@@ -1244,9 +1270,9 @@ export function Composer(props: ComposerProps) {
   }
 
   return (
-    <div ref={rootRef} class="composer relative">
-      <div class="relative space-y-2">
-        <div class="max-h-36 space-y-1 overflow-y-auto empty:hidden" aria-live="polite">
+    <div ref={rootRef} class="composer relative shrink-0">
+      <div class="relative flex flex-col gap-2">
+        <div class="max-h-[min(9rem,24cqh)] space-y-1 overflow-y-auto empty:hidden" aria-live="polite">
           <For each={unsentMessages()}>
             {(entry) => {
               const message = entry.message;
@@ -1254,13 +1280,13 @@ export function Composer(props: ComposerProps) {
                 ? message.text ?? message.original
                 : message.text.trim() || message.skills.join(", ") || message.attachments.map((file) => file.label).join(", ");
               return (
-                <div class="flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-sidebar)] px-3 py-2 text-xs">
+                <div class="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-sidebar)] px-3 py-2 text-ui">
                   <div class="min-w-0 flex-1">
                     <div class="truncate text-[var(--text-primary)]">{label || t("composer.unsent")}</div>
-                    <div class="text-[var(--text-secondary)]">{entry.reason}</div>
+                    <div class="text-meta text-[var(--text-secondary)] [overflow-wrap:anywhere]">{entry.reason}</div>
                   </div>
                   <button
-                    class="shrink-0 rounded px-2 py-1 font-medium hover:bg-[var(--bg-surface-hover)] disabled:opacity-40"
+                    class="shrink-0 rounded-lg px-2 py-1 font-medium enabled:hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
                     disabled={!!store.sessionTransition || uploading() || (message.kind === "retry"
                       ? !isIdle() || !!store.messageActionPending
                       : !hasComposerInput(message.text, message.attachments, message.skills))}
@@ -1273,8 +1299,10 @@ export function Composer(props: ComposerProps) {
                     type="button"
                     aria-label={t("composer.discardUnsent")}
                     onClick={() => discardUnsent(entry)}
-                    class="shrink-0 rounded px-1 text-base text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                  >×</button>
+                    class="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                  >
+                    <DismissIcon />
+                  </button>
                 </div>
               );
             }}
@@ -1282,17 +1310,15 @@ export function Composer(props: ComposerProps) {
         </div>
         <Show when={uploadError()}>
           {(err) => (
-            <div class="anim-fade-up flex items-center justify-between gap-2 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1.5 text-xs text-[var(--danger)]">
-              <span class="min-w-0 flex-1">{err()}</span>
+            <div role="alert" class="anim-fade-up flex max-h-[min(9rem,24cqh)] items-start justify-between gap-2 overflow-y-auto rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1 text-ui text-[var(--danger)]">
+              <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{err()}</span>
               <button
                 type="button"
                 onClick={() => setUploadError(null)}
                 aria-label={t("app.dismiss")}
-                class="inline-flex shrink-0 items-center justify-center rounded p-0.5 text-[var(--danger)] opacity-75 transition hover:opacity-100"
+                class="grid h-8 w-8 shrink-0 place-items-center rounded-lg hover:bg-[var(--danger-soft)]"
               >
-                <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5">
-                  <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
-                </svg>
+                <DismissIcon />
               </button>
             </div>
           )}
@@ -1302,6 +1328,7 @@ export function Composer(props: ComposerProps) {
           <div
             ref={slashPanel}
             data-picker="slash"
+            inert={!showSlashMenu()}
             data-expanded="false"
             data-instant=""
             class="model-picker absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-2xl border border-transparent"
@@ -1309,7 +1336,7 @@ export function Composer(props: ComposerProps) {
             <div class="model-picker-surface" aria-hidden="true" />
             <div
               ref={slashScroll}
-              class="relative max-h-72 overflow-y-auto p-1.5"
+              class="relative max-h-[min(18rem,calc(var(--picker-room)-2px),calc(var(--viewport-height)*0.4))] overflow-y-auto overscroll-contain p-2"
               onPointerLeave={() => {
                 if (slashHighlight) slashHighlight.hidden = true;
               }}
@@ -1335,16 +1362,16 @@ export function Composer(props: ComposerProps) {
                       highlightSlashRow(idx());
                     }}
                     onClick={() => executeSlashCommand(cmd)}
-                    class={`model-picker-detail relative flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                    class={`model-picker-detail relative flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-ui disabled:opacity-50 ${
                       selected()
                         ? "text-[var(--text-primary)]"
                         : "text-[var(--text-secondary)]"
                     }`}
                   >
-                    <span class="font-mono font-semibold text-[var(--accent)]">
+                    <span class="shrink-0 font-mono font-medium text-[var(--accent)]">
                       {cmd.name}
                     </span>
-                    <span class="truncate text-[var(--text-muted)]">
+                    <span class="truncate text-meta text-[var(--text-secondary)]" title={t(cmd.descKey)}>
                       {t(cmd.descKey)}
                     </span>
                   </button>
@@ -1364,10 +1391,10 @@ export function Composer(props: ComposerProps) {
               data-picker="model"
               data-expanded="false"
               data-instant=""
-              class="model-picker absolute bottom-[52px] z-30 w-[320px] max-w-[calc(100vw-2rem)] rounded-2xl border border-transparent"
+              class="model-picker absolute z-30 flex max-h-[var(--picker-room)] w-80 max-w-full flex-col rounded-2xl border border-transparent"
             >
               <div class="model-picker-surface" aria-hidden="true" />
-              <div class="model-picker-detail relative border-b border-[var(--border-subtle)] p-2">
+              <div class="model-picker-detail relative shrink-0 border-b border-[var(--border-subtle)] p-2">
                 <input
                   type="text"
                   ref={modelSearch}
@@ -1376,25 +1403,26 @@ export function Composer(props: ComposerProps) {
                     if (modelHighlight) modelHighlight.hidden = true;
                     setModelFilter(e.currentTarget.value);
                   }}
+                  aria-label={t("composer.modelSearch")}
                   placeholder={t("composer.modelSearch")}
-                  class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-ui text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
+                  class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-ui text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none"
                 />
               </div>
-              <div ref={modelList} data-picker-list class="relative max-h-72 overflow-y-auto rounded-b-[inherit] p-1.5" onPointerLeave={() => { if (modelHighlight) modelHighlight.hidden = true; }}>
+              <div ref={modelList} data-picker-list class="relative max-h-72 min-h-0 overflow-y-auto overscroll-contain rounded-b-[inherit] p-2" onPointerLeave={() => { if (modelHighlight) modelHighlight.hidden = true; }}>
                 <div ref={modelHighlight} hidden aria-hidden="true" class="model-picker-highlight pointer-events-none absolute left-0 top-0 rounded-xl bg-[var(--bg-surface-hover)]" />
                 <div ref={animateParentHeight}>
                 <Show
                   when={groupedModels().length > 0}
                   fallback={
-                    <div class="model-picker-detail px-3 py-4 text-center text-xs text-[var(--text-muted)]">
+                    <div class="model-picker-detail px-3 py-4 text-center text-ui text-[var(--text-muted)]">
                       {t("composer.noModels")}
                     </div>
                   }
                 >
                   <For each={groupedModels()}>
                     {(group) => (
-                      <div class="mb-1.5 last:mb-0">
-                        <div class="model-picker-detail px-2.5 py-1 text-meta font-medium text-[var(--text-muted)]">
+                      <div class="mb-2 last:mb-0">
+                        <div class="model-picker-detail px-3 py-1 text-meta [overflow-wrap:anywhere] font-medium text-[var(--text-muted)]">
                           {providerDisplayName(group.provider)}
                         </div>
                         <For each={group.items}>
@@ -1405,6 +1433,8 @@ export function Composer(props: ComposerProps) {
                                 type="button"
                                 data-model-option
                                 data-picker-row
+                                aria-pressed={active()}
+                                title={`${model.label} · ${model.id}`}
                                 onPointerMove={(e) => highlightModel(e.currentTarget)}
                                 onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) highlightModel(e.currentTarget); }}
                                 onBlur={() => { if (modelHighlight) modelHighlight.hidden = true; }}
@@ -1413,28 +1443,28 @@ export function Composer(props: ComposerProps) {
                                   void patchSettings({ model_id: model.id });
                                   setPickerOpen("model", false, e, true);
                                 }}
-                                class={`model-picker-detail relative flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-ui ${
+                                class={`model-picker-detail relative flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-ui ${
                                   active()
                                     ? "text-[var(--text-primary)]"
                                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                 }`}
                               >
                                 <div class="min-w-0">
-                                  <div class="truncate font-medium text-[var(--text-primary)]">
+                                  <div class="font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">
                                     {model.label}
                                   </div>
-                                  <div class="truncate font-mono text-meta text-[var(--text-muted)]">
+                                  <div class="font-mono text-meta text-[var(--text-muted)] [overflow-wrap:anywhere]">
                                     {model.id}
                                   </div>
                                 </div>
-                                <div class="flex shrink-0 items-center gap-1.5">
+                                <div class="flex shrink-0 items-center gap-2">
                                   <Show when={model.context_window_tokens}>
                                     <span class="font-mono text-meta text-[var(--text-muted)]">
                                       {formatCtx(model.context_window_tokens)}
                                     </span>
                                   </Show>
                                   <Show when={active()}>
-                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="h-3.5 w-3.5 text-[var(--accent)]">
+                                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" class="h-4 w-4 text-[var(--accent)]">
                                       <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
                                     </svg>
                                   </Show>
@@ -1461,40 +1491,42 @@ export function Composer(props: ComposerProps) {
             data-picker="reasoning"
             data-expanded="false"
             data-instant=""
-            class="model-picker absolute z-30 w-48 max-w-full rounded-2xl border border-transparent p-1"
+            class="model-picker absolute z-30 w-48 max-w-full rounded-xl border border-transparent"
           >
             <div class="model-picker-surface" aria-hidden="true" />
-            <div class="model-picker-detail px-2.5 py-1 text-meta font-medium text-[var(--text-muted)]">
-              {t("settings.reasoning")}
+            <div data-picker-list class="max-h-[calc(var(--picker-room)-2px)] overflow-y-auto overscroll-contain rounded-xl p-1">
+              <div class="model-picker-detail px-3 py-1 text-meta [overflow-wrap:anywhere] font-medium text-[var(--text-muted)]">
+                {t("settings.reasoning")}
+              </div>
+              <For each={reasoningChoices()}>
+                {(level) => {
+                  const active = () => settings()?.reasoning_effort === level;
+                  return (
+                    <button
+                      type="button"
+                      aria-pressed={active()}
+                      data-picker-row
+                      onClick={(e) => {
+                        setPickerOpen("reasoning", false, e, true);
+                        void patchSettings({ reasoning_effort: level });
+                      }}
+                      class={`model-picker-detail flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-ui [overflow-wrap:anywhere] ${
+                        active()
+                          ? "bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span>{level}</span>
+                      <Show when={active()}>
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" class="h-4 w-4">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
+                        </svg>
+                      </Show>
+                    </button>
+                  );
+                }}
+              </For>
             </div>
-            <For each={reasoningChoices()}>
-              {(level) => {
-                const active = () => settings()?.reasoning_effort === level;
-                return (
-                  <button
-                    type="button"
-                    aria-pressed={active()}
-                    data-picker-row
-                    onClick={(e) => {
-                      setPickerOpen("reasoning", false, e, true);
-                      void patchSettings({ reasoning_effort: level });
-                    }}
-                    class={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-ui transition ${
-                      active()
-                        ? "text-[var(--text-primary)] font-semibold"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    <span>{level}</span>
-                    <Show when={active()}>
-                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="h-3.5 w-3.5">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
-                      </svg>
-                    </Show>
-                  </button>
-                );
-              }}
-            </For>
           </div>
         </Show>
 
@@ -1506,53 +1538,47 @@ export function Composer(props: ComposerProps) {
             data-picker="permission"
             data-expanded="false"
             data-instant=""
-            class="model-picker absolute z-30 w-[17rem] max-w-full rounded-2xl border border-transparent p-1"
+            class="model-picker absolute z-30 w-[17rem] max-w-full rounded-xl border border-transparent"
           >
             <div class="model-picker-surface" aria-hidden="true" />
-            <div class="model-picker-detail px-2.5 py-1 text-meta font-medium text-[var(--text-muted)]">
-              {t("settings.permissionMode")}
+            <div data-picker-list class="max-h-[calc(var(--picker-room)-2px)] overflow-y-auto overscroll-contain rounded-xl p-1">
+              <div class="model-picker-detail px-3 py-1 text-meta [overflow-wrap:anywhere] font-medium text-[var(--text-muted)]">
+                {t("settings.permissionMode")}
+              </div>
+              <For each={PERMISSION_OPTIONS}>
+                {(opt) => {
+                  const active = () => settings()?.permission_mode === opt.value;
+                  return (
+                    <button
+                      type="button"
+                      aria-pressed={active()}
+                      data-picker-row
+                      onClick={(e) => {
+                        setPickerOpen("permission", false, e, true);
+                        void patchSettings({ permission_mode: opt.value });
+                      }}
+                      class="model-picker-detail flex w-full items-start justify-between gap-2 rounded-lg px-3 py-2 text-left hover:bg-[var(--bg-surface-hover)] aria-pressed:bg-[var(--accent-soft)]"
+                    >
+                      <div class="min-w-0">
+                        <div
+                          class={`text-ui font-medium ${opt.value === "yolo" ? "text-[var(--warn)]" : "text-[var(--text-primary)]"}`}
+                        >
+                          {t(opt.labelKey)}
+                        </div>
+                        <div class="mt-1 text-meta text-[var(--text-secondary)]">
+                          {t(opt.descKey)}
+                        </div>
+                      </div>
+                      <Show when={active()}>
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" class="h-4 w-4 shrink-0 text-[var(--accent)]">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
+                        </svg>
+                      </Show>
+                    </button>
+                  );
+                }}
+              </For>
             </div>
-            <For each={PERMISSION_OPTIONS}>
-              {(opt) => {
-                const active = () => settings()?.permission_mode === opt.value;
-                return (
-                  <button
-                    type="button"
-                    aria-pressed={active()}
-                    data-picker-row
-                    onClick={(e) => {
-                      setPickerOpen("permission", false, e, true);
-                      void patchSettings({ permission_mode: opt.value });
-                    }}
-                    class={`flex w-full items-start justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition ${
-                      active()
-                        ? ""
-                        : "hover:bg-[var(--bg-surface-hover)]"
-                    }`}
-                  >
-                    <div class="min-w-0">
-                      <div
-                        class={`text-ui font-medium ${
-                          active()
-                            ? "text-[var(--text-primary)] font-semibold"
-                            : "text-[var(--text-secondary)]"
-                        }`}
-                      >
-                        {t(opt.labelKey)}
-                      </div>
-                      <div class="mt-0.5 text-meta leading-snug text-[var(--text-muted)]">
-                        {t(opt.descKey)}
-                      </div>
-                    </div>
-                    <Show when={active()}>
-                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
-                      </svg>
-                    </Show>
-                  </button>
-                );
-              }}
-            </For>
           </div>
         </Show>
 
@@ -1563,12 +1589,12 @@ export function Composer(props: ComposerProps) {
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={handleDrop}
-          class={`relative border transition-[border-color,border-radius,background-color] duration-200 ${
-            props.dockedTop ? "rounded-b-[13px]" : "rounded-[13px]"
+          class={`relative border transition-[border-color,border-radius,background-color] duration-200 motion-reduce:transition-none ${
+            props.dockedTop ? "rounded-b-2xl" : "rounded-2xl"
           } ${
             dragging()
               ? "border-dashed border-[var(--accent)] bg-[var(--accent-soft)]"
-              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] focus-within:border-[var(--text-muted)]"
+              : "border-[var(--border-strong)] bg-[var(--bg-surface)] focus-within:border-[var(--accent-border)]"
           }`}
         >
           <Show when={dragging()}>
@@ -1578,24 +1604,23 @@ export function Composer(props: ComposerProps) {
           </Show>
 
           <Show when={attachmentItems().length > 0 || skillItems().length > 0 || uploadingCount() > 0}>
-            <div class="flex flex-wrap items-center gap-2 px-3.5 pt-3">
+            <div class="flex max-h-[min(9rem,24cqh)] flex-wrap items-center gap-2 overflow-y-auto px-4 pt-3 pb-1">
               <For each={skillItems()}>
                 {(skill) => (
                   <div
-                    class={`${skillItems.isLeaving(skill) ? "list-item-leaving" : "anim-fade-up"} inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-xs text-[var(--accent)]`}
+                    inert={skillItems.isLeaving(skill)}
+                    class={`${skillItems.isLeaving(skill) ? "list-item-leaving" : "anim-fade-up"} inline-flex max-w-full items-center gap-1 rounded-lg bg-[var(--accent-soft)] pl-2 text-meta text-[var(--text-primary)]`}
                   >
-                    <span class="font-mono text-[11px] font-medium">
+                    <span class="truncate font-mono font-medium" title={skill}>
                       ${skill}
                     </span>
                     <button
                       type="button"
                       onClick={() => detachSkill(skill)}
-                      aria-label={t("composer.skillRemove")}
-                      class="inline-flex items-center justify-center rounded p-0.5 opacity-75 transition hover:opacity-100"
+                      aria-label={`${t("composer.skillRemove")}: ${skill}`}
+                      class="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] hover:text-[var(--danger)]"
                     >
-                      <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3">
-                        <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
-                      </svg>
+                      <DismissIcon />
                     </button>
                   </div>
                 )}
@@ -1605,21 +1630,21 @@ export function Composer(props: ComposerProps) {
                   <Show
                     when={att.previewUrl}
                     fallback={
-                      <div class={`${attachmentItems.isLeaving(att) ? "list-item-leaving" : "anim-fade-up"} relative inline-flex h-14 max-w-[208px] items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 pr-3`}>
-                        <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+                      <div inert={attachmentItems.isLeaving(att)} class={`${attachmentItems.isLeaving(att) ? "list-item-leaving" : "anim-fade-up"} inline-flex h-14 max-w-full items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] pl-3 pr-1`}>
+                        <div class="shrink-0 text-[var(--text-secondary)]" aria-hidden="true">
                           <Show
                             when={att.mime.startsWith("audio/")}
                             fallback={
                               <Show
                                 when={att.mime.startsWith("video/")}
                                 fallback={
-                                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-4 w-4">
+                                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4">
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M4 2.5h5.2L12.5 5.8V13.5H4V2.5Z" />
                                     <path stroke-linecap="round" stroke-linejoin="round" d="M9 2.5V6h3.5" />
                                   </svg>
                                 }
                               >
-                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" class="h-4 w-4">
+                                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4">
                                   <rect x="2" y="3.5" width="8.5" height="9" rx="1.5" />
                                   <path stroke-linecap="round" stroke-linejoin="round" d="m10.5 6.5 3.5-2v7l-3.5-2" />
                                 </svg>
@@ -1631,11 +1656,11 @@ export function Composer(props: ComposerProps) {
                             </svg>
                           </Show>
                         </div>
-                        <div class="min-w-0">
-                          <div class="truncate text-[11.5px] font-medium text-[var(--text-primary)]" title={att.label}>
+                        <div class="min-w-0 max-w-40">
+                          <div class="truncate text-ui font-medium text-[var(--text-primary)]" title={att.label}>
                             {att.label}
                           </div>
-                          <div class="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+                          <div class="flex items-center gap-1 font-mono text-meta text-[var(--text-muted)]">
                             <span>{mediaBadgeLabel(att.mime)}</span>
                             <span>·</span>
                             <span>{formatFileSize(att.size_bytes)}</span>
@@ -1644,18 +1669,16 @@ export function Composer(props: ComposerProps) {
                         <button
                           type="button"
                           onClick={() => removeAttachment(att.attachment_id)}
-                          aria-label={t("composer.removeAttachment")}
-                          class="composer-remove-file press-scale absolute -right-1.5 -top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-sm transition hover:border-[var(--danger)] hover:bg-[var(--danger)] hover:text-[var(--bg-canvas)]"
+                          aria-label={`${t("composer.removeAttachment")}: ${att.label}`}
+                          class="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--danger)]"
                         >
-                          <svg viewBox="0 0 16 16" fill="currentColor" class="h-2.5 w-2.5">
-                            <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
-                          </svg>
+                          <DismissIcon />
                         </button>
                       </div>
                     }
                   >
                     {(url) => (
-                      <div class={`${attachmentItems.isLeaving(att) ? "list-item-leaving" : "anim-fade-up"} relative h-14 w-14 shrink-0`}>
+                      <div inert={attachmentItems.isLeaving(att)} class={`${attachmentItems.isLeaving(att) ? "list-item-leaving" : "anim-fade-up"} relative h-14 w-14 shrink-0`}>
                         <img
                           src={url()}
                           alt={att.label}
@@ -1665,12 +1688,12 @@ export function Composer(props: ComposerProps) {
                         <button
                           type="button"
                           onClick={() => removeAttachment(att.attachment_id)}
-                          aria-label={t("composer.removeAttachment")}
-                          class="composer-remove-file press-scale absolute -right-1.5 -top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-sm transition hover:border-[var(--danger)] hover:bg-[var(--danger)] hover:text-[var(--bg-canvas)]"
+                          aria-label={`${t("composer.removeAttachment")}: ${att.label}`}
+                          class="composer-remove-image text-[var(--text-secondary)] hover:text-[var(--danger)]"
                         >
-                          <svg viewBox="0 0 16 16" fill="currentColor" class="h-2.5 w-2.5">
-                            <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
-                          </svg>
+                          <span class="grid h-6 w-6 place-items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                            <DismissIcon />
+                          </span>
                         </button>
                       </div>
                     )}
@@ -1678,8 +1701,8 @@ export function Composer(props: ComposerProps) {
                 )}
               </For>
               <Show when={uploadingCount() > 0}>
-                <div class="anim-fade-up inline-flex h-14 items-center gap-2 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-input)] px-3 text-[11.5px] text-[var(--text-muted)]">
-                  <span class="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--accent)]" />
+                <div role="status" class="anim-fade-up inline-flex h-14 items-center gap-2 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-input)] px-3 text-meta text-[var(--text-secondary)]">
+                  <span class="h-4 w-4 animate-spin rounded-full motion-reduce:animate-none border-[1.5px] border-[var(--border-strong)] border-t-[var(--accent)]" />
                   <span>{t("composer.uploading")}</span>
                 </div>
               </Show>
@@ -1687,13 +1710,13 @@ export function Composer(props: ComposerProps) {
           </Show>
 
           <Show when={shellMode()}>
-            <div class="flex items-center gap-2 px-4 pt-2 font-mono text-[10.5px] text-[var(--text-muted)]">
+            <div class="flex items-center gap-2 px-4 pt-2 font-mono text-meta text-[var(--text-secondary)]">
               <span class="text-[var(--accent)]">$</span>
               <span>{t("composer.shellMode")}</span>
             </div>
           </Show>
           <Show when={shellBlocked()}>
-            <div class="px-4 pt-2 text-[11px] text-[var(--danger)]">
+            <div role="status" class="px-4 pt-2 text-meta text-[var(--danger)]">
               {t("composer.shellBlocked")}
             </div>
           </Show>
@@ -1796,10 +1819,11 @@ export function Composer(props: ComposerProps) {
                   ? t("composer.placeholderRunning")
                   : t("composer.placeholder")
             }
-            class={`block min-h-[66px] max-h-44 w-full resize-none bg-transparent px-[17px] pb-1.5 ${shellMode() ? "pt-2 font-mono text-ui" : "pt-3.5 text-body"} leading-[23px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none`}
+            aria-label={shellMode() ? t("composer.shellMode") : t("composer.placeholder")}
+            class={`block min-h-12 max-h-44 w-full resize-none bg-transparent px-4 pb-2 sm:min-h-16 ${shellMode() ? "pt-2 font-mono text-sm" : "pt-4 text-body"} text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none`}
           />
 
-          <div class="composer-toolbar flex items-center gap-2 px-[13px] pb-[13px] text-meta">
+          <div class="composer-toolbar flex items-center gap-2 px-3 pb-3 text-meta">
             <div onScroll={() => {
               const kind = openPopover();
               if (!kind) return;
@@ -1825,10 +1849,10 @@ export function Composer(props: ComposerProps) {
                 onClick={() => fileInputRef?.click()}
                 title={t("composer.attach")}
                 aria-label={t("composer.attach")}
-                class="press-scale shrink-0 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                class="press-scale shrink-0 text-[var(--text-secondary)] enabled:hover:text-[var(--text-primary)] disabled:opacity-50"
               >
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-[18px] w-[18px]">
-                  <path stroke-linecap="round" d="M10 4.5v11M4.5 10h11" />
+                <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="h-5 w-5">
+                  <path stroke-linecap="round" d="m16.5 9-7.2 7.2a4.3 4.3 0 0 1-6.1-6.1l7.3-7.3a3 3 0 0 1 4.2 4.2l-7.3 7.3a1.6 1.6 0 0 1-2.3-2.3l6.4-6.4" />
                 </svg>
               </button>
 
@@ -1836,15 +1860,15 @@ export function Composer(props: ComposerProps) {
                 type="button"
                 onClick={() => props.onOpenSkills?.()}
                 title={t("skills.title")}
-                aria-label={t("skills.title")}
+                aria-label={store.attachedSkills.length ? `${t("skills.title")} · ${store.attachedSkills.length}` : t("skills.title")}
                 class={`press-scale shrink-0 ${
                   store.attachedSkills.length > 0
                     ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0">
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6 8 2.2Z" />
+                <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M6.5 2.5 8 7l4.5 1.5L8 10l-1.5 4.5L5 10 .5 8.5 5 7l1.5-4.5ZM12.5 1.5v4m-2-2h4" />
                 </svg>
                 <span class="composer-control-label">{t("composer.skillsButton")}</span>
                 <Show when={store.attachedSkills.length > 0}>
@@ -1865,9 +1889,10 @@ export function Composer(props: ComposerProps) {
                       aria-expanded={openPopover() === "model"}
                       onClick={(e) => setPickerOpen("model", openPopover() !== "model", e, openPopover() === "model")}
                       title={s().model_label}
-                      class="press-scale min-w-11 max-w-[220px] text-ui font-medium text-[var(--text-primary)]"
+                      aria-label={`${t("settings.model")}: ${s().model_label}`}
+                      class="press-scale text-ui font-medium text-[var(--text-primary)]"
                     >
-                      <span class="truncate">{s().model_label}</span>
+                      <span class="min-w-0 truncate">{s().model_label}</span>
                       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" class="picker-chevron h-3 w-3 shrink-0 text-[var(--text-muted)]">
                         <path stroke-linecap="round" stroke-linejoin="round" d="m4 6 4 4 4-4" />
                       </svg>
@@ -1901,8 +1926,8 @@ export function Composer(props: ComposerProps) {
                             : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         }`}
                       >
-                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
-                          <path stroke-linecap="round" stroke-linejoin="round" d="M8 2.2v2M8 11.8v2M3.9 3.9l1.4 1.4M10.7 10.7l1.4 1.4M2.2 8h2M11.8 8h2M3.9 12.1l1.4-1.4M10.7 5.3l1.4-1.4" />
+                        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M6 10.5c0-1.8-2.5-2.2-2.5-5a4.5 4.5 0 1 1 9 0c0 2.8-2.5 3.2-2.5 5H6Zm0 2h4M7 14.5h2" />
                         </svg>
                         <span class="composer-control-label text-[var(--text-secondary)]">{t("composer.reasoningLabel")}</span>
                         <Show when={s().reasoning_effort}>
@@ -1933,14 +1958,17 @@ export function Composer(props: ComposerProps) {
                       }}
                       class={`press-scale shrink-0 ${
                         s().permission_mode === "yolo"
-                          ? "bg-[var(--warn-soft)] text-[var(--warn)]"
+                          ? "font-medium text-[var(--warn)]"
                           : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       }`}
                     >
-                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M8 2.2 12.8 4v3.8c0 2.8-1.9 4.8-4.8 5.7-2.9-.9-4.8-2.9-4.8-5.7V4L8 2.2Z" />
+                      <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M8 1.5 13.5 3.5V7c0 3.5-2.2 6-5.5 7.5C4.7 13 2.5 10.5 2.5 7V3.5L8 1.5Z" />
+                        <Show when={s().permission_mode === "yolo"}>
+                          <path stroke-linecap="round" d="M8 5v3m0 2.5v.1" />
+                        </Show>
                       </svg>
-                      <span class="composer-permission-label">{permissionLabel(s().permission_mode)}</span>
+                      <span class="composer-permission-label truncate">{permissionLabel(s().permission_mode)}</span>
                     </button>
                   </>
                 )}
@@ -1948,7 +1976,7 @@ export function Composer(props: ComposerProps) {
             </div>
 
             <Show when={store.settingsPending.length}>
-              <span role="status" class="shrink-0 text-[var(--text-muted)] max-sm:sr-only">{t("queue.submitting")}</span>
+              <span role="status" class="sr-only">{t("queue.submitting")}</span>
             </Show>
 
             <div class="composer-submit flex shrink-0 items-center">
@@ -1961,21 +1989,18 @@ export function Composer(props: ComposerProps) {
                     onClick={(e) => void handleSubmit(e.detail === 0)}
                     title={t("composer.send")}
                     aria-label={t("composer.send")}
-                    class="press-scale flex h-8 w-8 items-center justify-center rounded-[8px] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-25"
+                    aria-busy={sending()}
+                    class="press-scale grid place-items-center rounded-lg bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] enabled:hover:opacity-90 disabled:opacity-40"
                   >
                     <Show
                       when={sending()}
                       fallback={
-                        <svg viewBox="0 0 20 20" fill="currentColor" class="h-[19px] w-[19px]">
-                          <path
-                            fill-rule="evenodd"
-                            d="M10 17a.75.75 0 0 1-.75-.75V5.612L5.29 9.77a.75.75 0 0 1-1.08-1.04l5.25-5.5a.75.75 0 0 1 1.08 0l5.25 5.5a.75.75 0 1 1-1.08 1.04l-3.96-4.158V16.25A.75.75 0 0 1 10 17Z"
-                            clip-rule="evenodd"
-                          />
+                        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="h-5 w-5">
+                          <path stroke-linecap="round" stroke-linejoin="round" d="M10 16V4m-5.5 5.5L10 4l5.5 5.5" />
                         </svg>
                       }
                     >
-                      <span class="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                      <span class="h-4 w-4 animate-spin rounded-full motion-reduce:animate-none border-[1.5px] border-current border-t-transparent" />
                     </Show>
                   </button>
                 }
@@ -1986,13 +2011,14 @@ export function Composer(props: ComposerProps) {
                   onClick={() => void handleInterrupt()}
                   title={t("composer.stop")}
                   aria-label={t("composer.stop")}
-                  class="press-scale flex h-8 w-8 items-center justify-center rounded-[8px] bg-[var(--danger)] text-[var(--bg-canvas)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                  aria-busy={stopping()}
+                  class="press-scale grid place-items-center rounded-lg bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] enabled:hover:bg-[var(--danger)] disabled:opacity-50"
                 >
                   <Show
                     when={stopping()}
-                    fallback={<span class="h-2.5 w-2.5 rounded-[2px] bg-current" />}
+                    fallback={<svg aria-hidden="true" viewBox="0 0 16 16" class="h-4 w-4"><rect x="2" y="2" width="12" height="12" rx="2" fill="currentColor" /></svg>}
                   >
-                    <span class="h-3.5 w-3.5 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                    <span class="h-4 w-4 animate-spin rounded-full motion-reduce:animate-none border-[1.5px] border-current border-t-transparent" />
                   </Show>
                 </button>
               </Show>

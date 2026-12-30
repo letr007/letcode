@@ -130,7 +130,7 @@ export function ConfigFieldsSection(props: Props) {
     const id = `config-field-${keyOf(field.path).replace(/[^a-zA-Z0-9]+/g, "-")}`;
     return (
       <div class="min-w-0">
-        <label for={id} class="mb-1.5 block text-ui font-medium text-[var(--text-secondary)]">
+        <label for={id} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
           {t(field.label)}
         </label>
         <Show
@@ -145,6 +145,7 @@ export function ConfigFieldsSection(props: Props) {
               ]}
               disabled={saving()}
               ariaLabel={t(field.label)}
+              ariaDescribedBy={field.hint ? `${id}-hint` : undefined}
               onChange={(value) => setDraft(field, value)}
             />
           }
@@ -157,6 +158,7 @@ export function ConfigFieldsSection(props: Props) {
             disabled={saving()}
             placeholder={stored(field).fallback || t("settings.config.unset")}
             aria-invalid={invalid(field)}
+            aria-describedby={field.hint ? `${id}-hint` : undefined}
             onInput={(e) => setDraft(field, e.currentTarget.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter") {
@@ -164,16 +166,12 @@ export function ConfigFieldsSection(props: Props) {
                 void save();
               }
             }}
-            class={`w-full rounded-lg border bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-ui text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60 ${
-              invalid(field)
-                ? "border-[var(--danger-border)]"
-                : "border-[var(--border-subtle)] focus:border-[var(--text-muted)]"
-            }`}
+            class="settings-input font-mono text-ui"
           />
         </Show>
         <Show when={field.hint}>
           {(hint) => (
-            <p class="mt-1 text-meta leading-normal text-[var(--text-muted)]">{t(hint())}</p>
+            <p id={`${id}-hint`} class="mt-1 text-meta text-[var(--text-muted)]">{t(hint())}</p>
           )}
         </Show>
       </div>
@@ -189,10 +187,10 @@ export function ConfigFieldsSection(props: Props) {
       <div class="space-y-3">
         <Show when={props.description}>
           {(description) => (
-            <p class="text-meta leading-normal text-[var(--text-muted)]">{t(description())}</p>
+            <p class="text-meta text-[var(--text-muted)]">{t(description())}</p>
           )}
         </Show>
-        <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+        <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
           <For each={basic()}>{renderField}</For>
         </div>
         <Show when={advanced().length > 0}>
@@ -200,13 +198,13 @@ export function ConfigFieldsSection(props: Props) {
             type="button"
             aria-expanded={showAdvanced()}
             onClick={() => setShowAdvanced((open) => !open)}
-            class="press-scale inline-flex min-h-8 items-center gap-1 text-ui font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            class="settings-action press-scale inline-flex items-center gap-1 rounded-lg px-2 text-ui font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
           >
             <svg
               viewBox="0 0 16 16"
               fill="none"
               stroke="currentColor"
-              stroke-width="1.6"
+              stroke-width="1.5"
               class={`h-3 w-3 transition-transform ${showAdvanced() ? "rotate-90" : ""}`}
             >
               <path stroke-linecap="round" stroke-linejoin="round" d="m6 4 4 4-4 4" />
@@ -214,7 +212,7 @@ export function ConfigFieldsSection(props: Props) {
             {t("settings.config.more")}
           </button>
           <Show when={showAdvanced()}>
-            <div class="anim-inline-in grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+            <div class="anim-inline-in grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
               <For each={advanced()}>{renderField}</For>
             </div>
           </Show>
@@ -223,7 +221,7 @@ export function ConfigFieldsSection(props: Props) {
           {(message) => (
             <div
               role="alert"
-              class="anim-inline-in break-words rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-meta text-[var(--danger)]"
+              class="anim-inline-in break-words rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-meta text-[var(--danger)]"
             >
               {message()}
             </div>
@@ -242,10 +240,11 @@ export function ConfigFieldsSection(props: Props) {
             type="button"
             disabled={saving() || changed().length === 0 || hasInvalid()}
             onClick={() => void save()}
-            class="press-scale inline-flex shrink-0 items-center gap-1.5 rounded-md bg-[var(--btn-primary-bg)] px-3 py-1.5 text-ui font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
+            aria-busy={saving()}
+            class="settings-action settings-submit press-scale shrink-0 rounded-lg bg-[var(--btn-primary-bg)] px-4 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:opacity-90 disabled:opacity-40"
           >
             <Show when={saving()}>
-              <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+              <span aria-hidden="true" class="size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent motion-reduce:animate-none" />
             </Show>
             <span>{t("settings.providers.save")}</span>
           </button>

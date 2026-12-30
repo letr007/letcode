@@ -43,19 +43,19 @@ export function WorkspaceStage() {
   }
 
   return (
-    <div class="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-5 py-10 [&>*]:my-auto [&>*]:shrink-0">
+    <div class="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-4 py-8 sm:px-6 [&>*]:my-auto [&>*]:shrink-0">
       <Show
         when={!store.workspaceTransition}
         fallback={
-          <div class="flex max-w-sm flex-col items-center text-center">
+          <div role="status" class="flex w-full max-w-sm flex-col items-center text-center">
             <div class="h-5 w-5 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--text-primary)]" />
-            <div class="mt-3 text-[14px] font-semibold text-[var(--text-primary)]">
+            <div class="mt-3 max-w-full truncate text-sm font-semibold text-[var(--text-primary)]">
               {active()?.name ?? t("workspace.title")}
             </div>
             <Show when={active()?.path}>
               {(path) => (
                 <div
-                  class="mt-1 max-w-full truncate font-mono text-[11px] text-[var(--text-muted)]"
+                  class="mt-1 max-w-full truncate font-mono text-meta text-[var(--text-muted)]"
                   title={path()}
                 >
                   {compactWorkspacePath(path(), 3)}
@@ -68,15 +68,15 @@ export function WorkspaceStage() {
           </div>
         }
       >
-        <div class="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 text-left">
+        <div class="w-full max-w-md text-left">
           <Show
             when={active()}
             fallback={
               <>
-                <div class="text-body font-semibold text-[var(--text-primary)]">
+                <h2 class="text-lg font-semibold text-[var(--text-primary)]">
                   {t("workspace.noneTitle")}
-                </div>
-                <p class="mt-1 text-ui leading-relaxed text-[var(--text-secondary)]">
+                </h2>
+                <p class="mt-2 text-sm text-[var(--text-secondary)]">
                   {t("workspace.noneHint")}
                 </p>
                 <div class="mt-4 flex flex-wrap gap-2">
@@ -84,7 +84,7 @@ export function WorkspaceStage() {
                     ref={openButton}
                     type="button"
                     onClick={triggerPicker}
-                    class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-2 text-ui font-medium text-[var(--btn-primary-fg)]"
+                    class="press-scale min-h-[var(--control-height)] rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {t("workspace.openDirectory")}
                   </button>
@@ -94,7 +94,7 @@ export function WorkspaceStage() {
                       clearWorkspaceError();
                       setRemoteModalOpen(true);
                     }}
-                    class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2 text-ui font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                    class="press-scale min-h-[var(--control-height)] rounded-lg px-3 py-2 text-ui font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                   >
                     {t("workspace.addRemote")}
                   </button>
@@ -122,20 +122,18 @@ export function WorkspaceStage() {
               };
               return (
                 <>
-                  <div class="flex items-center gap-2">
-                    <span
-                      class={`h-2 w-2 shrink-0 rounded-full ${workspaceDotClass(workspace().status)}`}
-                    />
-                    <h2 class="min-w-0 flex-1 truncate text-body font-semibold text-[var(--text-primary)]">
+                  <div class="flex items-center gap-3">
+                    <h2 class="min-w-0 truncate text-lg font-semibold text-[var(--text-primary)]" title={workspace().name}>
                       {workspace().name}
                     </h2>
-                    <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+                    <span class="flex shrink-0 items-center gap-1 text-meta text-[var(--text-secondary)]">
+                      <span class={`size-2 rounded-full ${workspaceDotClass(workspace().status)}`} />
                       {statusLabel()}
                     </span>
                   </div>
 
                   <div
-                    class="mt-1 truncate font-mono text-[11px] text-[var(--text-muted)]"
+                    class="mt-1 truncate font-mono text-meta text-[var(--text-muted)]"
                     title={workspace().path}
                   >
                     {workspace().path}
@@ -144,7 +142,7 @@ export function WorkspaceStage() {
                   <Show
                     when={errorDetail()}
                     fallback={
-                      <p class="mt-2.5 text-ui leading-relaxed text-[var(--text-secondary)]">
+                      <p class="mt-4 text-sm text-[var(--text-secondary)]">
                         {running() ? t("workspace.chooseSession") : t("workspace.stoppedHint")}
                       </p>
                     }
@@ -152,7 +150,7 @@ export function WorkspaceStage() {
                     {(message) => (
                       <div
                         role="alert"
-                        class="mt-3 break-words rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--danger)]"
+                        class="mt-4 break-words rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-ui text-[var(--danger)]"
                       >
                         {message()}
                       </div>
@@ -164,7 +162,7 @@ export function WorkspaceStage() {
                       type="button"
                       disabled={!!store.sessionTransition || workspace().status === "stopping"}
                       onClick={() => running() ? void startNewSession() : void startActiveWorkspace()}
-                      class="press-scale rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-2 text-ui font-medium text-[var(--btn-primary-fg)]"
+                      class="press-scale min-h-[var(--control-height)] rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                     >
                       {running() ? t("sidebar.newSession") : failed() || errorDetail()
                         ? t("workspace.retryStart")
@@ -174,7 +172,7 @@ export function WorkspaceStage() {
                       ref={openButton}
                       type="button"
                       onClick={triggerPicker}
-                      class="press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-3 py-2 text-ui font-medium text-[var(--text-primary)] hover:border-[var(--accent)]"
+                      class="press-scale min-h-[var(--control-height)] rounded-lg px-3 py-2 text-ui font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                     >
                       {t("workspace.openOther")}
                     </button>
@@ -185,26 +183,26 @@ export function WorkspaceStage() {
           </Show>
 
           <Show when={otherWorkspaces().length > 0}>
-            <div class="mt-4 border-t border-[var(--border-subtle)] pt-3">
-              <div class="mb-2 text-[11px] font-medium text-[var(--text-muted)]">
+            <div class="mt-8">
+              <h3 class="mb-2 text-meta font-medium text-[var(--text-muted)]">
                 {t("workspace.switchOther")}
-              </div>
-              <div class="max-h-52 space-y-1 overflow-y-auto">
+              </h3>
+              <div class="-mx-2 max-h-52 overflow-y-auto">
                 <For each={otherWorkspaces()}>
                   {(item) => (
                     <button
                       type="button"
                       onClick={() => void switchWorkspace(item.id)}
-                      class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-[var(--bg-surface-hover)]"
+                      class="flex min-h-[var(--control-height)] w-full items-center gap-2 rounded-lg px-2 py-2 text-left transition-colors duration-[var(--motion-hover)] hover:bg-[var(--bg-surface-hover)] focus-visible:-outline-offset-2"
                     >
                       <span
-                        class={`h-1.5 w-1.5 shrink-0 rounded-full ${workspaceDotClass(item.status)}`}
+                        class={`size-2 shrink-0 rounded-full ${workspaceDotClass(item.status)}`}
                       />
                       <span class="min-w-0 flex-1 truncate text-ui font-medium text-[var(--text-primary)]">
                         {item.remote_url && `${item.remote_client_name || item.remote_url} · `}{item.name}
                       </span>
                       <span
-                        class="max-w-[50%] truncate font-mono text-[10.5px] text-[var(--text-muted)]"
+                        class="max-w-1/2 truncate font-mono text-meta text-[var(--text-muted)]"
                         title={item.path}
                       >
                         {compactWorkspacePath(item.path, 2)}

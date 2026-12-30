@@ -32,13 +32,13 @@ export function ShellBlock(props: { shell: ShellView }) {
 
   return (
     <div class="anim-fade-up overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-      <div class="flex min-w-0 items-center gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2">
-        <span class="shrink-0 font-mono text-[11px] text-[var(--text-muted)]">$</span>
-        <span class="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--text-primary)]" title={props.shell.command}>
+      <div class="flex min-w-0 items-center gap-2 border-b border-[var(--border-subtle)] px-4 py-2">
+        <span class="shrink-0 font-mono text-meta text-[var(--text-muted)]">$</span>
+        <span class="min-w-0 flex-1 truncate font-mono text-meta text-[var(--text-primary)]" title={props.shell.command}>
           {props.shell.command}
         </span>
         <span
-          class={`shrink-0 font-mono text-[10.5px] ${
+          class={`shrink-0 font-mono text-meta ${
             status() === "running"
               ? "text-[var(--accent)]"
               : status() === "error"
@@ -55,7 +55,7 @@ export function ShellBlock(props: { shell: ShellView }) {
           <button
             type="button"
             onClick={() => void cancelShell(props.shell.id)}
-            class="press-scale shrink-0 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            class="press-scale shrink-0 rounded border border-[var(--border-subtle)] px-2 py-1 font-mono text-meta text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
           >
             {t("shell.cancel")}
           </button>
@@ -64,26 +64,26 @@ export function ShellBlock(props: { shell: ShellView }) {
 
       <Show when={props.shell.error}>
         {(error) => (
-          <pre class="whitespace-pre-wrap break-words px-3.5 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--danger)]">
+          <pre class="whitespace-pre-wrap break-words px-4 py-2 font-mono text-meta leading-5 text-[var(--danger)]">
             {error()}
           </pre>
         )}
       </Show>
 
       <Show when={stdout().text}>
-        <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words px-3.5 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+        <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words px-4 py-2 font-mono text-meta leading-5 text-[var(--text-secondary)]">
           {stdout().text}
         </pre>
       </Show>
 
       <Show when={stderr().text}>
-        <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-[var(--border-subtle)] px-3.5 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+        <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-[var(--border-subtle)] px-4 py-2 font-mono text-meta leading-5 text-[var(--text-muted)]">
           {stderr().text}
         </pre>
       </Show>
 
       <Show when={stdout().truncated || stderr().truncated}>
-        <div class="border-t border-[var(--border-subtle)] px-3.5 py-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+        <div class="border-t border-[var(--border-subtle)] px-4 py-2 font-mono text-meta text-[var(--text-muted)]">
           {t("shell.outputTruncated")}
         </div>
       </Show>

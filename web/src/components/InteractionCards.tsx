@@ -213,33 +213,32 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
   };
 
   return (
-    <div class="anim-fade-up bg-[var(--bg-elevated)] text-meta">
-      <div class="space-y-2 px-3.5 pb-2.5 pt-2.5">
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--warn)]" aria-hidden="true" />
-            <span class="shrink-0 text-ui font-medium text-[var(--warn)]">
+    <div aria-busy={busy()} class="anim-fade-up bg-[var(--bg-elevated)] text-meta [overflow-wrap:anywhere]">
+      <div class="space-y-2 px-4 py-3">
+        <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span class="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--text-secondary)]">
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 text-[var(--warn)]">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 1.5 13.5 3.5V7c0 3.5-2.2 6-5.5 7.5C4.7 13 2.5 10.5 2.5 7V3.5L8 1.5ZM8 5v3m0 2.5v.1" />
+              </svg>
               {t("interaction.permissionShort")}
             </span>
-            <span class="select-none text-[var(--border-strong)]" aria-hidden="true">
-              ·
-            </span>
             <span
-              class="min-w-0 break-words text-ui font-semibold text-[var(--text-primary)]"
+              class="min-w-0 text-sm font-semibold text-[var(--text-primary)]"
               title={props.perm.tool_name}
             >
               {view().headline}
             </span>
             <Show when={props.perm.agent_name}>
               {(agent) => (
-                <span class="shrink-0 rounded-sm border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-px font-mono text-[10.5px] text-[var(--text-secondary)]">
+                <span class="min-w-0 font-mono text-meta text-[var(--text-secondary)]">
                   {agent()}
                 </span>
               )}
             </Show>
           </div>
 
-          <div class="flex shrink-0 items-center gap-1.5 font-mono text-meta text-[var(--text-muted)]">
+          <div class="ml-auto flex min-w-0 items-center gap-2 font-mono text-meta text-[var(--text-muted)]">
             <Show when={view().meta.length > 0}>
               <span>{view().meta.join(" · ")}</span>
             </Show>
@@ -248,7 +247,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
                 type="button"
                 aria-expanded={rawOpen()}
                 onClick={() => setRawOpen((v) => !v)}
-                class="rounded-md px-1.5 py-0.5 font-mono text-meta text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="min-h-8 shrink-0 rounded-lg px-2 py-1 font-mono text-meta text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] aria-expanded:bg-[var(--accent-soft)]"
               >
                 {rawOpen() ? t("interaction.hideRawArgs") : t("interaction.rawArgs")}
               </button>
@@ -258,7 +257,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
 
         <Show when={view().preview}>
           {(preview) => (
-            <div class="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 font-mono text-[12px] leading-relaxed text-[var(--text-primary)]">
+            <div class="flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 font-mono text-ui text-[var(--text-primary)]">
               <Show when={preview().prefix}>
                 {(prefix) => (
                   <span class="shrink-0 select-none text-[var(--text-muted)]">
@@ -266,7 +265,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
                   </span>
                 )}
               </Show>
-              <pre class="max-h-28 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed">
+              <pre tabIndex={0} class="max-h-28 min-w-0 flex-1 overflow-auto font-mono text-ui whitespace-pre-wrap">
                 {preview().code}
               </pre>
             </div>
@@ -280,14 +279,17 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
                 type="button"
                 aria-expanded={detailOpen()}
                 onClick={() => setDetailOpen((v) => !v)}
-                class="press-scale inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono text-meta text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="press-scale inline-flex min-h-8 max-w-full flex-wrap items-center gap-2 rounded-lg px-2 py-1 text-meta font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
               >
                 <svg
                   viewBox="0 0 16 16"
-                  fill="currentColor"
-                  class={`h-3 w-3 transition-transform duration-200 motion-reduce:transition-none ${detailOpen() ? "rotate-90" : ""}`}
+                  aria-hidden="true"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  class={`h-4 w-4 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${detailOpen() ? "rotate-90" : ""}`}
                 >
-                  <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" d="m6 4 4 4-4 4" />
                 </svg>
                 <span>
                   {detailOpen()
@@ -295,7 +297,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
                     : t("interaction.showChanges", { lines: detail().lines })}
                 </span>
                 <Show when={detail().kind === "diff" && (detail().added > 0 || detail().removed > 0)}>
-                  <span class="inline-flex items-center gap-1 text-[10.5px]">
+                  <span class="inline-flex items-center gap-1 font-mono text-meta tabular-nums">
                     <Show when={detail().added > 0}>
                       <span class="text-[var(--ok)]">+{detail().added}</span>
                     </Show>
@@ -311,11 +313,11 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
                 inert={!detailOpen() ? true : undefined}
               >
                 <div class="accordion-inner">
-                  <div class="pt-1.5">
+                  <div class="min-w-0 pt-1">
                     <Show
                       when={detail().kind === "diff"}
                       fallback={
-                        <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 font-mono text-meta leading-relaxed text-[var(--text-secondary)]">
+                        <pre tabIndex={0} class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 font-mono text-meta whitespace-pre-wrap text-[var(--text-secondary)]">
                           {detail().text}
                         </pre>
                       }
@@ -338,7 +340,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
             inert={!rawOpen() ? true : undefined}
           >
             <div class="accordion-inner">
-              <pre class="max-h-44 overflow-auto border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-3.5 py-2.5 font-mono text-meta leading-relaxed text-[var(--text-secondary)]">
+              <pre tabIndex={0} class="max-h-44 overflow-auto border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-4 py-2 font-mono text-meta text-[var(--text-secondary)]">
                 {raw()}
               </pre>
             </div>
@@ -346,40 +348,33 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
         )}
       </Show>
 
-      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3.5 py-2">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-2">
         <Show
           when={props.perm.can_allow_always && props.perm.grant_summary}
           fallback={
             <Show when={customRationale()}>
               {(rationale) => (
-                <div class="flex min-w-[140px] max-w-full flex-1 items-center text-meta text-[var(--text-muted)]">
-                  <span class="truncate" title={rationale()}>
-                    {rationale()}
-                  </span>
-                </div>
+                <div class="min-w-0 grow basis-48 text-meta text-[var(--text-secondary)]">{rationale()}</div>
               )}
             </Show>
           }
         >
           {(scope) => (
-            <div class="flex min-w-[140px] max-w-full flex-1 items-center gap-1.5 text-meta text-[var(--text-muted)]">
-              <span class="shrink-0">{t("interaction.sessionScope")}</span>
-              <code
-                class="min-w-0 truncate font-mono text-meta text-[var(--text-secondary)]"
-                title={scope()}
-              >
+            <div class="flex min-w-0 grow basis-48 flex-wrap items-baseline gap-x-2 gap-y-1 text-meta text-[var(--text-secondary)]">
+              <span>{t("interaction.sessionScope")}</span>
+              <code class="min-w-0 font-mono text-meta text-[var(--text-primary)]">
                 {scope()}
               </code>
             </div>
           )}
         </Show>
 
-        <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5">
+        <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             disabled={busy()}
             onClick={() => void decide("deny")}
-            class="press-scale rounded-md border border-transparent px-2.5 py-1 text-ui font-medium text-[var(--danger)] transition hover:border-[var(--danger-border)] hover:bg-[var(--danger-soft)] disabled:opacity-50"
+            class="press-scale min-h-[var(--control-height)] rounded-lg px-2 py-1 text-ui font-medium text-[var(--text-secondary)] enabled:hover:bg-[var(--danger-soft)] enabled:hover:text-[var(--danger)] disabled:opacity-50"
           >
             {t("interaction.deny")}
           </button>
@@ -388,7 +383,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
               type="button"
               disabled={busy()}
               onClick={() => void decide("allow_always")}
-              class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-ui font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+              class="press-scale min-h-[var(--control-height)] rounded-lg border border-[var(--border-strong)] px-2 py-1 text-ui font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
             >
               {t("interaction.allowAlways")}
             </button>
@@ -397,7 +392,7 @@ function PermissionCard(props: { perm: PendingPermissionView }) {
             type="button"
             disabled={busy()}
             onClick={() => void decide("allow_once")}
-            class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-ui font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-50"
+            class="press-scale min-h-[var(--control-height)] rounded-lg bg-[var(--btn-primary-bg)] px-3 py-1 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:opacity-90 disabled:opacity-50"
           >
             {t("interaction.allowOnce")}
           </button>
@@ -475,10 +470,11 @@ function QuestionCard(props: {
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
-      class="anim-fade-up space-y-3 bg-[var(--bg-elevated)] p-3.5 text-ui"
+      aria-busy={busy()}
+      class="anim-fade-up @container space-y-3 bg-[var(--bg-elevated)] px-4 py-3 text-ui [overflow-wrap:anywhere]"
     >
       <div class="flex flex-wrap items-center gap-2">
-        <span class="rounded-md bg-[var(--accent-soft)] px-2 py-0.5 text-meta font-semibold text-[var(--accent)]">
+        <span class="text-meta font-medium text-[var(--text-secondary)]">
           {t("interaction.question")}
         </span>
         <Show when={props.question.child_session_id}>
@@ -487,7 +483,7 @@ function QuestionCard(props: {
           </span>
         </Show>
         <Show when={specs().length > 1}>
-          <div class="flex min-w-0 flex-1 gap-1 overflow-x-auto" role="tablist">
+          <div class="flex min-w-0 grow basis-48 gap-1 overflow-x-auto" role="tablist" aria-label={t("interaction.question")}>
             <For each={specs()}>
               {(spec, index) => (
                 <button
@@ -496,17 +492,17 @@ function QuestionCard(props: {
                   aria-selected={index() === currentIndex()}
                   disabled={busy()}
                   onClick={() => setCurrentIndex(index())}
-                  class={`press-scale flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-meta font-medium transition disabled:opacity-50 ${
+                  class={`press-scale flex min-h-8 max-w-full shrink-0 items-center gap-2 rounded-lg px-2 py-1 text-meta font-medium disabled:opacity-50 ${
                     index() === currentIndex()
                       ? "bg-[var(--accent-soft)] text-[var(--accent)]"
-                      : "text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  <span
-                    class={`h-1.5 w-1.5 rounded-full ${
-                      answered(index()) ? "bg-[var(--ok)]" : "bg-[var(--border-strong)]"
-                    }`}
-                  />
+                  <Show when={answered(index())}>
+                    <svg aria-hidden="true" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 shrink-0">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="m2 6 2.5 2.5L10 3" />
+                    </svg>
+                  </Show>
                   {spec.header || index() + 1}
                 </button>
               )}
@@ -518,12 +514,12 @@ function QuestionCard(props: {
       <div class="relative">
         <For each={specs()}>
           {(spec, index) => (
-            <div class="question-page space-y-2.5" role="tabpanel" aria-label={spec.header || spec.question}
+            <div class="question-page space-y-2" role="tabpanel" aria-label={spec.header || spec.question}
               data-side={Math.sign(index() - currentIndex())} inert={index() !== currentIndex()}>
-              <div class="text-sm font-semibold leading-relaxed text-[var(--text-primary)]">
+              <div class="text-sm font-semibold text-[var(--text-primary)]">
                 {spec.question}
               </div>
-              <div class="grid gap-1.5 sm:grid-cols-2">
+              <div class="grid min-w-0 grid-cols-1 gap-2 @lg:grid-cols-2">
                 <For each={spec.options ?? []}>
                   {(opt) => {
                     const isPicked = () => (draft().selected[index()] ?? []).includes(opt.label);
@@ -532,15 +528,17 @@ function QuestionCard(props: {
                         type="button"
                         disabled={busy()}
                         onClick={() => toggleOption(index(), opt.label, spec.multiple)}
-                        class={`press-scale flex items-start gap-2 rounded-xl border px-2.5 py-1.5 text-left transition disabled:opacity-50 ${
+                        aria-pressed={isPicked()}
+                        class={`press-scale flex min-w-0 items-start gap-2 rounded-lg border px-3 py-2 text-left disabled:opacity-50 ${
                           isPicked()
                             ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)] enabled:hover:border-[var(--border-strong)] enabled:hover:text-[var(--text-primary)]"
                         }`}
                       >
                         <span
-                          class={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center border transition-colors ${
-                            spec.multiple ? "rounded" : "rounded-full"
+                          aria-hidden="true"
+                          class={`grid h-4 w-4 shrink-0 place-items-center self-start border ${
+                            spec.multiple ? "rounded-md" : "rounded-full"
                           } ${
                             isPicked()
                               ? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
@@ -548,17 +546,17 @@ function QuestionCard(props: {
                           }`}
                         >
                           <Show when={isPicked()}>
-                            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" class="anim-check-in h-2.5 w-2.5">
+                            <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" class="anim-check-in h-3 w-3 motion-reduce:animate-none">
                               <path stroke-linecap="round" stroke-linejoin="round" d="m2.5 6.2 2.2 2.3 4.8-5" />
                             </svg>
                           </Show>
                         </span>
                         <div class="min-w-0">
-                          <div class="text-[12px] font-medium text-[var(--text-primary)]">
+                          <div class="text-ui font-medium text-[var(--text-primary)]">
                             {opt.label}
                           </div>
                           <Show when={opt.description}>
-                            <div class="mt-0.5 text-meta leading-snug text-[var(--text-muted)]">
+                            <div class="mt-1 text-meta text-[var(--text-secondary)]">
                               {opt.description}
                             </div>
                           </Show>
@@ -573,8 +571,9 @@ function QuestionCard(props: {
                 value={draft().customText[index()] ?? ""}
                 disabled={busy()}
                 onInput={(e) => updateCustom(index(), e.currentTarget.value, spec.multiple)}
+                aria-label={t("interaction.customPlaceholder")}
                 placeholder={t("interaction.customPlaceholder")}
-                class="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
+                class="w-full rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3 py-2 text-ui text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none disabled:opacity-50"
               />
             </div>
           )}
@@ -585,12 +584,12 @@ function QuestionCard(props: {
         <span class="font-mono text-meta tabular-nums text-[var(--text-muted)]">
           {currentIndex() + 1}/{specs().length}
         </span>
-        <div class="flex items-center gap-1.5">
+        <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             disabled={busy()}
             onClick={() => void handleCancel()}
-            class="press-scale rounded-md border border-transparent px-2.5 py-1 text-ui font-medium text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            class="press-scale min-h-[var(--control-height)] rounded-lg px-2 py-1 text-ui font-medium text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             {t("interaction.cancel")}
           </button>
@@ -599,7 +598,7 @@ function QuestionCard(props: {
               type="button"
               disabled={busy()}
               onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-              class="anim-inline-in press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-ui font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+              class="anim-inline-in press-scale min-h-[var(--control-height)] rounded-lg border border-[var(--border-strong)] px-2 py-1 text-ui font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
             >
               {t("interaction.prevQuestion")}
             </button>
@@ -614,7 +613,7 @@ function QuestionCard(props: {
                   const next = nextStepIndex();
                   if (next !== null) setCurrentIndex(next);
                 }}
-                class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-ui font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-50"
+                class="press-scale min-h-[var(--control-height)] rounded-lg bg-[var(--btn-primary-bg)] px-3 py-1 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:opacity-90 disabled:opacity-50"
               >
                 {t("interaction.nextQuestion")}
               </button>
@@ -623,7 +622,7 @@ function QuestionCard(props: {
             <button
               type="submit"
               disabled={busy() || !allAnswered()}
-              class="press-scale rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-ui font-semibold text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:opacity-40"
+              class="press-scale min-h-[var(--control-height)] rounded-lg bg-[var(--btn-primary-bg)] px-3 py-1 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:opacity-90 disabled:opacity-40"
             >
               {t("interaction.submit")}
             </button>
@@ -668,7 +667,7 @@ export function QuestionPanels() {
     <Show when={rendered().length > 0}>
       <div class="bg-[var(--bg-sidebar)]">
         <Show when={questions().length > 1}>
-          <div class="flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-2">
+          <div class="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-2">
             <For each={questions()}>
               {(question, index) => (
                 <button
@@ -676,7 +675,7 @@ export function QuestionPanels() {
                   aria-pressed={activeId() === question.request_id}
                   onClick={() => setActiveId(question.request_id)}
                   aria-label={panelLabel(question, index())}
-                  class={`press-scale max-w-[220px] truncate rounded-full border px-2.5 py-1 text-meta font-medium transition ${
+                  class={`press-scale min-h-8 max-w-full truncate rounded-lg border px-2 py-1 text-meta font-medium sm:max-w-56 ${
                     activeId() === question.request_id
                       ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]"
                       : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -718,7 +717,7 @@ export function InteractionCards() {
         <div class="divide-y divide-[var(--border-subtle)]">
           <For each={rendered()}>
             {(perm) => (
-              <div class={rendered.isLeaving(perm) ? "list-item-leaving" : undefined}>
+              <div inert={rendered.isLeaving(perm)} class={rendered.isLeaving(perm) ? "list-item-leaving" : undefined}>
                 <PermissionCard perm={perm} />
               </div>
             )}

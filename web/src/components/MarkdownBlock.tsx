@@ -74,7 +74,7 @@ async function renderMermaidElement(el: HTMLElement): Promise<void> {
     if (el.dataset.mermaidVersion !== String(version) || !el.isConnected) return;
     el.textContent = "";
     const note = document.createElement("div");
-    note.className = "mb-1.5 font-sans text-[11px] font-medium text-[var(--danger)]";
+    note.className = "mb-2 font-sans text-meta font-medium text-[var(--danger)]";
     note.textContent = t("messages.mermaidError");
     const pre = document.createElement("pre");
     pre.className = "m-0 whitespace-pre-wrap break-words";
@@ -100,7 +100,7 @@ async function enhanceMermaid(root: HTMLElement): Promise<void> {
       const header = block.querySelector(".code-block-header");
       if (header && !header.querySelector("[data-expand-mermaid]")) {
         const actions = document.createElement("div");
-        actions.className = "flex items-center gap-1.5";
+        actions.className = "flex items-center gap-2";
         const expandBtn = document.createElement("button");
         expandBtn.type = "button";
         expandBtn.className = "code-copy-btn";
@@ -365,7 +365,7 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
   });
 
   return (
-    <div class="space-y-2.5">
+    <div class="space-y-3">
       <Index each={blocks()}>
         {(block, index) => (
           <MarkdownSegment
@@ -392,7 +392,7 @@ export function MarkdownBlock(props: MarkdownBlockProps) {
                   type="button"
                   onClick={() => setMermaidLightboxSvg(null)}
                   aria-label={t("settings.close")}
-                  class="press-scale flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                  class="press-scale flex size-[var(--control-height)] items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                 >
                   <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
                     <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />

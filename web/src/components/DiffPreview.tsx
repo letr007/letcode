@@ -43,7 +43,7 @@ export function DiffPreview(props: { text: string; maxHeightClass?: string }) {
                 </span>
                 <button type="button" class="diff-wrap" aria-pressed={wrap()} onClick={() => setWrap(v => !v)}
                   title={t("tool.diff.wrap")} aria-label={t("tool.diff.wrap")}>
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="size-4">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="size-4">
                     <path d="M2 3h12M2 7h9.5a2.5 2.5 0 0 1 0 5H8m2-2-2 2 2 2M2 12h3" />
                   </svg>
                 </button>

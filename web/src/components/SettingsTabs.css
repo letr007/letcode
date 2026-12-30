@@ -3,7 +3,7 @@
   top: 0;
   left: 0;
   z-index: 2;
-  border-radius: 4px;
+  border-radius: var(--radius-md);
   background: var(--bg-surface-hover);
   pointer-events: none;
   transform-origin: 0 0;
@@ -17,14 +17,14 @@
 }
 
 [data-settings-tab]:focus-visible {
-  outline: 2px solid var(--accent-border);
+  outline: var(--focus-ring);
   outline-offset: -2px;
 }
 
 .settings-tab-indicator[data-variant="segment"] {
   z-index: 0;
-  border-radius: 3px;
-  background: var(--bg-surface-hover);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
 }
 
 @media (prefers-reduced-motion: reduce) {

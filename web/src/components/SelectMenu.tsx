@@ -28,6 +28,7 @@ export interface SelectMenuProps {
   disabled?: boolean;
   placeholder?: string;
   mono?: boolean;
+  wrapLabel?: boolean;
   ariaLabel?: string;
   class?: string;
 }
@@ -328,17 +329,17 @@ export function SelectMenu(props: SelectMenuProps) {
         data-select-value={props.value}
         onClick={(event) => setMenuOpen(!open(), event)}
         onKeyDown={onTriggerKeyDown}
-        class={`flex w-full min-w-0 items-center justify-between gap-2 rounded-lg border bg-[var(--bg-input)] px-2.5 py-1.5 text-left text-[12.5px] text-[var(--text-primary)] transition hover:border-[var(--border-strong)] focus:border-[var(--text-muted)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${
-          open() ? "border-[var(--border-strong)]" : "border-[var(--border-subtle)]"
+        class={`flex min-h-[var(--control-height)] w-full min-w-0 items-center justify-between gap-2 rounded-lg border bg-[var(--bg-input)] px-3 py-1 text-left text-ui text-[var(--text-primary)] transition-colors duration-[var(--motion-hover)] enabled:hover:border-[var(--accent-border)] disabled:cursor-not-allowed disabled:opacity-50 ${
+          open() ? "border-[var(--accent-border)]" : "border-[var(--border-strong)]"
         } ${props.mono ? "font-mono" : ""} ${props.class ?? ""}`}
       >
         <span class="flex min-w-0 flex-1 items-center gap-2">
-          <span class="truncate">
+          <span class={props.wrapLabel ? "min-w-0 [overflow-wrap:anywhere]" : "truncate"}>
             {selectedOption()?.label ?? props.placeholder ?? props.value}
           </span>
           <Show when={selectedOption()?.badge}>
             {(badge) => (
-              <span class="shrink-0 rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--text-muted)]">
+              <span class="max-w-1/2 shrink-0 truncate font-sans text-meta font-normal text-[var(--text-muted)]">
                 {badge()}
               </span>
             )}
@@ -348,9 +349,9 @@ export function SelectMenu(props: SelectMenuProps) {
           viewBox="0 0 16 16"
           fill="none"
           stroke="currentColor"
-          stroke-width="1.6"
+          stroke-width="1.5"
           aria-hidden="true"
-          class="picker-chevron h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+          class="picker-chevron size-4 shrink-0 text-[var(--text-secondary)]"
         >
           <path stroke-linecap="round" stroke-linejoin="round" d="m4.25 6.25 3.75 3.5 3.75-3.5" />
         </svg>
@@ -372,6 +373,7 @@ export function SelectMenu(props: SelectMenuProps) {
               inert={!open()}
               id={listboxId}
               role="listbox"
+              aria-label={props.ariaLabel}
               tabIndex={-1}
               aria-activedescendant={`${listboxId}-opt-${activeIndex()}`}
               onKeyDown={onListKeyDown}
@@ -399,7 +401,7 @@ export function SelectMenu(props: SelectMenuProps) {
                         highlightOption(index());
                       }}
                       onClick={(event) => selectIndex(index(), event)}
-                      class={`select-menu-option relative flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] ${
+                      class={`select-menu-option relative flex min-h-[var(--control-height)] w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-ui ${
                         props.mono ? "font-mono" : ""
                       } ${
                         selected()
@@ -407,11 +409,11 @@ export function SelectMenu(props: SelectMenuProps) {
                           : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       }`}
                     >
-                      <span class="min-w-0 truncate">{option.label}</span>
-                      <span class="flex shrink-0 items-center gap-1.5">
+                      <span class={props.wrapLabel ? "min-w-0 [overflow-wrap:anywhere]" : "min-w-0 truncate"}>{option.label}</span>
+                      <span class="flex max-w-1/2 shrink-0 items-center gap-2 empty:hidden">
                         <Show when={option.badge}>
                           {(badge) => (
-                            <span class="rounded bg-[var(--bg-canvas)]/70 px-1.5 py-0.5 text-[10px] font-normal text-[var(--text-muted)]">
+                            <span class="truncate font-sans text-meta font-normal text-[var(--text-muted)]">
                               {badge()}
                             </span>
                           )}
@@ -421,9 +423,9 @@ export function SelectMenu(props: SelectMenuProps) {
                             viewBox="0 0 16 16"
                             fill="none"
                             stroke="currentColor"
-                            stroke-width="2"
+                            stroke-width="1.5"
                             aria-hidden="true"
-                            class="h-3.5 w-3.5 text-[var(--text-primary)]"
+                            class="size-4 shrink-0 text-[var(--text-primary)]"
                           >
                             <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
                           </svg>
@@ -529,7 +531,7 @@ export function SegmentedControl<T extends string>(props: {
       aria-labelledby={props.ariaLabelledBy}
       aria-describedby={props.ariaDescribedBy}
       style={gridStyle()}
-      class={`relative grid gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] p-0.5 ${
+      class={`relative grid gap-1 rounded-lg bg-[var(--bg-surface)] outline-1 -outline-offset-1 outline-[var(--border-subtle)] ${
         props.disabled ? "opacity-50" : ""
       } ${props.class ?? ""}`}
     >
@@ -549,10 +551,10 @@ export function SegmentedControl<T extends string>(props: {
               disabled={props.disabled}
               onClick={(event) => selectAt(index(), event.detail === 0)}
               onKeyDown={(event) => onKeyDown(event, index())}
-              class={`press-scale relative z-10 min-h-8 truncate rounded-md px-2 py-1 text-center text-[11.5px] font-medium transition ${
+              class={`press-scale relative z-10 min-h-[var(--control-height)] min-w-0 rounded-md px-2 py-1 text-center text-ui font-medium [overflow-wrap:anywhere] focus-visible:-outline-offset-2 ${
                 active()
                   ? "text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
               {option.label}

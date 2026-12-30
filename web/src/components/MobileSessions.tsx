@@ -114,9 +114,9 @@ export function MobileSessions(props: Props) {
     onCleanup(() => { ++version; window.removeEventListener("resize",settle); reduced.removeEventListener("change",settle); });
   });
   return <Show when={present()}><div class="fixed inset-0 z-40 lg:hidden" style={{"pointer-events":props.open ? "auto" : "none"}}>
-    <div ref={shade} class="absolute inset-0 bg-black/50" onClick={close} />
+    <div ref={shade} class="absolute inset-0 bg-black/50" aria-hidden="true" onClick={close} />
     <div ref={panel} role="dialog" aria-label={t("app.openSessions")} aria-modal="true" inert={!props.open}
-      class="relative h-full w-[316px] max-w-[88vw] [&_.overflow-y-auto]:touch-pan-y overflow-hidden border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] shadow-[var(--shadow-elevated)]"
+      class="relative h-full w-[316px] max-w-[88vw] [&_.overflow-y-auto]:touch-pan-y overflow-hidden bg-[var(--bg-sidebar)] shadow-[var(--shadow-elevated)]"
       onKeyDown={e => { if (e.key === "Escape" && !document.querySelector('[data-sessions-overlay]')) { releaseMs=220; close(); } }}
       onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={e => pointerEnd(e,false)} onPointerCancel={e => pointerEnd(e,true)}
       on:click={{ capture: true, handleEvent(e: Event) { if(discardClick) { discardClick=false; e.preventDefault(); e.stopPropagation(); } } }}>

@@ -7,12 +7,6 @@ const NOTICE_AUTO_DISMISS_MS = 4500;
 
 type ToastTone = "info" | "warning" | "danger";
 
-const TONE_CLASS: Record<ToastTone, string> = {
-  info: "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]",
-  warning: "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]",
-  danger: "border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]",
-};
-
 const TONE_DOT: Record<ToastTone, string> = {
   info: "bg-[var(--text-muted)]",
   warning: "bg-[var(--warn)]",
@@ -38,12 +32,12 @@ function ToastItem(props: {
       onClick={props.dismissOnClick ? props.onDismiss : undefined}
       onMouseEnter={props.onMouseEnter}
       onMouseLeave={props.onMouseLeave}
-      class={`${props.leaving ? "list-item-leaving" : "anim-popover"} pointer-events-auto flex w-fit max-w-full items-start gap-2 rounded-xl border px-3 py-2 text-[12px] text-[var(--text-primary)] shadow-[var(--shadow-popover)] ${TONE_CLASS[props.tone]} ${props.dismissOnClick ? "cursor-pointer" : ""}`}
+      class={`${props.leaving ? "list-item-leaving" : "anim-popover"} pointer-events-auto flex w-fit max-w-full items-start gap-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-ui text-[var(--text-primary)] shadow-[var(--shadow-popover)] ${props.dismissOnClick ? "cursor-pointer" : ""}`}
     >
-      <span
-        class={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${TONE_DOT[props.tone]}`}
-      />
-      <span class="min-w-0 [overflow-wrap:anywhere] leading-5">{props.children}</span>
+      <span aria-hidden="true" class="grid h-5 shrink-0 place-items-center">
+        <span class={`size-2 rounded-full ${TONE_DOT[props.tone]}`} />
+      </span>
+      <span class="min-w-0 [overflow-wrap:anywhere]">{props.children}</span>
       <Show when={props.onDismiss}>
         <button
           type="button"
@@ -52,9 +46,9 @@ function ToastItem(props: {
             props.onDismiss?.();
           }}
           aria-label={t("app.dismiss")}
-          class="inline-flex h-6 w-6 -my-0.5 -mr-1 shrink-0 items-center justify-center rounded-md bg-transparent text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+          class="-my-3 -mr-3 grid size-11 shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-4"
         >
-          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5">
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="size-4">
             <path stroke-linecap="round" d="m4 4 8 8M12 4l-8 8" />
           </svg>
         </button>
@@ -192,8 +186,8 @@ export function ToastOverlay() {
 
   return (
     <div
-      class="pointer-events-none fixed right-3.5 z-[80] flex max-w-[min(360px,calc(100vw-1.75rem))] flex-col items-end gap-2 sm:right-5"
-      style={{ top: "calc(58px + env(safe-area-inset-top))" }}
+      class="pointer-events-none fixed right-4 z-[80] flex max-w-[min(360px,calc(100vw-2rem))] flex-col items-end gap-2 sm:right-6"
+      style={{ top: "calc(4rem + env(safe-area-inset-top))" }}
     >
       <For each={retryToasts()}>
         {(retry) => (

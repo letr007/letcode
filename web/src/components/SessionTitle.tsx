@@ -17,6 +17,7 @@ export function SessionTitle(props: SessionTitleProps) {
     <span
       ref={props.ref}
       class={`inline-flex min-w-0 max-w-full align-bottom ${props.class ?? ""}`}
+      title={label()}
       data-session-title={label()}
     >
       <span class="sr-only">{label()}</span>

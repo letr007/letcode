@@ -219,12 +219,12 @@ export function HistorianReportCard(props: { report: HistorianReport }) {
     "";
 
   return (
-    <div class="anim-fade-up space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3">
+    <div class="anim-fade-up space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <span class="text-[12px] font-semibold text-[var(--text-primary)]">
+        <span class="text-ui font-semibold text-[var(--text-primary)]">
           {t("subagents.historian.title")}
         </span>
-        <span class="font-mono text-[10.5px] text-[var(--text-muted)]">
+        <span class="font-mono text-meta text-[var(--text-muted)]">
           {props.report.model}
           <Show when={props.report.elapsed_ms}>
             {(ms) => <> · {(ms() / 1000).toFixed(1)}s</>}
@@ -232,7 +232,7 @@ export function HistorianReportCard(props: { report: HistorianReport }) {
         </span>
       </div>
 
-      <div class="text-[11.5px] text-[var(--text-muted)]">
+      <div class="text-meta text-[var(--text-muted)]">
         {t("subagents.historian.overview", {
           items: publication().source_ids?.length ?? 0,
           episodes: compartments().length,
@@ -243,12 +243,12 @@ export function HistorianReportCard(props: { report: HistorianReport }) {
 
       <For each={compartments()}>
         {(compartment) => (
-          <div class="space-y-1 border-t border-[var(--border-subtle)] pt-2.5">
+          <div class="space-y-1 border-t border-[var(--border-subtle)] pt-3">
             <div class="flex items-baseline justify-between gap-2">
-              <span class="min-w-0 truncate text-[12px] font-medium text-[var(--text-primary)]">
+              <span class="min-w-0 truncate text-meta font-medium text-[var(--text-primary)]">
                 {compartment.title}
               </span>
-              <span class="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
+              <span class="shrink-0 font-mono text-meta text-[var(--text-muted)]">
                 {t("subagents.historian.episodeMeta", {
                   sources: compartment.source_ids?.length ?? 0,
                   importance: compartment.importance ?? 0,
@@ -258,12 +258,12 @@ export function HistorianReportCard(props: { report: HistorianReport }) {
             <Show
               when={body(compartment)}
               fallback={
-                <div class="text-[11px] text-[var(--text-muted)]">
+                <div class="text-meta text-[var(--text-muted)]">
                   {t("subagents.historian.noBody")}
                 </div>
               }
             >
-              <div class="text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+              <div class="text-ui leading-5 text-[var(--text-secondary)]">
                 <MarkdownBlock content={body(compartment)} />
               </div>
             </Show>
@@ -272,14 +272,14 @@ export function HistorianReportCard(props: { report: HistorianReport }) {
       </For>
 
       <Show when={facts().length > 0 || withdrawn().length > 0}>
-        <div class="space-y-1.5 border-t border-[var(--border-subtle)] pt-2.5">
-          <div class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+        <div class="space-y-2 border-t border-[var(--border-subtle)] pt-3">
+          <div class="text-meta font-medium text-[var(--text-muted)]">
             {t("subagents.historian.facts")}
           </div>
           <For each={facts()}>
             {(fact) => (
-              <div class="flex items-start gap-2 text-[12px]">
-                <span class="shrink-0 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+              <div class="flex items-start gap-2 text-meta">
+                <span class="shrink-0 rounded border border-[var(--border-subtle)] px-2 py-1 font-mono text-meta text-[var(--text-muted)]">
                   {factCategoryLabel(fact.category)}
                 </span>
                 <span class="min-w-0 text-[var(--text-secondary)]">{fact.text}</span>
@@ -287,7 +287,7 @@ export function HistorianReportCard(props: { report: HistorianReport }) {
             )}
           </For>
           <Show when={withdrawn().length > 0}>
-            <div class="text-[11px] text-[var(--text-muted)]">
+            <div class="text-meta text-[var(--text-muted)]">
               {t("subagents.historian.withdrawn", { count: withdrawn().length })}
             </div>
           </Show>
@@ -311,40 +311,40 @@ export function ReviewExchangeCard(props: {
   const showHeadlineSeparately = () => view().headline !== toolTitle();
 
   return (
-    <div class="anim-fade-up overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-2">
-        <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+    <div class="anim-fade-up overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-meta">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
           <Show when={props.index !== undefined}>
-            <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+            <span class="shrink-0 font-mono text-meta text-[var(--text-muted)]">
               #{props.index}
             </span>
           </Show>
-          <span class="shrink-0 text-[12px] font-semibold text-[var(--text-primary)]">
+          <span class="shrink-0 text-ui font-semibold text-[var(--text-primary)]">
             {toolTitle()}
           </span>
           <Show when={showHeadlineSeparately()}>
             <span class="select-none text-[var(--border-strong)]" aria-hidden="true">
               ·
             </span>
-            <span class="min-w-0 truncate text-[12px] text-[var(--text-secondary)]">
+            <span class="min-w-0 truncate text-meta text-[var(--text-secondary)]">
               {view().headline}
             </span>
           </Show>
         </div>
 
-        <div class="flex shrink-0 items-center gap-1.5">
+        <div class="flex shrink-0 items-center gap-2">
           <Show when={props.decision}>
             {(decision) => (
               <>
                 <Show when={riskLabel(decision().risk)}>
                   {(risk) => (
-                    <span class={`font-mono text-[10.5px] ${riskToneClass(decision().risk)}`}>
+                    <span class={`font-mono text-meta ${riskToneClass(decision().risk)}`}>
                       {risk()}
                     </span>
                   )}
                 </Show>
                 <span
-                  class={`rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${decisionBadgeClass(
+                  class={`rounded-md border px-2 py-1 font-mono text-meta font-semibold ${decisionBadgeClass(
                     decision().decision,
                   )}`}
                 >
@@ -354,7 +354,7 @@ export function ReviewExchangeCard(props: {
             )}
           </Show>
           <Show when={!props.decision && props.pending}>
-            <span class="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+            <span class="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-meta text-[var(--text-muted)]">
               <span class="h-2 w-2 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
               <span>{t("subagents.reviewer.pending")}</span>
             </span>
@@ -364,7 +364,7 @@ export function ReviewExchangeCard(props: {
               type="button"
               aria-expanded={rawOpen()}
               onClick={() => setRawOpen((v) => !v)}
-              class="rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              class="rounded-md px-2 py-1 font-mono text-meta text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
             >
               {rawOpen() ? t("interaction.hideRawArgs") : t("interaction.rawArgs")}
             </button>
@@ -372,20 +372,20 @@ export function ReviewExchangeCard(props: {
         </div>
       </div>
 
-      <div class="space-y-2.5 px-3.5 py-2.5">
+      <div class="space-y-3 px-4 py-3">
         <Show when={view().target}>
           {(target) => (
-            <div class="flex items-start gap-2 rounded-md bg-[var(--bg-sidebar)] px-2.5 py-1.5 font-mono text-[12px] leading-relaxed text-[var(--text-primary)]">
+            <div class="flex items-start gap-2 rounded-md bg-[var(--bg-sidebar)] px-3 py-2 font-mono text-meta leading-5 text-[var(--text-primary)]">
               <Show when={target().prefix}>
                 {(prefix) => (
                   <span class="shrink-0 select-none text-[var(--text-muted)]">{prefix()}</span>
                 )}
               </Show>
-              <pre class="max-h-28 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed">
+              <pre class="max-h-28 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words font-mono text-meta leading-5">
                 {target().code}
               </pre>
               <Show when={view().meta.length > 0}>
-                <span class="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
+                <span class="shrink-0 font-mono text-meta text-[var(--text-muted)]">
                   {view().meta.join(" · ")}
                 </span>
               </Show>
@@ -395,15 +395,15 @@ export function ReviewExchangeCard(props: {
 
         <Show when={view().extraPreview}>
           {(preview) => (
-            <pre class="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-md border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <pre class="max-h-24 overflow-auto whitespace-pre-wrap break-words rounded-md border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 font-mono text-meta leading-5 text-[var(--text-secondary)]">
               {preview()}
             </pre>
           )}
         </Show>
 
-        <dl class="grid grid-cols-[auto_1fr] items-baseline gap-x-3 gap-y-1 text-[11.5px]">
+        <dl class="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-meta">
           <dt class="text-[var(--text-muted)]">{t("subagents.reviewer.tool")}</dt>
-          <dd class="min-w-0 font-mono text-[11px] text-[var(--text-secondary)]">
+          <dd class="min-w-0 font-mono text-meta text-[var(--text-secondary)]">
             {props.request.tool}
             <Show when={props.request.class}>
               {(cls) => <span class="text-[var(--text-muted)]"> · {cls()}</span>}
@@ -439,20 +439,20 @@ export function ReviewExchangeCard(props: {
 
       <Show when={rawOpen() && view().rawJson}>
         {(raw) => (
-          <pre class="max-h-44 overflow-auto border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-3.5 py-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+          <pre class="max-h-44 overflow-auto border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-4 py-3 font-mono text-meta leading-5 text-[var(--text-secondary)]">
             {raw()}
           </pre>
         )}
       </Show>
 
       <Show when={props.decision || props.reasoning}>
-        <div class="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-3.5 py-2.5">
+        <div class="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-4 py-3">
           <Show when={props.reasoning}>
             <MessageReasoning text={props.reasoning} compactTitle={props.compactTitle} />
           </Show>
           <Show when={props.decision}>
             {(decision) => (
-              <div class="text-[12px] leading-relaxed text-[var(--text-secondary)]">
+              <div class="text-meta leading-5 text-[var(--text-secondary)]">
                 {decision().rationale || t("subagents.reviewer.noRationale")}
               </div>
             )}
@@ -469,21 +469,21 @@ export function ReviewRequestCard(props: { request: ReviewRequest }) {
 
 export function ReviewDecisionCard(props: { decision: ReviewDecision }) {
   return (
-    <div class="anim-fade-up overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs">
-      <div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-3.5 py-2">
-        <span class="text-[12px] font-semibold text-[var(--text-primary)]">
+    <div class="anim-fade-up overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-meta">
+      <div class="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-4 py-2">
+        <span class="text-ui font-semibold text-[var(--text-primary)]">
           {t("subagents.reviewer.decision")}
         </span>
-        <div class="flex items-center gap-1.5">
+        <div class="flex items-center gap-2">
           <Show when={riskLabel(props.decision.risk)}>
             {(risk) => (
-              <span class={`font-mono text-[10.5px] ${riskToneClass(props.decision.risk)}`}>
+              <span class={`font-mono text-meta ${riskToneClass(props.decision.risk)}`}>
                 {risk()}
               </span>
             )}
           </Show>
           <span
-            class={`rounded-md border px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${decisionBadgeClass(
+            class={`rounded-md border px-2 py-1 font-mono text-meta font-semibold ${decisionBadgeClass(
               props.decision.decision,
             )}`}
           >
@@ -491,7 +491,7 @@ export function ReviewDecisionCard(props: { decision: ReviewDecision }) {
           </span>
         </div>
       </div>
-      <div class="px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+      <div class="px-4 py-3 text-meta leading-5 text-[var(--text-secondary)]">
         {props.decision.rationale || t("subagents.reviewer.noRationale")}
       </div>
     </div>

@@ -138,6 +138,7 @@ export function App() {
         clearFirstSendMotion();
         setViewportHeight(`${Math.round(vv.height)}px`);
       };
+      syncHeight();
       vv.addEventListener("resize", syncHeight);
       onCleanup(() => vv.removeEventListener("resize", syncHeight));
     }
@@ -329,7 +330,7 @@ export function App() {
         </MobileSessions>
 
         <div class="flex min-w-0 flex-1 flex-col">
-          <header class="session-bar flex shrink-0 items-center justify-between gap-1 border-b border-[var(--border-subtle)] px-1 sm:gap-3 sm:px-5">
+          <header class="session-bar flex shrink-0 items-center justify-between gap-1 border-b border-[var(--border-subtle)] px-1 sm:gap-3 sm:px-4">
             <div class="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
               <button
                 ref={drawerTrigger}
@@ -340,8 +341,9 @@ export function App() {
                 }}
                 class="press-scale session-bar-action lg:hidden"
                 aria-label={t("app.openSessions")}
+                aria-expanded={drawerOpen()}
               >
-                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-[18px] w-[18px]">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="size-5">
                   <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2.5" />
                   <path d="M7.5 3.75v12.5" />
                 </svg>
@@ -355,7 +357,7 @@ export function App() {
                   title={t("app.toggleSidebar")}
                   aria-label={t("app.toggleSidebar")}
                 >
-                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-[18px] w-[18px]">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="size-5">
                     <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2.5" />
                     <path d="M7.5 3.75v12.5" />
                   </svg>
@@ -366,7 +368,7 @@ export function App() {
                 <WorkspaceSwitcher variant="header" />
               </div>
 
-              <div class="flex min-w-0 items-center gap-1.5 sm:gap-2.5">
+              <div class="flex min-w-0 items-center gap-2">
                 <Show when={store.snapshot || store.sessionTransition?.kind === "switch"}>
                   <SessionHeading />
                 </Show>
@@ -378,9 +380,9 @@ export function App() {
                       onClick={() => reconnectNow()}
                       title={t("app.reconnectNow")}
                       aria-label={`${label()} · ${t("app.reconnectNow")}`}
-                      class="press-scale flex size-11 shrink-0 items-center justify-center rounded-lg text-meta text-[var(--warn)] hover:opacity-85 sm:h-auto sm:w-auto sm:bg-[var(--warn-soft)] sm:px-2 sm:py-1"
+                      class="press-scale flex size-11 shrink-0 items-center justify-center rounded-lg text-meta text-[var(--warn)] hover:opacity-85 sm:h-[var(--control-height)] sm:w-auto sm:px-2 sm:py-1"
                     >
-                      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" class="size-4 sm:hidden" aria-hidden="true">
+                      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="size-4 sm:hidden" aria-hidden="true">
                         <path d="M16.5 8a6.7 6.7 0 1 0-.5 5.3M16.5 3v5h-5" />
                       </svg>
                       <span class="hidden max-w-[20vw] truncate sm:inline">{label()}</span>
@@ -389,8 +391,8 @@ export function App() {
                 </Show>
 
                 <Show when={sessionStatus() !== "idle"}>
-                  <span class="inline-flex shrink-0 items-center gap-1.5 text-meta text-[var(--text-muted)]">
-                    <span class="h-2.5 w-2.5 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+                  <span class="inline-flex shrink-0 items-center gap-2 text-meta text-[var(--text-muted)]" role="status">
+                    <span aria-hidden="true" class="size-3 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)] motion-reduce:animate-none" />
                     <span class="max-sm:sr-only">
                       {sessionStatus() === "compacting"
                         ? t("app.status.compacting")
@@ -410,9 +412,10 @@ export function App() {
                     openSubagents(null);
                   }}
                   title={t("subagents.title")}
-                  class="press-scale session-bar-action gap-1 px-1 text-meta font-medium sm:gap-1.5 sm:px-2.5"
+                  aria-haspopup="dialog"
+                  class="press-scale session-bar-action gap-1 px-1 text-meta font-medium sm:gap-2 sm:px-3"
                 >
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3.5 w-3.5 shrink-0">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="size-4 shrink-0">
                     <rect x="2.2" y="2.5" width="4.8" height="4.5" rx="1" />
                     <rect x="9" y="9" width="4.8" height="4.5" rx="1" />
                     <path stroke-linecap="round" d="M7 4.8h2.5a1.5 1.5 0 0 1 1.5 1.5V9M4.6 7v2.5A1.5 1.5 0 0 0 6.1 11H9" />
@@ -433,12 +436,12 @@ export function App() {
                 <Show
                   when={resolvedTheme() === "dark"}
                   fallback={
-                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-4 w-4">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="size-5">
                       <path stroke-linecap="round" stroke-linejoin="round" d="M16.2 12.6A6.5 6.5 0 0 1 7.4 3.8a6.8 6.8 0 1 0 8.8 8.8Z" />
                     </svg>
                   }
                 >
-                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" class="h-4 w-4">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="size-5">
                     <circle cx="10" cy="10" r="3.2" />
                     <path stroke-linecap="round" d="M10 2.8v1.5M10 15.7v1.5M4.9 4.9l1.1 1.1M14 14l1.1 1.1M2.8 10h1.5M15.7 10h1.5M4.9 15.1 6 14M14 6l1.1-1.1" />
                   </svg>
@@ -460,13 +463,14 @@ export function App() {
                 class="press-scale session-bar-action"
                 title={t("app.settings")}
                 aria-label={t("app.settings")}
+                aria-haspopup="dialog"
               >
                 <svg
                   viewBox="0 0 20 20"
                   fill="none"
                   stroke="currentColor"
-                  stroke-width="1.6"
-                  class="h-[17px] w-[17px]"
+                  stroke-width="1.5"
+                  class="size-5"
                 >
                   <path
                     stroke-linecap="round"
@@ -486,7 +490,7 @@ export function App() {
           <ToastOverlay />
 
           <div
-            class="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+            class="session-stage relative flex min-h-0 flex-1 flex-col overflow-hidden"
             data-stage-motion={stageMotion() ? "true" : undefined}
           >
             <Show when={showSessionProgress()}>
@@ -514,11 +518,11 @@ export function App() {
               />
 
               <div
-                class="accordion-grid shrink-0"
+                class="stage-intro accordion-grid shrink-0"
                 data-open={isEmptySession() ? "true" : "false"}
               >
                 <div class="accordion-inner">
-                  <div class="mx-auto flex max-w-thread flex-col items-center px-4 pb-7 pt-4 text-center">
+                  <div class="mx-auto flex max-w-thread flex-col items-center px-4 pb-6 pt-4 text-center">
                     <div ref={introLogoRef} class={logoExit() ? "stage-logo-out pointer-events-none fixed z-30" : undefined}
                       style={logoExit() ? {
                         left: `${logoExit()!.rect.left}px`, top: `${logoExit()!.rect.top}px`,
@@ -530,28 +534,26 @@ export function App() {
                 </div>
               </div>
 
-              <div ref={composerDockRef} class="shrink-0 bg-[var(--bg-canvas)] px-3.5 pb-1 pt-2 sm:px-6">
-                <div class="mx-auto w-full max-w-thread">
+              <div ref={composerDockRef} class="flex min-h-0 flex-col bg-[var(--bg-canvas)] px-4 pb-1 pt-2 sm:px-6">
+                <div class="mx-auto flex min-h-0 w-full max-w-thread flex-col">
                   <div
-                    class="accordion-grid"
+                    class="accordion-grid min-h-0"
                     data-open={hasDockedTray() ? "true" : "false"}
                     inert={!hasDockedTray() ? true : undefined}
                   >
-                    <div class="accordion-inner">
+                    <div class="accordion-inner flex flex-col">
                       <Show when={dockedTrayExit.mounted() && store.snapshot?.instance_id} keyed>
-                        <div class="overflow-hidden rounded-t-2xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)]">
-                          <div class="operation-tray divide-y divide-[var(--border-subtle)]">
-                            <InteractionCards />
-                            <QuestionPanels />
-                            <TaskTray onInspectSubagent={openSubagents} />
-                            <TodoTray
-                              open={todoOpen()}
-                              forceShowEmpty={todoForceEmpty()}
-                              onToggle={() => setTodoOpen((v) => !v)}
-                              onDismissEmpty={() => setTodoForceEmpty(false)}
-                            />
-                            <QueuedPromptTray onEditQueued={(prompt) => composerRecall?.(prompt)} />
-                          </div>
+                        <div class="operation-tray divide-y divide-[var(--border-subtle)] rounded-t-2xl border border-b-0 border-[var(--border-strong)] bg-[var(--bg-sidebar)]">
+                          <InteractionCards />
+                          <QuestionPanels />
+                          <TaskTray onInspectSubagent={openSubagents} />
+                          <TodoTray
+                            open={todoOpen()}
+                            forceShowEmpty={todoForceEmpty()}
+                            onToggle={() => setTodoOpen((v) => !v)}
+                            onDismissEmpty={() => setTodoForceEmpty(false)}
+                          />
+                          <QueuedPromptTray onEditQueued={(prompt) => composerRecall?.(prompt)} />
                         </div>
                       </Show>
                     </div>

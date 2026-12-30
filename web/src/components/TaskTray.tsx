@@ -52,12 +52,12 @@ export function TaskTray(props: TaskTrayProps) {
 
   return (
     <Show when={rows().length > 0}>
-      <div class="text-ui">
+      <div class="@container text-ui">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open()}
-          class="flex w-full items-center justify-between gap-3 px-3.5 py-2 text-left transition hover:bg-[var(--bg-surface-hover)]/60"
+          class="flex w-full items-center justify-between gap-3 px-4 py-2 text-left hover:bg-[var(--bg-surface-hover)]"
         >
           <div class="flex min-w-0 items-center gap-2">
             <svg
@@ -65,7 +65,8 @@ export function TaskTray(props: TaskTrayProps) {
               fill="none"
               stroke="currentColor"
               stroke-width="1.5"
-              class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+              aria-hidden="true"
+              class="h-4 w-4 shrink-0 text-[var(--text-secondary)]"
             >
               <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2" />
               <path stroke-linecap="round" stroke-linejoin="round" d="M5 6.5 7 8 5 9.5M8.5 9.5h2.5" />
@@ -76,20 +77,17 @@ export function TaskTray(props: TaskTrayProps) {
           </div>
           <svg
             viewBox="0 0 16 16"
-            fill="currentColor"
-            class={`h-3.5 w-3.5 text-[var(--text-muted)] transition-transform duration-200 ${
-              open() ? "rotate-180" : ""
-            }`}
+            aria-hidden="true"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            class={`h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform duration-200 motion-reduce:transition-none ${open() ? "rotate-180" : ""}`}
           >
-            <path
-              fill-rule="evenodd"
-              d="M4.22 9.78a.75.75 0 0 0 1.06 0L8 7.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L8.53 5.47a.75.75 0 0 0-1.06 0L4.22 8.72a.75.75 0 0 0 0 1.06Z"
-              clip-rule="evenodd"
-            />
+            <path stroke-linecap="round" stroke-linejoin="round" d="m4 10 4-4 4 4" />
           </svg>
         </button>
 
-        <div class="accordion-grid" data-open={open() ? "true" : "false"}>
+        <div class="accordion-grid" data-open={open() ? "true" : "false"} inert={!open()}>
           <div class="accordion-inner">
             <div class="max-h-44 divide-y divide-[var(--border-subtle)] overflow-y-auto border-t border-[var(--border-subtle)]">
               <For each={rows()}>
@@ -99,22 +97,34 @@ export function TaskTray(props: TaskTrayProps) {
                   const status = () => request() === "pending" && task.status === "running" ? "stopping" : task.status;
                   const toggle = () => toggleTask(taskKey(task));
                   return (
-                    <div class={rendered.isLeaving(task) ? "list-item-leaving" : undefined}>
-                      <div class="flex items-center justify-between gap-2 px-3.5 py-1.5 transition hover:bg-[var(--bg-surface-hover)]/50">
+                    <div inert={rendered.isLeaving(task)} class={rendered.isLeaving(task) ? "list-item-leaving" : undefined}>
+                      <div class="flex flex-col gap-1 px-3 py-1 @md:flex-row @md:items-center @md:gap-2">
                         <button
                           type="button"
                           onClick={toggle}
-                          class="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          aria-expanded={isExpanded()}
+                          title={task.title}
+                          class="flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1 text-left hover:bg-[var(--bg-surface-hover)] @md:flex-1"
                         >
-                          <span class="max-w-[40%] shrink-0 truncate font-mono text-meta text-[var(--text-secondary)]">
+                          <svg
+                            aria-hidden="true"
+                            viewBox="0 0 16 16"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.5"
+                            class={`h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform duration-200 motion-reduce:transition-none ${isExpanded() ? "rotate-90" : ""}`}
+                          >
+                            <path stroke-linecap="round" stroke-linejoin="round" d="m6 4 4 4-4 4" />
+                          </svg>
+                          <span class="max-w-[40%] shrink-0 truncate font-mono text-meta text-[var(--text-secondary)]" title={task.name}>
                             {task.kind === "subagent" ? task.name : t("tasks.shell")}
                           </span>
                           <span class="truncate text-ui text-[var(--text-primary)]">
                             {task.title}
                           </span>
                         </button>
-                        <div class="flex shrink-0 items-center gap-1.5">
-                          <span class="flex flex-col items-end sm:flex-row sm:items-center sm:gap-1.5">
+                        <div class="flex shrink-0 flex-wrap items-center gap-1">
+                          <span class="mr-auto flex flex-wrap items-center gap-x-2 px-1 tabular-nums">
                             <span role="status" class="text-meta text-[var(--text-secondary)]">
                               {t(`tasks.state.${status()}`)}
                             </span>
@@ -128,7 +138,7 @@ export function TaskTray(props: TaskTrayProps) {
                                 setCommandOrigin(e.currentTarget.getBoundingClientRect());
                                 props.onInspectSubagent?.(task.child_session_id ?? null);
                               }}
-                              class="press-scale rounded-md px-2 py-1 text-meta font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                              class="press-scale min-h-8 rounded-lg px-2 py-1 text-ui font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                             >
                               {t("tasks.inspect")}
                             </button>
@@ -137,40 +147,24 @@ export function TaskTray(props: TaskTrayProps) {
                             <button
                               type="button"
                               aria-label={t("tasks.stop", { name: task.title })}
-                              aria-disabled={status() === "stopping"}
+                              title={t("tasks.stop", { name: task.title })}
+                              disabled={status() !== "running"}
                               onClick={() => void stopTask(task)}
-                              class="press-scale grid h-8 w-8 place-items-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--danger)] aria-disabled:opacity-60"
+                              class="press-scale grid h-8 w-8 place-items-center rounded-lg text-[var(--text-secondary)] enabled:hover:bg-[var(--danger-soft)] enabled:hover:text-[var(--danger)] disabled:opacity-50"
                             >
                               <Show when={status() === "stopping"} fallback={<svg viewBox="0 0 16 16" class="h-4 w-4" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.25" fill="currentColor" /></svg>}>
                                 <span class="h-3 w-3 animate-spin rounded-full border border-current border-t-transparent motion-reduce:animate-none" aria-hidden="true" />
                               </Show>
                             </button>
                           </Show>
-                          <button
-                            type="button"
-                            onClick={toggle}
-                            aria-expanded={isExpanded()}
-                            aria-label={task.title}
-                            class="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                          >
-                            <svg
-                              viewBox="0 0 16 16"
-                              fill="currentColor"
-                              class={`h-3.5 w-3.5 transition-transform duration-200 ${
-                                isExpanded() ? "rotate-90" : ""
-                              }`}
-                            >
-                              <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
-                            </svg>
-                          </button>
                         </div>
                       </div>
                       <Show when={request() === "failed" && task.status === "running" && !rendered.isLeaving(task)}>
-                        <p role="status" class="px-3.5 pb-2 text-[var(--danger)]">{t("tasks.stop_failed")}</p>
+                        <p role="status" class="px-4 pb-2 text-meta text-[var(--danger)]">{t("tasks.stop_failed")}</p>
                       </Show>
-                      <div class="accordion-grid" data-open={isExpanded() ? "true" : "false"}>
+                      <div class="accordion-grid" data-open={isExpanded() ? "true" : "false"} inert={!isExpanded()}>
                         <div class="accordion-inner">
-                          <pre class="border-t border-[var(--border-subtle)]/70 bg-[var(--bg-canvas)]/55 px-3.5 py-2 whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                          <pre class="border-t border-[var(--border-subtle)] bg-[var(--bg-code)] px-4 py-2 font-mono text-meta whitespace-pre-wrap text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                             {task.detail}
                           </pre>
                         </div>

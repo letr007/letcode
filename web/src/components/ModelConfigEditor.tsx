@@ -65,15 +65,12 @@ const TRI_STATE_KEYS = [
   { value: "false", labelKey: "settings.providers.capabilityOff" },
 ] as const;
 
-const inputClass =
-  "w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-ui text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none disabled:opacity-50";
-const readOnlyInputClass =
-  "w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 font-mono text-ui text-[var(--text-secondary)] focus:outline-none";
-const labelClass = "mb-1.5 block text-ui font-medium text-[var(--text-secondary)]";
+const inputClass = "settings-input text-ui";
+const labelClass = "mb-1 block text-ui font-medium text-[var(--text-secondary)]";
 const hintClass = "mt-1 text-meta text-[var(--text-muted)]";
 const errorClass = "mt-1 text-meta text-[var(--danger)]";
 const clearButtonClass =
-  "press-scale absolute inset-y-px end-px rounded-md px-2 text-meta text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-auto";
+  "settings-action press-scale absolute inset-y-0 end-0 w-12 rounded-lg text-meta text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)]";
 
 type OptionalTextKey =
   | "displayName"
@@ -121,7 +118,7 @@ function Field(props: {
         {props.label}
       </label>
       {props.children}
-      <Show when={props.hint}>{(hint) => <p class={hintClass}>{hint()}</p>}</Show>
+      <Show when={props.hint}>{(hint) => <p id={`${props.id}-hint`} class={hintClass}>{hint()}</p>}</Show>
       <Show when={props.error}>
         {(message) => (
           <p id={`${props.id}-error`} class={errorClass}>
@@ -171,8 +168,8 @@ function TextField(props: {
           placeholder={props.placeholder}
           onInput={(event) => props.onInput(event.currentTarget.value)}
           aria-invalid={props.error ? true : undefined}
-          aria-describedby={props.error ? `${props.id}-error` : undefined}
-          class={`${inputClass} ${props.mono ? "font-mono" : ""} ${props.onClear ? "pe-14" : ""}`}
+          aria-describedby={props.error ? `${props.id}-error` : props.hint ? `${props.id}-hint` : undefined}
+          class={`${inputClass} ${props.mono ? "font-mono" : ""} ${props.onClear && props.value !== "" ? "pe-12" : ""}`}
         />
         <Show when={props.onClear && props.value !== ""}>
           <ClearButton
@@ -216,7 +213,7 @@ function TriStateField(props: {
         disabled={props.disabled}
         onChange={props.onChange}
       />
-      <p id={`${props.id}-desc`} class="mt-1.5 text-meta leading-normal text-[var(--text-muted)]">
+      <p id={`${props.id}-desc`} class="mt-1 text-meta text-[var(--text-muted)]">
         {props.description}
       </p>
     </div>
@@ -407,21 +404,21 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
     >
       <fieldset disabled={props.busy} class="m-0 min-w-0 border-0 p-0">
         <div class="mb-4 grid gap-1">
-          <span
+          <h3
             data-editor-title
             class="inline-block w-fit max-w-full text-body font-semibold text-[var(--text-primary)]"
           >
             {props.mode === "create"
               ? t("settings.providers.newModel")
               : t("settings.providers.editOverrides")}
-          </span>
-          <span class="text-xs text-[var(--text-muted)]">
+          </h3>
+          <span class="text-meta text-[var(--text-muted)]">
             {t("settings.providers.inheritHint")}
           </span>
         </div>
 
         <div class="space-y-4">
-          <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+          <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
             <Field
               id={fieldId("model-id")}
               label={t("settings.providers.modelId")}
@@ -446,7 +443,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                   type="text"
                   readOnly
                   value={draft().modelId}
-                  class={readOnlyInputClass}
+                  class={`${inputClass} font-mono`}
                 />
               </Show>
             </Field>
@@ -481,7 +478,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
             />
           </div>
 
-          <div class="grid grid-cols-1 gap-3.5 border-t border-[var(--border-subtle)] pt-3.5 @min-[24rem]:grid-cols-2">
+          <div class="grid grid-cols-1 gap-4 border-t border-[var(--border-subtle)] pt-4 @min-[24rem]:grid-cols-2">
             <TextField
               id={fieldId("context-window")}
               label={t("settings.providers.contextWindow")}
@@ -507,15 +504,15 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
           <div
             role="group"
             aria-labelledby={fieldId("capabilities")}
-            class="border-t border-[var(--border-subtle)] pt-3.5"
+            class="border-t border-[var(--border-subtle)] pt-4"
           >
             <div
               id={fieldId("capabilities")}
-              class="mb-3 text-ui font-semibold text-[var(--text-primary)]"
+              class="mb-3 text-sm font-semibold text-[var(--text-primary)]"
             >
               {t("settings.providers.capabilities")}
             </div>
-            <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+            <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
               <TriStateField
                 id={fieldId("supports-tools")}
                 label={t("settings.providers.supportsTools")}
@@ -568,8 +565,8 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
             </div>
           </div>
 
-          <div class="border-t border-[var(--border-subtle)] pt-3.5">
-            <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+          <div class="border-t border-[var(--border-subtle)] pt-4">
+            <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
               <TextField
                 id={fieldId("reasoning-effort")}
                 label={t("settings.providers.reasoningEffort")}
@@ -609,7 +606,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
             </div>
 
             <Show when={reasoningWillClear()}>
-              <p class="anim-inline-in mt-3 rounded-lg bg-[var(--danger-soft)] px-2.5 py-1.5 text-xs text-[var(--danger)]">
+              <p class="anim-inline-in mt-3 rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-meta text-[var(--danger)]">
                 {t("settings.providers.reasoningDisabledNote")}
               </p>
             </Show>
@@ -621,7 +618,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
             type="button"
             aria-expanded={advancedOpen()}
             onClick={() => setAdvancedOpen((v) => !v)}
-            class="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg py-2 text-left text-ui font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)]/50 hover:text-[var(--text-primary)]"
+            class="settings-action flex w-full items-center justify-between gap-2 rounded-lg py-2 text-left text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
           >
             <span>{t("settings.providers.advancedOptions")}</span>
             <svg
@@ -642,8 +639,8 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
             inert={!advancedOpen() ? true : undefined}
           >
             <div class="accordion-inner">
-              <div class="space-y-4 px-px pt-2 pb-px">
-                <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+              <div class="space-y-4 pt-2">
+                <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
                   <TextField
                     id={fieldId("metadata-model")}
                     label={t("settings.providers.metadataModel")}
@@ -688,7 +685,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                   />
                 </div>
 
-                <div class="grid grid-cols-1 gap-3.5 border-t border-[var(--border-subtle)] pt-3.5 @min-[24rem]:grid-cols-2">
+                <div class="grid grid-cols-1 gap-4 border-t border-[var(--border-subtle)] pt-4 @min-[24rem]:grid-cols-2">
                   <TriStateField
                     id={fieldId("cap-service-tier")}
                     label={t("settings.providers.supportsServiceTier")}
@@ -699,11 +696,11 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                   />
                 </div>
 
-                <div class="border-t border-[var(--border-subtle)] pt-3.5">
-                  <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
+                <div class="border-t border-[var(--border-subtle)] pt-4">
+                  <div class="mb-3 text-sm font-semibold text-[var(--text-primary)]">
                     {t("settings.providers.generationGroup")}
                   </div>
-                  <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+                  <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
                     <TextField
                       id={fieldId("temperature")}
                       label={t("settings.providers.temperature")}
@@ -772,11 +769,11 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                   </div>
                 </div>
 
-                <div class="border-t border-[var(--border-subtle)] pt-3.5">
-                  <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
+                <div class="border-t border-[var(--border-subtle)] pt-4">
+                  <div class="mb-3 text-sm font-semibold text-[var(--text-primary)]">
                     {t("settings.providers.cacheGroup")}
                   </div>
-                  <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+                  <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
                     <Field
                       id={fieldId("cache-enabled")}
                       label={t("settings.providers.cacheEnabled")}
@@ -816,11 +813,11 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
                 </div>
 
                 <Show when={hasProtocolAdvanced()}>
-                  <div class="border-t border-[var(--border-subtle)] pt-3.5">
-                    <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
+                  <div class="border-t border-[var(--border-subtle)] pt-4">
+                    <div class="mb-3 text-sm font-semibold text-[var(--text-primary)]">
                       {t("settings.providers.protocolGroup")}
                     </div>
-                    <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+                    <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
                       <Show when={showVariant()}>
                         <Field
                           id={fieldId("variant")}
@@ -1059,7 +1056,7 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
 
         <Show when={props.error}>
           {(message) => (
-            <div class="anim-inline-in mt-3 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-xs text-[var(--danger)]">
+            <div role="alert" class="anim-inline-in mt-3 rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-meta text-[var(--danger)]">
               {message()}
             </div>
           )}
@@ -1070,17 +1067,18 @@ export function ModelConfigEditor(props: ModelConfigEditorProps) {
             type="button"
             disabled={props.busy}
             onClick={props.onCancel}
-            class="press-scale rounded-lg px-3 py-1.5 text-ui text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            class="settings-action press-scale rounded-lg px-3 text-ui text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40"
           >
             {t("sidebar.cancel")}
           </button>
           <button
             type="submit"
             disabled={props.busy}
-            class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-ui font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
+            aria-busy={props.busy}
+            class="settings-submit settings-action press-scale rounded-lg bg-[var(--btn-primary-bg)] px-4 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:opacity-90 disabled:opacity-40"
           >
             <Show when={props.busy}>
-              <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+              <span aria-hidden="true" class="size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent motion-reduce:animate-none" />
             </Show>
             <span>
               {props.mode === "create"

@@ -6,86 +6,155 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 30px;
-  padding-inline: 7px;
+  gap: 4px;
+  min-width: var(--control-height);
+  height: var(--control-height);
+  padding-inline: 8px;
   border-radius: var(--radius-lg);
-  outline-offset: -2px;
+}
+
+.composer-submit > button {
+  width: var(--control-height);
+  height: var(--control-height);
 }
 
 .composer-controls > button:is(:hover:not(:disabled), [aria-expanded="true"]) {
   background-color: var(--bg-surface-hover);
 }
 
+.composer-controls > [data-model-trigger] {
+  min-width: 6rem;
+  max-width: 15rem;
+}
+
+.composer :is(.composer-controls, .model-picker) button,
+.operation-tray :is(button, pre[tabindex]) {
+  outline-offset: -2px;
+}
+
+.composer button:disabled,
+.operation-tray button:disabled {
+  cursor: not-allowed;
+}
+
+.composer-remove-image {
+  position: absolute;
+  inset: 0 0 auto auto;
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px;
+  border-radius: var(--radius-lg);
+}
+
 @container composer (max-width: 600px) {
   .composer-control-label {
     display: none;
-  }
-}
-
-@container composer (max-width: 430px) {
-  .composer-permission-label,
-  .composer-effort {
-    display: none;
-  }
-
-  .composer-controls > button {
-    gap: 4px;
-    padding-inline: 4px;
-  }
-}
-
-@media (max-width: 700px), (pointer: coarse) {
-  .composer textarea,
-  .composer input[type="text"] {
-    font-size: 16px;
-  }
-
-  .composer button:not(.composer-remove-file),
-  .composer input[type="text"] {
-    min-width: 44px;
-    min-height: 44px;
-  }
-
-  .composer-remove-file::after {
-    content: "";
-    position: absolute;
-    top: -1px;
-    right: -1px;
-    width: 44px;
-    height: 44px;
-  }
-}
-
-@media (max-width: 700px) {
-  .composer textarea {
-    min-height: 52px;
-    padding: 12px 14px 6px;
-  }
-
-  .composer-toolbar {
-    padding: 0 6px 5px;
-    gap: 6px;
-  }
-
-  .composer-controls {
-    gap: 0;
   }
 
   .composer-controls > [data-model-trigger] {
     margin-right: auto;
     justify-content: flex-start;
   }
+}
 
-  .composer-controls > [data-picker-trigger="permission"] {
-    background-clip: content-box;
-    padding: 5px;
-    border-radius: 50%;
+@container composer (max-width: 456px) {
+  .composer-permission-label,
+  .composer-effort {
+    display: none;
+  }
+
+  .composer-controls > [data-model-trigger] {
+    min-width: 4.5rem;
+  }
+
+  .composer-toolbar {
+    padding: 0 8px 8px;
+    gap: 4px;
+  }
+
+  .composer-controls > button {
+    padding-inline: 4px;
+  }
+}
+
+@media (max-width: 767px), (any-pointer: coarse) {
+  .composer textarea,
+  .composer input[type="text"],
+  .operation-tray input[type="text"] {
+    font-size: var(--text-base);
+    line-height: var(--text-base--line-height);
+  }
+
+  .composer :is(button, input[type="text"]),
+  .operation-tray :is(button, input[type="text"]) {
+    min-width: var(--target-touch);
+    min-height: var(--target-touch);
   }
 
   .composer-submit > button {
-    border-radius: 50%;
     background-clip: content-box;
     padding: 4px;
+    border-radius: var(--radius-xl);
+  }
+}
+
+@container session-stage (height > 28rem) {
+  @container composer (max-width: 336px) {
+    .composer-toolbar:has([data-model-trigger]) {
+      display: grid;
+      grid-template-columns: var(--target-touch) minmax(var(--target-touch), max-content) minmax(0, 1fr) var(--target-touch);
+    }
+
+    .composer-controls:has([data-model-trigger]) {
+      display: contents;
+    }
+
+    .composer-controls > [data-model-trigger] {
+      grid-column: 3 / -1;
+      min-width: var(--target-touch);
+      max-width: 100%;
+    }
+
+    .composer-controls > [data-picker-trigger="reasoning"] {
+      grid-column: span 2;
+    }
+
+    .composer-controls > [data-picker-trigger="permission"] {
+      grid-column-end: 4;
+    }
+
+    .composer-controls > [data-model-trigger] + [data-picker-trigger="permission"] {
+      grid-column: 1 / 4;
+      justify-content: flex-start;
+    }
+
+    .composer-permission-label,
+    .composer-effort {
+      display: block;
+    }
+  }
+}
+
+@container session-stage (max-height: 28rem) {
+  .composer textarea {
+    min-height: 3rem;
+    max-height: max(3rem, 20cqh);
+    padding-block: 0.5rem;
+  }
+
+  .composer-toolbar {
+    padding: 0 4px 4px;
+    gap: 4px;
+  }
+
+  .composer-controls { gap: 0; }
+  .composer-controls > [data-model-trigger] { min-width: var(--control-height); }
+  .composer-controls .composer-effort,
+  .composer-controls .composer-permission-label { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.composer, .operation-tray) .press-scale:active:not(:disabled) {
+    transform: none;
   }
 }

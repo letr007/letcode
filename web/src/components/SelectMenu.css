@@ -61,6 +61,12 @@
   transition: transform 130ms var(--picker-curve);
 }
 
+.select-menu-list:focus-visible .select-menu-highlight,
+.select-menu-option:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
 .select-menu-highlight[data-instant],
 .select-menu[data-instant] * {
   transition: none !important;

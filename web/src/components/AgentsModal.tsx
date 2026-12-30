@@ -239,7 +239,7 @@ export function AgentsModal(props: AgentsModalProps) {
   return (
     <Show when={mounted()}>
       <div
-        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-[2px] sm:items-center sm:p-4`}
+        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-[var(--bg-sidebar)]/65 backdrop-blur-[2px] sm:items-center sm:p-4`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             guardUnsaved(props.onClose);
@@ -251,14 +251,14 @@ export function AgentsModal(props: AgentsModalProps) {
           aria-modal="true"
           aria-label={t("agents.title")}
           ref={modalRef}
-          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[84dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:h-[76dvh] sm:rounded-xl`}
+          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex h-[92dvh] w-full max-w-3xl flex-col overflow-hidden rounded-t-2xl bg-[var(--bg-elevated)] text-ui text-[var(--text-primary)] shadow-[var(--shadow-elevated)] [overflow-wrap:anywhere] sm:h-[min(640px,84dvh)] sm:rounded-2xl`}
         >
-          <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
+          <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-3 sm:px-6 sm:py-4">
             <div class="min-w-0">
-              <h2 class="text-[14.5px] font-semibold text-[var(--text-primary)]">
+              <h2 class="text-base font-semibold text-[var(--text-primary)]">
                 {t("agents.title")}
               </h2>
-              <p class="mt-0.5 text-[12px] text-[var(--text-muted)]">
+              <p class="mt-1 text-meta text-[var(--text-muted)]">
                 {t("agents.subtitle")}
               </p>
             </div>
@@ -266,9 +266,9 @@ export function AgentsModal(props: AgentsModalProps) {
               type="button"
               onClick={() => guardUnsaved(props.onClose)}
               aria-label={t("settings.close")}
-              class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              class="press-scale -me-2 flex size-11 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] sm:me-0 sm:size-[var(--control-height)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
             >
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4">
                 <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
               </svg>
             </button>
@@ -282,21 +282,21 @@ export function AgentsModal(props: AgentsModalProps) {
             <div class="accordion-inner">
               <div
                 role={pendingDiscard() ? "alert" : undefined}
-                class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-soft)] px-5 py-2 text-xs text-[var(--warn)]"
+                class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-soft)] px-4 py-2 text-meta text-[var(--warn)]"
               >
                 <span>{t("settings.unsavedPrompt")}</span>
-                <div class="flex items-center gap-1.5">
+                <div class="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setPendingDiscard(null)}
-                    class="press-scale rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
+                    class="settings-action press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-ui font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]"
                   >
                     {t("settings.keepEditing")}
                   </button>
                   <button
                     type="button"
                     onClick={confirmDiscard}
-                    class="press-scale rounded-md bg-[var(--danger)] px-2.5 py-1 text-[11px] font-semibold text-[var(--bg-canvas)] hover:opacity-90"
+                    class="settings-action press-scale rounded-lg bg-[var(--danger)] px-3 text-ui font-medium text-[var(--bg-canvas)] hover:opacity-90"
                   >
                     {t("settings.discardChanges")}
                   </button>
@@ -307,7 +307,7 @@ export function AgentsModal(props: AgentsModalProps) {
 
           <Show when={error()}>
             {(err) => (
-              <div class="anim-inline-in border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-5 py-2 text-xs text-[var(--danger)]">
+              <div role="alert" class="anim-inline-in border-b border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 py-2 text-meta text-[var(--danger)]">
                 {err()}
               </div>
             )}
@@ -316,7 +316,7 @@ export function AgentsModal(props: AgentsModalProps) {
           <Show
             when={!loading() || experts().length > 0}
             fallback={
-              <div class="flex flex-1 items-center justify-center text-xs text-[var(--text-muted)]">
+              <div class="flex flex-1 items-center justify-center text-meta text-[var(--text-muted)]">
                 {t("messages.loading")}
               </div>
             }
@@ -339,19 +339,20 @@ export function AgentsModal(props: AgentsModalProps) {
                       <button
                         type="button"
                         data-nav-key={expert.agent_name}
+                        aria-current={active() ? "true" : undefined}
                         disabled={saving()}
                         onClick={() => selectExpert(expert)}
-                        class={`press-scale relative z-10 shrink-0 rounded-lg border px-2.5 py-2 text-left transition sm:w-full ${
+                        class={`settings-action press-scale relative z-10 max-w-full shrink-0 rounded-lg px-3 py-2 text-left sm:w-full ${
                           active()
-                            ? "border-transparent text-[var(--text-primary)]"
-                            : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                            ? "text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)]"
                         }`}
                       >
                         <div class="flex items-center justify-between gap-2">
-                          <span class="font-mono text-[12px] font-semibold">
+                          <span class="truncate font-mono text-ui font-semibold">
                             {expert.agent_name}
                           </span>
-                          <span class="font-mono text-[10px] text-[var(--text-muted)]">
+                          <span class="shrink-0 text-meta text-[var(--text-muted)]">
                             {expert.follow_main
                               ? t("agents.followingMain")
                               : expert.allowed_models.length > 0
@@ -360,7 +361,7 @@ export function AgentsModal(props: AgentsModalProps) {
                           </span>
                         </div>
                         <Show when={!expert.follow_main && (expert.allowed_models[0] ?? expert.route_id)}>
-                          <div class="mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                          <div class="mt-1 truncate font-mono text-meta text-[var(--text-muted)]">
                             {expert.allowed_models[0] ?? expert.route_id}
                           </div>
                         </Show>
@@ -372,27 +373,27 @@ export function AgentsModal(props: AgentsModalProps) {
 
               <Show when={selectedExpert()}>
                 {(expert) => (
-                  <div ref={contentRef} class="flex min-h-0 flex-1 flex-col">
-                    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5 text-xs">
-                      <div class="min-w-0">
-                        <span class="font-mono font-semibold text-[var(--text-primary)]">
+                  <div ref={contentRef} class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-6 sm:[scrollbar-gutter:stable]">
+                    <div class="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] py-3">
+                      <div class="min-w-0 flex-[1_1_8rem]">
+                        <h3 class="font-mono text-sm font-semibold text-[var(--text-primary)]">
                           {expert().agent_name}
-                        </span>
+                        </h3>
                         <Show when={expert().follow_main || (expert().allowed_models[0] ?? expert().route_id)}>
-                          <span class="ml-2 font-mono text-[11px] text-[var(--text-muted)]">
+                          <span class="mt-1 block truncate font-mono text-meta text-[var(--text-muted)]">
                             {expert().follow_main
                               ? t("agents.followingMain")
                               : `${t("agents.defaultRoute")} · ${expert().allowed_models[0] ?? expert().route_id}`}
                           </span>
                         </Show>
                       </div>
-                      <div class="flex items-center gap-1.5">
+                      <div class="flex items-center gap-2">
                         <Show when={draftModels().length > 0}>
                           <button
                             type="button"
                             disabled={saving() || expert().follow_main}
                             onClick={() => void saveAllowedModels([])}
-                            class="press-scale rounded-md px-2 py-1 text-[11px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                            class="settings-action press-scale rounded-lg px-2 text-ui text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-50"
                           >
                             {t("agents.resetDefault")}
                           </button>
@@ -401,21 +402,22 @@ export function AgentsModal(props: AgentsModalProps) {
                           type="button"
                           disabled={saving() || expert().follow_main || !isDirty()}
                           onClick={() => void saveAllowedModels(draftModels())}
-                          class="press-scale inline-flex items-center gap-1.5 rounded-md bg-[var(--btn-primary-bg)] px-3 py-1 text-[11.5px] font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-30"
+                          aria-busy={saving()}
+                          class="settings-submit settings-action press-scale rounded-lg bg-[var(--btn-primary-bg)] px-4 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:opacity-90 disabled:opacity-40"
                         >
                           <Show when={saving()}>
-                            <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
+                            <span aria-hidden="true" class="size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent motion-reduce:animate-none" />
                           </Show>
                           <span>{t("settings.providers.save")}</span>
                         </button>
                       </div>
                     </div>
 
-                    <div class="flex flex-wrap items-start gap-x-6 gap-y-3 border-b border-[var(--border-subtle)] px-4 py-3 text-xs">
+                    <div class="flex flex-wrap items-start gap-4 border-b border-[var(--border-subtle)] py-4">
                       <div class="flex w-full items-center justify-between gap-3">
                         <div>
-                          <div>{t("agents.followMain")}</div>
-                          <p class="mt-1 text-[10.5px] leading-snug text-[var(--text-muted)]">
+                          <div class="font-medium">{t("agents.followMain")}</div>
+                          <p class="mt-1 text-meta text-[var(--text-muted)]">
                             {t("agents.followMainHint")}
                           </p>
                         </div>
@@ -427,8 +429,8 @@ export function AgentsModal(props: AgentsModalProps) {
                         />
                       </div>
                       <Show when={expert().reasoning_efforts.length > 0 || expert().reasoning_effort}>
-                        <div class="min-w-[12rem] flex-1">
-                          <div class="mb-1 text-[11px] text-[var(--text-muted)]">
+                        <div class="min-w-0 flex-[1_1_12rem]">
+                          <div class="mb-1 text-ui font-medium text-[var(--text-secondary)]">
                             {t("agents.reasoningEffort")}
                           </div>
                           <SelectMenu
@@ -444,8 +446,8 @@ export function AgentsModal(props: AgentsModalProps) {
                       <Show when={expert().agent_name === "historian"}>
                         <div class="flex w-full items-center justify-between gap-3">
                           <div>
-                            <div>{t("agents.historianFallback")}</div>
-                            <p class="mt-1 text-[10.5px] leading-snug text-[var(--text-muted)]">
+                            <div class="font-medium">{t("agents.historianFallback")}</div>
+                            <p class="mt-1 text-meta text-[var(--text-muted)]">
                               {t("agents.historianFallbackHint")}
                             </p>
                           </div>
@@ -459,8 +461,8 @@ export function AgentsModal(props: AgentsModalProps) {
                       </Show>
                       <Show when={expert().backend}>
                         {(backend) => (
-                          <div class="min-w-[12rem] flex-1">
-                            <div class="mb-1 text-[11px] text-[var(--text-muted)]">
+                          <div class="min-w-0 flex-[1_1_12rem]">
+                            <div class="mb-1 text-ui font-medium text-[var(--text-secondary)]">
                               {t("agents.reviewerBackend")}
                             </div>
                             <SegmentedControl
@@ -473,7 +475,7 @@ export function AgentsModal(props: AgentsModalProps) {
                               ariaLabel={t("agents.reviewerBackend")}
                               onChange={(value) => void saveRouteSetting("backend", value)}
                             />
-                            <p class="mt-1 text-[10.5px] leading-snug text-[var(--text-muted)]">
+                            <p class="mt-1 text-meta text-[var(--text-muted)]">
                               {t("agents.backendHint")}
                             </p>
                           </div>
@@ -481,18 +483,19 @@ export function AgentsModal(props: AgentsModalProps) {
                       </Show>
                     </div>
 
-                    <div class="border-b border-[var(--border-subtle)] px-4 py-2">
-                      <p class="mb-2 text-[11px] text-[var(--text-muted)]">{t("agents.modelOrderHint")}</p>
+                    <div class="pt-4 pb-2">
+                      <p class="mb-2 text-meta text-[var(--text-muted)]">{t("agents.modelOrderHint")}</p>
                       <input
                         type="text"
                         value={modelFilter()}
                         onInput={(e) => setModelFilter(e.currentTarget.value)}
                         placeholder={t("settings.modelSearch")}
-                        class="w-full bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                        aria-label={t("settings.modelSearch")}
+                        class="settings-input text-ui"
                       />
                     </div>
 
-                    <div class="min-h-0 flex-1 overflow-y-auto p-3">
+                    <div>
                       <div class="space-y-1">
                         <For each={filteredModels()}>
                           {(model) => {
@@ -505,29 +508,29 @@ export function AgentsModal(props: AgentsModalProps) {
                                 disabled={saving() || expert().follow_main}
                                 aria-pressed={checked()}
                                 onClick={() => toggleModel(model.id)}
-                                class={`press-scale flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left transition disabled:opacity-50 ${
+                                class={`settings-choice press-scale flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-2 py-2 text-left disabled:cursor-not-allowed disabled:opacity-50 ${
                                   checked()
-                                    ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
-                                    : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                                    ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                                    : "text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)]"
                                 }`}
                               >
                                 <div class="min-w-0">
-                                  <div class="truncate text-[12.5px] font-medium">
+                                  <div class="truncate text-ui font-medium">
                                     {model.label}
                                   </div>
-                                  <div class="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                                  <div class="truncate font-mono text-meta text-[var(--text-muted)]">
                                     {model.id}
                                   </div>
                                 </div>
                                 <span
-                                  class={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors duration-150 ${
+                                  class={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border transition-colors duration-150 ${
                                     checked()
                                       ? "border-[var(--text-primary)] bg-[var(--text-primary)] text-[var(--bg-canvas)]"
                                       : "border-[var(--border-strong)]"
                                   }`}
                                 >
                                   <Show when={checked()}>
-                                    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" class="anim-check-in h-2.5 w-2.5">
+                                    <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" class="anim-check-in size-3">
                                       <path stroke-linecap="round" stroke-linejoin="round" d="M2.2 6.3 4.7 8.8 9.8 3.5" />
                                     </svg>
                                   </Show>
@@ -538,7 +541,7 @@ export function AgentsModal(props: AgentsModalProps) {
                                   type="button"
                                   disabled={saving() || expert().follow_main || isDefault()}
                                   onClick={(e) => setDefaultModel(model.id, e.currentTarget)}
-                                  class={`anim-inline-in press-scale shrink-0 rounded-md border px-2 py-1 text-[11px] transition disabled:opacity-60 ${
+                                  class={`settings-action anim-inline-in press-scale shrink-0 rounded-lg border px-2 text-meta disabled:opacity-60 ${
                                     isDefault()
                                       ? "border-[var(--border-strong)] bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
                                       : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"

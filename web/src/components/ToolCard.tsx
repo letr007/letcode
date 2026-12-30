@@ -268,42 +268,21 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
 
   return (
     <div>
-      <div class="mb-1 flex flex-wrap items-center justify-between gap-x-2 font-medium text-[var(--text-muted)]">
-        <span>{t("tool.arguments")}</span>
-        <Show when={props.parsed}>
-          <div class="flex gap-1">
-            <button
-              type="button"
-              aria-pressed={mode() === "formatted"}
-              onClick={() => setMode("formatted")}
-              class={`rounded px-1.5 py-0.5 transition ${
-                mode() === "formatted"
-                  ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-              }`}
-            >
-              {t("tool.output.formatted")}
-            </button>
-            <button
-              type="button"
-              aria-pressed={mode() === "raw"}
-              onClick={() => setMode("raw")}
-              class={`rounded px-1.5 py-0.5 transition ${
-                mode() === "raw"
-                  ? "bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
-              }`}
-            >
-              {t("tool.output.raw")}
-            </button>
-          </div>
+      <div class="tool-view-bar">
+        <Show when={props.parsed} fallback={<span>{t("tool.arguments")}</span>}>
+          <button type="button" aria-pressed={mode() === "formatted"} onClick={() => setMode("formatted")}>
+            {t("tool.arguments")}
+          </button>
+          <button type="button" aria-pressed={mode() === "raw"} onClick={() => setMode("raw")}>
+            {t("tool.output.raw")}
+          </button>
         </Show>
       </div>
 
       <Show
         when={mode() === "formatted" && props.parsed}
         fallback={
-          <pre class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono leading-relaxed text-[var(--text-secondary)]">
+          <pre class="max-h-56 overflow-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3 font-mono leading-5 text-[var(--text-secondary)]">
             {props.raw}
           </pre>
         }
@@ -314,20 +293,20 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
               {(() => {
                 const cmd = () => args() as Extract<ParsedToolArgs, { kind: "command" }>;
                 return (
-                  <div class="space-y-1.5">
-                    <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono leading-relaxed text-[var(--text-primary)]">
+                  <div class="space-y-2">
+                    <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3 font-mono leading-5 text-[var(--text-primary)]">
                       $ {cmd().command}
                     </pre>
                     <Show when={cmd().background || cmd().timeoutSecs !== null}>
-                      <div class="flex flex-wrap items-center gap-1.5 font-mono text-[var(--text-muted)]">
+                      <div class="flex flex-wrap items-center gap-2 font-mono text-[var(--text-muted)]">
                         <Show when={cmd().background}>
-                          <span class="rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[var(--accent)]">
+                          <span class="text-[var(--text-secondary)]">
                             {t("tool.command.background")}
                           </span>
                         </Show>
                         <Show when={cmd().timeoutSecs !== null}>
-                          <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5">
-                            timeout {cmd().timeoutSecs}s
+                          <span>
+                            {t("tool.command.timeLimit", { seconds: cmd().timeoutSecs! })}
                           </span>
                         </Show>
                       </div>
@@ -340,7 +319,7 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
               {(() => {
                 const git = () => args() as Extract<ParsedToolArgs, { kind: "git" }>;
                 return (
-                  <div class="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-2.5 py-2 font-mono text-[var(--text-primary)]">
+                  <div class="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] px-3 py-2 font-mono text-[var(--text-primary)]">
                     <span>$ {git().command}</span>
                     <Show when={git().maxCount !== null}>
                       <span class="text-[var(--text-muted)]">
@@ -358,10 +337,10 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
               <div class="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)]">
                 <For each={(args() as Extract<ParsedToolArgs, { kind: "questions" }>).questions}>
                   {(q) => (
-                    <div class="space-y-1 px-2.5 py-2">
+                    <div class="space-y-1 px-3 py-2">
                       <div class="flex flex-wrap items-baseline gap-2">
                         <Show when={q.header}>
-                          <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[var(--text-secondary)]">
+                          <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[var(--text-secondary)]">
                             {q.header}
                           </span>
                         </Show>
@@ -371,7 +350,7 @@ function ToolArgsBlock(props: { parsed: ParsedToolArgs | null; raw: string }) {
                         <div class="flex flex-wrap gap-1">
                           <For each={q.options}>
                             {(opt) => (
-                              <span class="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[var(--text-muted)]">
+                              <span class="rounded border border-[var(--border-subtle)] px-2 py-1 text-[var(--text-muted)]">
                                 {opt}
                               </span>
                             )}
@@ -547,7 +526,7 @@ function ToolStepHeading(props: {
   });
   return (
     <>
-      <span class="grid w-5 shrink-0 place-items-center" aria-hidden="true">
+      <span class="tool-step-icon" aria-hidden="true">
         <StatusIcon status={props.status} />
       </span>
       <span class="tool-step-heading flex min-w-0 flex-1 items-baseline gap-2">
@@ -577,7 +556,7 @@ function ToolStepHeading(props: {
         aria-hidden="true"
         viewBox="0 0 16 16"
         fill="currentColor"
-        class="tool-step-arrow h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-200"
+        class="tool-step-arrow size-4 shrink-0 text-[var(--text-muted)] transition-transform duration-200"
       >
         <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
       </svg>
@@ -589,24 +568,24 @@ export function StatusIcon(props: { status: string }) {
   return (
     <Switch
       fallback={
-        <span class="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-[var(--border-strong)]" />
+        <span class="size-3 shrink-0 rounded-md border border-[var(--border-strong)]" />
       }
     >
       <Match when={props.status === "running"}>
-        <span class="h-3.5 w-3.5 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
+        <span class="size-4 shrink-0 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
       </Match>
       <Match when={props.status === "success"}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4 shrink-0 text-[var(--ok)]">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="size-4 shrink-0 text-[var(--ok)]">
           <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
         </svg>
       </Match>
       <Match when={props.status === "failure"}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4 shrink-0 text-[var(--danger)]">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0 text-[var(--danger)]">
           <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 4.5 7 7m0-7-7 7" />
         </svg>
       </Match>
       <Match when={props.status === "cancelled"}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" class="h-4 w-4 shrink-0 text-[var(--warn)]">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4 shrink-0 text-[var(--warn)]">
           <circle cx="8" cy="8" r="5.5" />
           <path stroke-linecap="round" d="m5.5 10.5 5-5" />
         </svg>
@@ -760,7 +739,7 @@ export function ToolCard(props: {
 
       <div class="accordion-grid tool-disclosure" data-open={expanded()} inert={!expanded()}>
         <div class="accordion-inner min-w-0">
-          <div class="tool-step-body space-y-2.5 text-meta">
+          <div class="tool-step-body space-y-3 text-meta">
               <Show when={headline() === toolPath(argsObj()) && /[\\/]/.test(headline() ?? "") && !isFileEdit()}>
                 <div class="break-all font-mono text-[var(--text-muted)] sm:hidden">{headline()}</div>
               </Show>
@@ -771,7 +750,7 @@ export function ToolCard(props: {
                     <Show when={sendTool()}>
                       <Show when={sendTo()}>
                         <div>
-                          <div class="mb-1.5 font-medium text-[var(--text-muted)]">
+                          <div class="mb-2 font-medium text-[var(--text-muted)]">
                             {t("tool.sendTo")}
                           </div>
                           <div class="break-all font-mono text-[var(--text-secondary)]">
@@ -780,16 +759,16 @@ export function ToolCard(props: {
                         </div>
                       </Show>
                       <div>
-                        <div class="mb-1.5 font-medium text-[var(--text-muted)]">
+                        <div class="mb-2 font-medium text-[var(--text-muted)]">
                           {t("tool.sendMessage")}
                         </div>
-                        <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-2.5 font-mono leading-relaxed text-[var(--text-secondary)]">
+                        <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] p-3 font-mono leading-5 text-[var(--text-secondary)]">
                           {sendBody()}
                         </pre>
                       </div>
                       <Show when={sendOutcome()}>
                         <div>
-                          <div class="mb-1.5 font-medium text-[var(--text-muted)]">
+                          <div class="mb-2 font-medium text-[var(--text-muted)]">
                             {t("tool.sendResult")}
                           </div>
                           <div
@@ -808,7 +787,7 @@ export function ToolCard(props: {
                     <Show when={patchText()}>
                       {(patch) => (
                         <div>
-                          <div class="mb-1.5 font-medium text-[var(--text-muted)]">
+                          <div class="mb-2 font-medium text-[var(--text-muted)]">
                             {t("tool.arguments")}
                           </div>
                           <DiffPreview text={patch()} />

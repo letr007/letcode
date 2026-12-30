@@ -56,7 +56,7 @@ export function SkillsModal(props: SkillsModalProps) {
   return (
     <Show when={mounted()}>
       <div
-        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-[3px] sm:items-center sm:p-4`}
+        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-4`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             props.onClose();
@@ -68,19 +68,19 @@ export function SkillsModal(props: SkillsModalProps) {
           aria-modal="true"
           aria-label={t("skills.title")}
           ref={modalRef}
-          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex max-h-[84dvh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-elevated)] sm:rounded-2xl`}
+          class={`${closing() ? "anim-modal-out" : "anim-modal"} flex max-h-[85dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl`}
         >
-          <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
+          <header class="flex shrink-0 items-start justify-between gap-4 px-4 py-4 sm:px-6">
             <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <h2 class="text-[15px] font-semibold text-[var(--text-primary)]">
+              <div class="flex items-baseline gap-2">
+                <h2 class="text-lg font-semibold">
                   {t("skills.title")}
                 </h2>
-                <span class="rounded-full bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-muted)]">
+                <span class="text-ui tabular-nums text-[var(--text-muted)]">
                   {allSkills().length}
                 </span>
               </div>
-              <p class="mt-0.5 text-[12px] text-[var(--text-muted)]">
+              <p class="mt-1 text-ui text-[var(--text-secondary)]">
                 {t("skills.subtitle")}
               </p>
             </div>
@@ -88,22 +88,23 @@ export function SkillsModal(props: SkillsModalProps) {
               type="button"
               onClick={() => props.onClose()}
               aria-label={t("settings.close")}
-              class="press-scale flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              class="press-scale -mr-2 grid size-[var(--control-height)] shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
             >
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" class="h-4 w-4">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" class="size-5">
                 <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
               </svg>
             </button>
-          </div>
+          </header>
 
           <Show when={allSkills().length > 0}>
-            <div class="flex items-center gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5">
+            <div class="mx-4 mb-2 flex shrink-0 items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] pl-3 focus-within:border-[var(--accent)] focus-within:outline-2 focus-within:outline-offset-1 focus-within:outline-[var(--accent-border)] sm:mx-6">
               <svg
                 viewBox="0 0 16 16"
                 fill="none"
                 stroke="currentColor"
                 stroke-width="1.5"
-                class="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+                aria-hidden="true"
+                class="size-4 shrink-0 text-[var(--text-muted)]"
               >
                 <circle cx="7.2" cy="7.2" r="4.2" />
                 <path stroke-linecap="round" d="m10.5 10.5 3 3" />
@@ -113,26 +114,30 @@ export function SkillsModal(props: SkillsModalProps) {
                 type="text"
                 value={query()}
                 onInput={(e) => setQuery(e.currentTarget.value)}
+                aria-label={t("skills.search")}
                 placeholder={t("skills.search")}
-                class="w-full bg-transparent text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                class="min-h-[var(--control-height)] min-w-0 flex-1 bg-transparent pr-2 text-base placeholder:text-[var(--text-muted)] focus:outline-none sm:text-sm"
               />
               <Show when={query().length > 0}>
                 <button
                   type="button"
                   onClick={() => setQuery("")}
-                  class="rounded px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  aria-label={t("settings.clearSearch")}
+                  class="grid size-[var(--control-height)] shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-2"
                 >
-                  ×
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" class="size-4">
+                    <path stroke-linecap="round" d="m4 4 8 8M12 4l-8 8" />
+                  </svg>
                 </button>
               </Show>
             </div>
           </Show>
 
-          <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+          <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-4 pt-1 sm:px-4">
             <Show
               when={allSkills().length > 0}
               fallback={
-                <div class="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/50 px-5 py-8 text-center text-[12.5px] text-[var(--text-muted)]">
+                <div class="px-4 py-8 text-center text-sm text-[var(--text-muted)]">
                   {t("skills.empty")}
                 </div>
               }
@@ -140,12 +145,12 @@ export function SkillsModal(props: SkillsModalProps) {
               <Show
                 when={filteredSkills().length > 0}
                 fallback={
-                  <div class="py-8 text-center text-[12.5px] text-[var(--text-muted)]">
+                  <div class="px-4 py-8 text-center text-sm text-[var(--text-muted)]">
                     {t("skills.noMatches")}
                   </div>
                 }
               >
-                <div class="space-y-1.5">
+                <div class="space-y-1">
                   <For each={filteredSkills()}>
                     {(skill) => {
                       const attached = () => store.attachedSkills.includes(skill.name);
@@ -159,45 +164,32 @@ export function SkillsModal(props: SkillsModalProps) {
                               attachSkill(skill.name);
                             }
                           }}
-                          class={`flex w-full items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${
-                            attached()
-                              ? "border-[var(--accent-border)] bg-[var(--accent-soft)]/70"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]"
+                          aria-pressed={attached()}
+                          class={`flex min-h-11 w-full items-start justify-between gap-3 rounded-lg px-2 py-3 text-left transition-colors duration-[var(--motion-hover)] ${
+                            attached() ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--bg-surface-hover)]"
                           }`}
                         >
                           <div class="min-w-0 flex-1">
-                            <div class="flex flex-wrap items-center gap-1.5">
-                              <span
-                                class={`font-mono text-[12.5px] font-semibold ${
-                                  attached() ? "text-[var(--accent)]" : "text-[var(--text-primary)]"
-                                }`}
-                              >
+                            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1 [overflow-wrap:anywhere]">
+                              <span class="font-mono text-sm font-semibold">
                                 ${skill.name}
                               </span>
                               <Show when={skill.location}>
-                                <span class="rounded bg-[var(--bg-canvas)]/80 px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+                                <span class="text-meta text-[var(--text-muted)]">
                                   {skill.location}
                                 </span>
                               </Show>
                             </div>
                             <Show when={skill.description}>
-                              <p class="mt-1 line-clamp-2 text-[11.5px] leading-snug text-[var(--text-muted)]">
+                              <p class="mt-1 line-clamp-2 text-ui text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                                 {skill.description}
                               </p>
                             </Show>
                           </div>
-                          <span
-                            class={`mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
-                              attached()
-                                ? "border-[var(--accent-border)] bg-[var(--accent)] text-[var(--accent-ink)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
-                            }`}
-                          >
-                            <Show when={attached()}>
-                              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" class="h-3 w-3">
-                                <path stroke-linecap="round" stroke-linejoin="round" d="m3.5 8.5 3 3 6-6.5" />
-                              </svg>
-                            </Show>
+                          <span class="inline-flex min-w-20 shrink-0 items-center justify-end gap-1 text-ui font-medium">
+                            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" class="size-4">
+                              <path stroke-linecap="round" stroke-linejoin="round" d={attached() ? "m3.5 8.5 3 3 6-6.5" : "M8 3v10M3 8h10"} />
+                            </svg>
                             <span>{attached() ? t("skills.attached") : t("skills.attach")}</span>
                           </span>
                         </button>
@@ -210,22 +202,22 @@ export function SkillsModal(props: SkillsModalProps) {
           </div>
 
           <Show when={attachedCount() > 0}>
-            <div class="flex items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/60 px-5 py-3 text-[12px]">
+            <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-3 text-ui sm:px-6">
               <span class="text-[var(--text-secondary)]">
                 {t("skills.selectedCount", { count: attachedCount() })}
               </span>
-              <div class="flex items-center gap-2">
+              <div class="ml-auto flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => clearAttachedSkills()}
-                  class="rounded-lg px-2.5 py-1 text-[11.5px] text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                  class="min-h-[var(--control-height)] rounded-lg px-2 py-1 text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                 >
                   {t("skills.clearAll")}
                 </button>
                 <button
                   type="button"
                   onClick={() => props.onClose()}
-                  class="press-scale rounded-lg bg-[var(--accent)] px-3 py-1 text-[11.5px] font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
+                  class="press-scale min-h-[var(--control-height)] rounded-lg bg-[var(--accent)] px-4 py-1 font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)]"
                 >
                   {t("settings.close")}
                 </button>

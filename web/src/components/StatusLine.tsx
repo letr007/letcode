@@ -35,8 +35,7 @@ function ContextUsageRing(props: { percent: number }) {
     const pct = clamped();
     if (pct >= 95) return "var(--danger)";
     if (pct >= 80) return "var(--warn)";
-    if (pct >= 60) return "var(--accent)";
-    return "var(--ok)";
+    return "var(--text-secondary)";
   };
 
   return (
@@ -83,7 +82,7 @@ function ContextUsageBar(props: {
     >
       <Show when={props.cachePct > 0}>
         <span
-          class="h-full bg-[var(--warn)] transition-all duration-300 motion-reduce:transition-none"
+          class="h-full bg-[var(--text-muted)] transition-all duration-300 motion-reduce:transition-none"
           style={{ width: `${props.cachePct}%` }}
         />
       </Show>
@@ -95,7 +94,7 @@ function ContextUsageBar(props: {
       </Show>
       <Show when={props.outputPct > 0}>
         <span
-          class="h-full bg-[var(--ok)] transition-all duration-300 motion-reduce:transition-none"
+          class="h-full bg-[var(--text-secondary)] transition-all duration-300 motion-reduce:transition-none"
           style={{ width: `${props.outputPct}%` }}
         />
       </Show>
@@ -114,8 +113,8 @@ const COMPOSITION_ORDER = ["system", "tools", "skills", "messages", "other"];
 
 const COMPOSITION_COLORS: Record<string, string> = {
   system: "var(--accent)",
-  tools: "var(--warn)",
-  skills: "var(--ok)",
+  tools: "color-mix(in srgb, var(--text-primary) 50%, var(--text-secondary))",
+  skills: "color-mix(in srgb, var(--text-muted) 50%, var(--border-strong))",
   messages: "var(--text-secondary)",
   other: "var(--text-muted)",
 };
@@ -246,9 +245,7 @@ function TuiScannerBar(props: { mode: "running" | "compacting" }) {
   const [frame, setFrame] = createSignal(0);
 
   onMount(() => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      return;
-    }
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     let raf = 0;
     let last = performance.now();
     const tick = (now: number) => {
@@ -260,13 +257,27 @@ function TuiScannerBar(props: { mode: "running" | "compacting" }) {
       }
       raf = requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
-    onCleanup(() => cancelAnimationFrame(raf));
+    const syncMotion = () => {
+      cancelAnimationFrame(raf);
+      if (reduced.matches) {
+        setFrame(0);
+      } else {
+        last = performance.now();
+        raf = requestAnimationFrame(tick);
+      }
+    };
+    syncMotion();
+    reduced.addEventListener("change", syncMotion);
+    onCleanup(() => {
+      cancelAnimationFrame(raf);
+      reduced.removeEventListener("change", syncMotion);
+    });
   });
 
   return (
     <span
-      class="footer-scanner inline-flex items-center gap-0"
+      class="footer-scanner inline-flex shrink-0 items-center gap-0"
+      role="img"
       aria-label={props.mode === "compacting" ? t("app.status.compacting") : t("app.status.running")}
     >
       <For each={SCANNER_INDICES}>
@@ -370,7 +381,11 @@ export function StatusLine(props: StatusLineProps) {
     updateCtxPosition();
     const onResize = () => updateCtxPosition();
     window.addEventListener("resize", onResize);
-    onCleanup(() => window.removeEventListener("resize", onResize));
+    window.visualViewport?.addEventListener("resize", onResize);
+    onCleanup(() => {
+      window.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("resize", onResize);
+    });
   });
 
   onMount(() => {
@@ -386,11 +401,16 @@ export function StatusLine(props: StatusLineProps) {
       closeCtx();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") closeCtx();
+      if (event.key !== "Escape" || !ctxOpen()) return;
+      if (ctxPopup?.contains(document.activeElement)) {
+        ctxAnchor?.querySelector("button")?.focus({ preventScroll: true });
+      }
+      closeCtx();
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
     onCleanup(() => {
+      window.clearTimeout(ctxTimer);
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     });
@@ -399,9 +419,10 @@ export function StatusLine(props: StatusLineProps) {
   const snapshot = () => store.snapshot;
   const usage = () => snapshot()?.token_usage ?? null;
   const status = () => snapshot()?.session.status ?? "idle";
-  const hasPendingApproval = () =>
-    (snapshot()?.pending_permissions.length ?? 0) > 0 ||
-    (snapshot()?.pending_questions.length ?? 0) > 0;
+  const pendingLabel = () => {
+    if (snapshot()?.pending_permissions.length) return t("interaction.permission");
+    if (snapshot()?.pending_questions.length) return t("interaction.question");
+  };
 
   const tokenSegments = () => {
     const u = usage();
@@ -506,19 +527,20 @@ export function StatusLine(props: StatusLineProps) {
     todos().filter((item) => item.status === "completed").length;
 
   return (
-    <div class="status-footer shrink-0 px-3.5 sm:px-6">
-      <div ref={lineRef} class="status-line mx-auto flex min-h-6 max-w-thread flex-nowrap items-center justify-between gap-x-1 whitespace-nowrap px-1 text-meta tabular-nums text-[var(--text-muted)] sm:gap-x-3">
-      <div ref={leftRef} class="flex min-w-0 flex-1 items-center gap-1 sm:gap-1.5">
+    <div class="status-footer shrink-0 px-4 sm:px-6">
+      <div ref={lineRef} class="status-line mx-auto flex min-h-6 max-w-thread flex-nowrap items-center justify-between gap-x-1 whitespace-nowrap text-meta tabular-nums text-[var(--text-muted)] sm:gap-x-3">
+      <div ref={leftRef} class="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
         <Show
           when={status() === "running" || status() === "compacting"}
           fallback={
-            <Show when={hasPendingApproval()}>
-              <span
-                class="font-mono font-semibold text-[var(--warn)]"
-                title={t("interaction.permission")}
-              >
-                [!]
-              </span>
+            <Show when={pendingLabel()}>
+              {(label) => (
+                <span class="inline-flex text-[var(--text-secondary)]" title={label()} role="img" aria-label={label()}>
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4" aria-hidden="true">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 2h10v9H8l-4 3v-3H3zM8 4.5v2m0 2v.1" />
+                  </svg>
+                </span>
+              )}
             </Show>
           }
         >
@@ -539,7 +561,7 @@ export function StatusLine(props: StatusLineProps) {
                 <circle cx="11.5" cy="6" r="1.5" />
                 <path stroke-linecap="round" d="M5 5.3v5.4M5 10.5c0-2.4 6.5-1.3 6.5-3" />
               </svg>
-              <span class="max-w-[140px] truncate">{branch()}</span>
+              <span class="max-w-36 truncate">{branch()}</span>
             </span>
           )}
         </Show>
@@ -548,7 +570,7 @@ export function StatusLine(props: StatusLineProps) {
           {(ctx) => (
             <span data-status-priority="8" style={{ display: "none" }} class="inline-flex shrink-0 items-center gap-1 font-mono text-[var(--text-muted)]">
               <span class="opacity-45">·</span>
-              <span class="max-w-[90px] truncate">{ctx()}</span>
+              <span class="max-w-24 truncate">{ctx()}</span>
             </span>
           )}
         </Show>
@@ -560,9 +582,12 @@ export function StatusLine(props: StatusLineProps) {
               onClick={() => props.onOpenSettings?.("model")}
               data-status-priority="3"
               style={{ display: "none" }}
-              class="inline-flex shrink-0 items-center gap-1 px-1 font-medium text-[var(--warn)] transition"
+              aria-label={`${t("settings.fastMode")}: ${fast()}`}
+              class="inline-flex shrink-0 items-center gap-1 px-1 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
-              <span>⚡</span>
+              <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 1.5 3 9h4l-.5 5.5L13 7H9z" />
+              </svg>
               <span>{fast()}</span>
             </button>
           )}
@@ -574,7 +599,7 @@ export function StatusLine(props: StatusLineProps) {
             onClick={() => props.onOpenSettings?.("safety")}
             data-status-priority="4"
             style={{ display: "none" }}
-            class="inline-flex shrink-0 items-center gap-1 px-1 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+            class="inline-flex shrink-0 items-center gap-1 px-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 shrink-0 text-[var(--text-muted)]">
               <path stroke-linecap="round" stroke-linejoin="round" d="M8 2 3 4v3.8c0 3.1 2.1 5.6 5 6.4 2.9-.8 5-3.3 5-6.4V4L8 2Z" />
@@ -591,9 +616,9 @@ export function StatusLine(props: StatusLineProps) {
               title={t("status.fake", { client: fake() })}
               data-status-priority="5"
               style={{ display: "none" }}
-              class="inline-flex shrink-0 items-center gap-1 px-1 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+              class="inline-flex shrink-0 items-center gap-1 px-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" class="h-3 w-3 shrink-0 text-[var(--text-muted)]">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-3 w-3 shrink-0 text-[var(--text-muted)]">
                 <path
                   stroke-linecap="round"
                   stroke-linejoin="round"
@@ -611,10 +636,14 @@ export function StatusLine(props: StatusLineProps) {
           <button
             type="button"
             onClick={() => props.onToggleTodos?.()}
-            class="hidden shrink-0 sm:inline-flex items-center gap-1 px-1 text-[var(--text-secondary)] transition hover:text-[var(--text-primary)]"
+            title={t("status.tasks", { done: doneTodos(), total: todos().length })}
+            aria-label={t("todo.toggle")}
+            class="hidden shrink-0 items-center gap-1 px-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] sm:inline-flex"
           >
-            <span class="text-[var(--ok)]">✓</span>
-            <span>{doneTodos()}/{todos().length}</span>
+            <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="h-4 w-4">
+              <path stroke-linecap="round" stroke-linejoin="round" d="m2 5 1.5 1.5L6 3.5M8 5h6M2 11l1.5 1.5L6 9.5M8 11h6" />
+            </svg>
+            {t("messages.todos")}
           </button>
         </Show>
 
@@ -625,18 +654,18 @@ export function StatusLine(props: StatusLineProps) {
             title={snapshot()?.session.id}
             data-status-priority="9"
             style={{ display: "none" }}
-            class="inline-flex shrink-0 items-center px-1 font-mono transition hover:text-[var(--text-primary)]"
+            class="inline-flex shrink-0 items-center px-1 font-mono hover:text-[var(--text-primary)]"
           >
             {copiedId() ? t("messages.copied") : `#${shortSessionId()}`}
           </button>
         </Show>
       </div>
 
-      <div ref={rightRef} class="flex shrink-0 items-center gap-1 font-mono sm:gap-1.5">
+      <div ref={rightRef} class="flex shrink-0 items-center gap-1 font-mono sm:gap-2">
         <Show
           when={status() !== "compacting"}
           fallback={
-            <span class="shimmer-text font-sans font-medium">
+            <span class="font-sans font-medium text-[var(--text-secondary)]">
               {t("messages.compacting")}
             </span>
           }
@@ -651,17 +680,18 @@ export function StatusLine(props: StatusLineProps) {
                 <div class="relative" ref={ctxAnchor}>
                   <button
                     type="button"
-                    onClick={() => {
-                      window.clearTimeout(ctxTimer);
-                      if (ctxOpen()) {
+                    onClick={(event) => {
+                      if (ctxOpen() && !ctxClosing()) {
                         closeCtx();
                         return;
                       }
+                      window.clearTimeout(ctxTimer);
                       setCtxClosing(false);
                       updateCtxPosition();
                       setCtxOpen(true);
+                      if (event.detail === 0) queueMicrotask(() => ctxPopup?.focus({ preventScroll: true }));
                     }}
-                    aria-expanded={ctxOpen()}
+                    aria-expanded={ctxOpen() && !ctxClosing()}
                     aria-haspopup="dialog"
                     aria-label={t("status.contextShow")}
                     title={t("app.tokensTooltip", {
@@ -669,24 +699,13 @@ export function StatusLine(props: StatusLineProps) {
                       window: formatCompact(u().context_window_tokens),
                       pct: seg().usedPct,
                     })}
-                    class="flex items-center gap-1.5 px-1 transition sm:gap-2"
+                    class="flex items-center gap-2 px-1 hover:text-[var(--text-primary)]"
                   >
-                    <Show when={u().context_window_tokens > 0}>
-                      <span data-status-priority="7" style={{ display: "none" }} class="inline-flex">
-                        <ContextUsageBar
-                          class="flex h-[5px] w-14"
-                          cachePct={seg().cachePct}
-                          inputPct={seg().inputPct}
-                          outputPct={seg().outputPct}
-                        />
-                      </span>
-                    </Show>
-
-                    <span data-status-priority="1" style={{ display: "none" }} class="inline-flex items-center gap-1.5">
-                      <span class="text-[var(--accent)]">
+                    <span data-status-priority="1" style={{ display: "none" }} class="inline-flex items-center gap-2">
+                      <span class="text-[var(--text-secondary)]" title={t("status.contextInput")}>
                         ↑{formatCompact(u().input_tokens)}
                       </span>
-                      <span class="text-[var(--ok)]">
+                      <span class="text-[var(--text-secondary)]" title={t("status.contextOutput")}>
                         ↓{formatCompact(u().output_tokens)}
                       </span>
                     </span>
@@ -700,19 +719,11 @@ export function StatusLine(props: StatusLineProps) {
                     </Show>
 
                     <Show when={u().context_window_tokens > 0}>
-                      <Show when={seg().cacheHitPct !== null}>
-                        <span
-                          class="max-sm:hidden text-[var(--warn)]"
-                          title={t("status.contextCacheHit")}
-                        >
-                          {seg().cacheHitPct!.toFixed(1)}%
-                        </span>
-                      </Show>
                       <ContextUsageRing percent={seg().usedPct} />
                       <span
                         ref={contextPctRef}
                         class={
-                          seg().usedPct >= 85
+                          seg().usedPct >= 95
                             ? "font-medium text-[var(--danger)]"
                             : "font-medium text-[var(--text-secondary)]"
                         }
@@ -726,13 +737,18 @@ export function StatusLine(props: StatusLineProps) {
                     <Portal>
                       <div
                         ref={ctxPopup}
-                        class={`fixed z-50 max-h-[calc(100vh-5rem)] w-[min(17rem,calc(100vw-1.5rem))] origin-bottom-left overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-left shadow-[var(--shadow-elevated)] ${ctxClosing() ? "anim-popover-out" : "ctx-popover"}`}
+                        role="dialog"
+                        tabIndex={-1}
+                        aria-label={t("status.contextUsage")}
+                        inert={ctxClosing()}
+                        class={`fixed z-50 w-[min(17rem,calc(100vw-1.5rem))] origin-bottom-left overflow-y-auto overscroll-contain rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-3 text-left shadow-[var(--shadow-popover)] ${ctxClosing() ? "anim-popover-out" : "ctx-popover"}`}
                         style={{
                           left: `${ctxPosition().left}px`,
                           bottom: `${ctxPosition().bottom}px`,
+                          "max-height": `${Math.max(0, window.innerHeight - ctxPosition().bottom - 8)}px`,
                         }}
                       >
-                      <div class="flex items-baseline justify-between gap-3">
+                      <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
                         <span class="font-sans text-ui font-semibold text-[var(--text-primary)]">
                           {t("status.contextUsage")}
                         </span>
@@ -767,9 +783,9 @@ export function StatusLine(props: StatusLineProps) {
                         </Show>
                       </Show>
 
-                      <div class="mt-2.5 space-y-1 border-t border-[var(--border-subtle)] pt-2 font-sans text-meta">
+                      <div class="mt-3 space-y-2 border-t border-[var(--border-subtle)] pt-2 font-sans text-meta">
                         <Show when={seg().cacheHitPct !== null}>
-                          <div class="flex justify-between gap-3 text-[var(--text-muted)] sm:hidden">
+                          <div class="flex justify-between gap-3 text-[var(--text-muted)]">
                             <span>{t("status.contextCacheHit")}</span>
                             <span class="font-mono tabular-nums">{seg().cacheHitPct!.toFixed(1)}%</span>
                           </div>
@@ -780,17 +796,14 @@ export function StatusLine(props: StatusLineProps) {
                               class="ctx-detail-row flex items-center justify-between gap-3"
                               style={{ "animation-delay": `${index() * 18}ms` }}
                             >
-                              <span class="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+                              <span class="inline-flex items-center gap-2 text-[var(--text-muted)]">
                                 <span
                                   class="h-1.5 w-1.5 shrink-0 rounded-full"
                                   style={{ background: segment.color }}
                                 />
                                 {segment.label}
                               </span>
-                              <span
-                                class="font-mono tabular-nums"
-                                style={{ color: segment.color }}
-                              >
+                              <span class="font-mono tabular-nums text-[var(--text-secondary)]">
                                 {formatCompact(segment.tokens)}
                               </span>
                             </div>
@@ -801,7 +814,7 @@ export function StatusLine(props: StatusLineProps) {
                             class="ctx-detail-row flex items-center justify-between gap-3"
                             style={{ "animation-delay": `${composition().length * 18}ms` }}
                           >
-                            <span class="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+                            <span class="inline-flex items-center gap-2 text-[var(--text-muted)]">
                               <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--border-strong)]" />
                               {t("status.contextRemaining")}
                             </span>
@@ -825,14 +838,14 @@ export function StatusLine(props: StatusLineProps) {
           </Show>
         </Show>
 
-        <span data-status-priority="10" style={{ display: "none" }} class="inline-flex items-center gap-1.5">
+        <span data-status-priority="10" style={{ display: "none" }} class="inline-flex items-center gap-2">
           <span class="opacity-35">·</span>
           <button
             type="button"
             onClick={() => props.onOpenHelp?.()}
-            class="px-1 font-sans transition hover:text-[var(--text-primary)]"
+            class="px-1 font-sans hover:text-[var(--text-primary)]"
           >
-            / commands
+            {t("help.commands")}
           </button>
         </span>
       </div>

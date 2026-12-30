@@ -430,14 +430,14 @@ export function DirectoryPicker(props: {
       <Portal>
         <div
           data-sessions-overlay
-          class="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-5"
+          class="fixed inset-0 z-[60] flex items-end justify-center sm:items-center sm:p-4"
           onClick={(event) => {
             if (event.target === event.currentTarget) close();
           }}
         >
           <div
             ref={backdropRef}
-            class="pointer-events-none absolute inset-0 bg-black/55 backdrop-blur-[2px]"
+            class="pointer-events-none absolute inset-0 bg-black/50"
           />
           <div
             ref={dialogRef}
@@ -450,9 +450,9 @@ export function DirectoryPicker(props: {
             class="relative flex max-h-[85dvh] w-full max-w-[540px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl"
           >
             <header
-              class="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-3.5"
+              class="flex shrink-0 items-center justify-between gap-4 px-4 pt-3 sm:px-6 sm:pt-4"
             >
-              <h2 class="text-[15px] font-semibold tracking-[-0.015em]">
+              <h2 class="text-base font-semibold">
                 {t("workspace.open")}
               </h2>
               <button
@@ -460,18 +460,18 @@ export function DirectoryPicker(props: {
                 onClick={close}
                 disabled={submitting()}
                 aria-label={t("settings.close")}
-                class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+                class="press-scale flex size-[var(--control-height)] shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
               >
-                <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
-                  <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="size-5" aria-hidden="true">
+                  <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
                 </svg>
               </button>
             </header>
 
-            <div class="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-5 py-4">
+            <div class="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-4 py-3 sm:px-6">
               <Show when={props.clients.length > 0}>
                 <div>
-                  <div class="mb-1 block text-[11px] font-medium text-[var(--text-muted)]">
+                  <div class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                     {t("workspace.client")}
                   </div>
                   <SelectMenu
@@ -487,11 +487,11 @@ export function DirectoryPicker(props: {
               <form onSubmit={jump}>
                 <label
                   for="workspace-directory-path"
-                  class="mb-1 block text-[11px] font-medium text-[var(--text-muted)]"
+                  class="mb-1 block text-ui font-medium text-[var(--text-secondary)]"
                 >
                   {t("workspace.path")}
                 </label>
-                <div class="flex gap-1.5">
+                <div class="flex gap-2">
                   <input
                     id="workspace-directory-path"
                     ref={inputRef}
@@ -509,33 +509,33 @@ export function DirectoryPicker(props: {
                     spellcheck={false}
                     autocomplete="off"
                     disabled={submitting()}
-                    class="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--accent-border)] focus:outline-none disabled:opacity-45"
+                    class="h-[var(--control-height)] min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3 font-mono text-base text-[var(--text-primary)] focus:outline-2 focus:-outline-offset-2 focus:outline-[var(--accent-border)] disabled:opacity-45 lg:text-ui"
                   />
                   <button
                     type="submit"
                     disabled={submitting()}
-                    class="press-scale shrink-0 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-45"
+                    class="press-scale min-h-[var(--control-height)] min-w-11 shrink-0 rounded-lg bg-[var(--accent-soft)] px-3 text-ui font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {t("workspace.go")}
                   </button>
                 </div>
               </form>
 
-              <div class="flex items-center gap-1.5">
+              <div class="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={up}
                   disabled={!listing()?.parent || submitting()}
                   title={t("workspace.parent")}
                   aria-label={t("workspace.parent")}
-                  class="press-scale inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                  class="press-scale inline-flex min-h-[var(--control-height)] shrink-0 items-center gap-1 rounded-lg px-2 text-ui text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <svg
                     viewBox="0 0 16 16"
                     fill="none"
                     stroke="currentColor"
-                    stroke-width="1.6"
-                    class="h-3 w-3"
+                    stroke-width="1.5"
+                    class="size-4"
                   >
                     <path
                       stroke-linecap="round"
@@ -550,13 +550,13 @@ export function DirectoryPicker(props: {
                   <nav
                     ref={breadcrumbRef}
                     aria-label={t("workspace.path")}
-                    class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto whitespace-nowrap font-mono text-[11px] text-[var(--text-muted)]"
+                    class="flex min-w-0 flex-1 items-center overflow-x-auto whitespace-nowrap font-mono text-meta text-[var(--text-secondary)]"
                   >
                     <For each={segments()}>
                       {(segment, index) => (
                         <>
                           <Show when={index() > 0 && segments()[index() - 1]?.label !== "/"}>
-                            <span class="px-0.5 opacity-45" aria-hidden="true">
+                            <span class="text-[var(--text-muted)]" aria-hidden="true">
                               /
                             </span>
                           </Show>
@@ -564,7 +564,8 @@ export function DirectoryPicker(props: {
                             type="button"
                             disabled={submitting() || index() === segments().length - 1}
                             onClick={() => void load(segment.path, -1)}
-                            class={`rounded px-1 py-0.5 transition ${
+                            aria-current={index() === segments().length - 1 ? "location" : undefined}
+                            class={`min-h-[var(--control-height)] min-w-[var(--control-height)] shrink-0 rounded-md px-1 focus-visible:-outline-offset-2 ${
                               index() === segments().length - 1
                                 ? "font-medium text-[var(--text-primary)]"
                                 : "hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
@@ -584,14 +585,14 @@ export function DirectoryPicker(props: {
               </div>
 
               <Show when={listing()}>
-                <div class="flex items-center gap-1.5">
+                <div class="flex items-center gap-2">
                   <div class="relative min-w-0 flex-1">
                     <svg
                       viewBox="0 0 16 16"
                       fill="none"
                       stroke="currentColor"
                       stroke-width="1.5"
-                      class="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]"
+                      class="pointer-events-none absolute left-2 top-1/2 size-4 -translate-y-1/2 text-[var(--text-muted)]"
                     >
                       <circle cx="7.2" cy="7.2" r="4.2" />
                       <path stroke-linecap="round" d="m10.5 10.5 3 3" />
@@ -604,18 +605,19 @@ export function DirectoryPicker(props: {
                         resize(() => setFilterQuery(value));
                       }}
                       placeholder={t("workspace.filterDirectories")}
+                      aria-label={t("workspace.filterDirectories")}
                       disabled={submitting()}
-                      class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] py-1 pl-7 pr-6 text-[11.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-none disabled:opacity-45"
+                      class={`h-[var(--control-height)] w-full rounded-lg bg-[var(--bg-input)] pl-8 text-base text-[var(--text-primary)] placeholder:text-ui placeholder:text-[var(--text-muted)] focus:outline-2 focus:-outline-offset-2 focus:outline-[var(--accent-border)] disabled:opacity-45 lg:text-ui ${filterQuery() ? "pr-12" : "pr-2"}`}
                     />
                     <Show when={filterQuery().length > 0}>
                       <button
                         type="button"
                         onClick={() => resize(() => setFilterQuery(""))}
                         aria-label={t("sidebar.clearSearch")}
-                        class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        class="absolute right-0 top-0 flex size-[var(--control-height)] items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-2"
                       >
-                        <svg viewBox="0 0 16 16" fill="currentColor" class="h-3 w-3">
-                          <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
+                        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="size-4" aria-hidden="true">
+                          <path stroke-linecap="round" d="m4 4 8 8m0-8-8 8" />
                         </svg>
                       </button>
                     </Show>
@@ -626,10 +628,10 @@ export function DirectoryPicker(props: {
                       type="button"
                       onClick={() => resize(() => setShowHidden((v) => !v))}
                       aria-pressed={showHidden()}
-                      class={`press-scale shrink-0 rounded-lg border px-2 py-1 text-[11px] transition ${
+                      class={`press-scale min-h-[var(--control-height)] shrink-0 rounded-lg px-2 text-ui ${
                         showHidden()
-                          ? "border-[var(--border-strong)] bg-[var(--bg-surface-hover)] text-[var(--text-primary)]"
-                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          ? "bg-[var(--session-active-bg)] font-semibold text-[var(--session-active-fg)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                       }`}
                     >
                       {t("workspace.hiddenDirectories", { count: hiddenCount() })}
@@ -638,19 +640,19 @@ export function DirectoryPicker(props: {
                 </div>
               </Show>
 
-              <div ref={contentRef} class="flex min-h-0 flex-1 flex-col gap-2.5">
+              <div ref={contentRef} class="flex min-h-32 flex-1 flex-col gap-2">
                 <Show when={loadError() ?? openError()}>
                   {(message) => (
                     <div
                       role="alert"
-                      class="flex items-center justify-between gap-2 break-words rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] leading-snug text-[var(--danger)]"
+                      class="flex flex-wrap items-center justify-between gap-2 break-words rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-ui text-[var(--danger)]"
                     >
                       <span class="min-w-0 flex-1">{message()}</span>
                       <Show when={loadError()}>
                         <button
                           type="button"
                           onClick={() => void load(undefined, -1)}
-                          class="shrink-0 rounded border border-[var(--danger-border)] px-2 py-0.5 text-[10.5px] font-medium hover:bg-[var(--bg-surface)]"
+                          class="min-h-[var(--control-height)] shrink-0 rounded-lg px-2 text-ui font-medium hover:bg-[var(--bg-surface)]"
                         >
                           {t("workspace.defaultDirectory")}
                         </button>
@@ -661,7 +663,7 @@ export function DirectoryPicker(props: {
 
                 <div
                   ref={listRef}
-                  class="min-h-[160px] flex-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                  class="min-h-24 flex-1 overflow-y-auto"
                 >
                   <For each={visibleDirectories()}>
                     {(directory) => {
@@ -671,12 +673,16 @@ export function DirectoryPicker(props: {
                           type="button"
                           onClick={() => void load(directory.path)}
                           disabled={submitting()}
-                          class="flex w-full items-center gap-2 border-b border-[var(--border-subtle)] px-3 py-2 text-left last:border-b-0 hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                          title={directory.path}
+                          class="flex min-h-[var(--control-height)] w-full items-center gap-2 rounded-lg px-2 py-2 text-left enabled:hover:bg-[var(--bg-surface-hover)] focus-visible:-outline-offset-2 disabled:cursor-not-allowed disabled:opacity-45"
                         >
                           <svg
                             viewBox="0 0 20 20"
-                            fill="currentColor"
-                            class={`h-4 w-4 shrink-0 ${
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.5"
+                            aria-hidden="true"
+                            class={`size-4 shrink-0 ${
                               directory.name.startsWith(".")
                                 ? "text-[var(--text-muted)]/60"
                                 : "text-[var(--text-muted)]"
@@ -684,14 +690,14 @@ export function DirectoryPicker(props: {
                           >
                             <path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.2c.4 0 .78.16 1.06.44l1.1 1.1c.28.28.66.44 1.06.44H16a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 16 15.5H4A1.5 1.5 0 0 1 2.5 14V5.5Z" />
                           </svg>
-                          <span class="min-w-0 flex-1 truncate font-mono text-[12px]">
+                          <span class="min-w-0 flex-1 truncate font-mono text-ui">
                             {directory.name}
                           </span>
                           <Show when={existing()}>
                             {(ws) => (
-                              <span class="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                              <span class="inline-flex shrink-0 items-center gap-1 text-meta text-[var(--text-secondary)]">
                                 <span
-                                  class={`h-1.5 w-1.5 rounded-full ${workspaceDotClass(ws().status)}`}
+                                  class={`size-2 rounded-full ${workspaceDotClass(ws().status)}`}
                                 />
                                 <span>
                                   {ws().status === "running"
@@ -707,7 +713,7 @@ export function DirectoryPicker(props: {
                   </For>
 
                   <Show when={listing() && visibleDirectories().length === 0}>
-                    <div class="px-3 py-6 text-center text-[11.5px] text-[var(--text-muted)]">
+                    <div class="px-3 py-6 text-center text-ui text-[var(--text-muted)]">
                       {filterQuery().trim()
                         ? t("workspace.noMatchingDirectories")
                         : hiddenCount() > 0 && !showHidden()
@@ -720,19 +726,19 @@ export function DirectoryPicker(props: {
             </div>
 
             <footer
-              class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-5 py-3"
+              class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-3 sm:px-6"
             >
               <Show when={pathDiverged()}>
-                <span class="min-w-0 truncate text-[11px] text-[var(--warn)]">
+                <span class="min-w-0 text-meta text-[var(--warn)]">
                   {t("workspace.pathNotApplied")}
                 </span>
               </Show>
-              <div class="ml-auto flex items-center gap-1.5">
+              <div class="ml-auto flex min-w-0 max-w-full items-center gap-2">
                 <button
                   type="button"
                   onClick={close}
                   disabled={submitting()}
-                  class="press-scale rounded-lg px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
+                  class="press-scale min-h-[var(--control-height)] shrink-0 rounded-lg px-3 py-2 text-ui font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:pointer-events-none disabled:opacity-45"
                 >
                   {t("workspace.cancel")}
                 </button>
@@ -741,7 +747,7 @@ export function DirectoryPicker(props: {
                   onClick={() => void selectFolder()}
                   disabled={selectDisabled()}
                   title={pathInput().trim() || listing()?.path || undefined}
-                  class="press-scale inline-flex max-w-[220px] items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--btn-primary-fg)] disabled:cursor-not-allowed disabled:opacity-45"
+                  class="press-scale inline-flex min-h-[var(--control-height)] min-w-0 max-w-[220px] items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Show when={submitting()}>
                     <span class="h-3 w-3 shrink-0 animate-spin rounded-full border-[1.5px] border-current/30 border-t-current" />

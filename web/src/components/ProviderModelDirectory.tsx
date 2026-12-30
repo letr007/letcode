@@ -20,7 +20,7 @@ interface Props {
 }
 
 const ghostAction =
-  "press-scale inline-flex min-h-8 items-center rounded-md px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-auto disabled:opacity-50";
+  "settings-action press-scale inline-flex items-center justify-center rounded-lg px-2 text-ui font-medium text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-50";
 
 function formatContextWindow(tokens?: number | null): string | null {
   if (!tokens || tokens <= 0) return null;
@@ -119,13 +119,13 @@ export function ProviderModelDirectory(props: Props) {
   return (
     <section ref={root} class="relative min-w-0 space-y-3">
       <div class="flex flex-wrap items-center gap-2">
-        <div class="min-w-[min(100%,11rem)] flex-1">
+        <div class="min-w-[min(100%,11rem)] flex-1" title={provider()?.name}>
           <SelectMenu
             value={provider()?.name ?? ""}
             options={providerOptions()}
+            wrapLabel
             disabled={props.busy || props.config.providers.length === 0}
             ariaLabel={t("settings.tab.providers")}
-            class="min-h-9"
             onChange={selectProvider}
           />
         </div>
@@ -138,7 +138,7 @@ export function ProviderModelDirectory(props: Props) {
           type="button"
           disabled={props.busy}
           onClick={(event) => props.onCreateProvider(event)}
-          class="press-scale inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+          class="settings-action press-scale inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-ui font-medium text-[var(--text-primary)] enabled:hover:border-[var(--border-strong)] enabled:hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
         >
           <span aria-hidden="true">+</span>
           <span data-create-provider-label class="inline-block">
@@ -147,14 +147,14 @@ export function ProviderModelDirectory(props: Props) {
         </button>
       </div>
 
-      <div class="relative flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] focus-within:border-[var(--text-muted)]">
+      <div class="settings-search relative flex items-center">
         <svg
           viewBox="0 0 16 16"
           fill="none"
           stroke="currentColor"
           stroke-width="1.5"
           aria-hidden="true"
-          class="pointer-events-none ms-3 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]"
+          class="pointer-events-none ms-3 size-4 shrink-0 text-[var(--text-muted)]"
         >
           <circle cx="7.2" cy="7.2" r="4.2" />
           <path stroke-linecap="round" d="m10.5 10.5 3 3" />
@@ -173,16 +173,16 @@ export function ProviderModelDirectory(props: Props) {
             }
           }}
           placeholder={t("settings.providers.searchDirectory")}
-          class="min-h-9 w-full min-w-0 bg-transparent px-2.5 text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+          class="w-full min-w-0 self-stretch bg-transparent ps-2 pe-12 text-ui text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none [&::-webkit-search-cancel-button]:hidden"
         />
         <Show when={query()}>
           <button
             type="button"
             aria-label={t("settings.clearSearch")}
             onClick={clearSearch}
-            class="anim-inline-in press-scale me-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+            class="settings-action anim-inline-in press-scale absolute end-0 flex size-[var(--control-height)] items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
           >
-            <svg viewBox="0 0 16 16" fill="currentColor" class="h-3.5 w-3.5">
+            <svg viewBox="0 0 16 16" fill="currentColor" class="size-4">
               <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
             </svg>
           </button>
@@ -191,20 +191,20 @@ export function ProviderModelDirectory(props: Props) {
 
       <Show when={!term() && provider()}>
         {(p) => (
-          <div class="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2.5">
+          <div class="border-b border-[var(--border-subtle)] pb-3">
             <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-              <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                <h3 class="break-all text-[13.5px] font-semibold text-[var(--text-primary)]">
+              <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                <h3 class="sr-only">
                   {providerDisplayName(p().name)}
                 </h3>
-                <span class="rounded bg-[var(--bg-canvas)]/70 px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+                <span class="font-mono text-ui text-[var(--text-secondary)]">
                   {p().protocol ?? "completions"}
                 </span>
                 <Show keyed when={status()?.key}>
                   {(key) => (
                     <span
                       role="status"
-                      class={`anim-inline-in inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-[10.5px] font-medium ${
+                      class={`anim-inline-in inline-flex items-center gap-1 rounded-md px-2 py-1 text-meta font-medium ${
                         key === "chatgpt.signed_in"
                           ? "bg-[var(--ok-soft)] text-[var(--ok)]"
                           : "bg-[var(--bg-surface-hover)] text-[var(--text-secondary)]"
@@ -215,13 +215,8 @@ export function ProviderModelDirectory(props: Props) {
                     </span>
                   )}
                 </Show>
-                <Show when={p().name === props.config.active_provider}>
-                  <span class="rounded bg-[var(--bg-surface-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
-                    {t("settings.providers.active")}
-                  </span>
-                </Show>
               </div>
-              <div class="-mx-2 flex flex-wrap items-center gap-0.5">
+              <div class="flex min-w-0 flex-wrap items-center gap-1">
                 <Show
                   keyed
                   when={p().chatgpt_account}
@@ -256,7 +251,7 @@ export function ProviderModelDirectory(props: Props) {
                     fallback={
                       <button
                         type="button"
-                        class={`${ghostAction} hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]`}
+                        class={`${ghostAction} enabled:hover:bg-[var(--danger-soft)] enabled:hover:text-[var(--danger)]`}
                         disabled={props.busy}
                         onClick={() => setDeleteTarget(p().name)}
                       >
@@ -264,11 +259,14 @@ export function ProviderModelDirectory(props: Props) {
                       </button>
                     }
                   >
-                    <span class="anim-inline-in inline-flex items-center gap-0.5">
+                    <span class="anim-inline-in inline-flex min-w-0 flex-wrap items-center gap-1">
+                      <span class="min-w-0 text-ui text-[var(--danger)] [overflow-wrap:anywhere]">
+                        {t("settings.providers.deleteTarget", { name: p().name })}
+                      </span>
                       <button
                         type="button"
                         disabled={props.busy}
-                        class={`${ghostAction} bg-[var(--danger-soft)] text-[var(--danger)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]`}
+                        class="settings-action press-scale rounded-lg bg-[var(--danger)] px-3 text-ui font-medium text-[var(--bg-canvas)] enabled:hover:opacity-90 disabled:opacity-50"
                         onClick={async () => {
                           await props.onDelete(p().name);
                           setDeleteTarget("");
@@ -291,19 +289,19 @@ export function ProviderModelDirectory(props: Props) {
             <div class="accordion-grid" data-open={Boolean(status()?.label)}>
               <div class="accordion-inner">
                 <Show keyed when={status()?.label}>
-                  {(label) => <p class="anim-inline-in pt-1 break-all text-xs text-[var(--text-secondary)]">{label}</p>}
+                  {(label) => <p class="anim-inline-in pt-1 break-all text-meta text-[var(--text-secondary)]">{label}</p>}
                 </Show>
               </div>
             </div>
-            <p class="mt-1 break-all font-mono text-[11px] text-[var(--text-muted)]">
+            <p class="mt-1 break-all font-mono text-meta text-[var(--text-muted)]">
               {p().base_url}
             </p>
           </div>
         )}
       </Show>
 
-      <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <h3 class="text-xs font-semibold text-[var(--text-primary)]" aria-live="polite">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h3 class="text-sm font-semibold text-[var(--text-primary)]" aria-live="polite">
           {t("settings.providers.models", { count: totalModels() })}
         </h3>
         <Show when={!term() && provider()}>
@@ -340,17 +338,17 @@ export function ProviderModelDirectory(props: Props) {
       <Show
         when={providers().length > 0}
         fallback={
-          <div class="rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/50 px-4 py-6 text-center text-xs text-[var(--text-muted)]">
+          <div class="px-4 py-6 text-center text-ui text-[var(--text-muted)]">
             {t(term() ? "settings.modelNoMatches" : "settings.providers.emptyModels")}
           </div>
         }
       >
-        <div class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
+        <div class="divide-y divide-[var(--border-subtle)]">
           <For each={providers()}>
             {(p) => (
               <div>
                 <Show when={term()}>
-                  <h4 class="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/45 px-3 py-1.5 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)]">
+                  <h4 class="py-2 text-ui font-semibold text-[var(--text-secondary)]">
                     {providerDisplayName(p.name)}
                   </h4>
                 </Show>
@@ -366,35 +364,35 @@ export function ProviderModelDirectory(props: Props) {
                             data-provider-name={p.name}
                             data-model-id={model.id}
                             onClick={(event) => props.onInspect(p.name, model, event)}
-                            class="block w-full text-left transition-colors duration-150 motion-reduce:transition-none hover:bg-[var(--bg-surface-hover)] focus-visible:outline-auto disabled:opacity-50"
+                            class="block w-full rounded-lg text-left transition-colors duration-150 motion-reduce:transition-none enabled:hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             <span
                               data-row-content
-                              class="pointer-events-none flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2"
+                              class="pointer-events-none flex min-h-11 w-full items-center justify-between gap-3 px-2 py-2"
                             >
                               <span class="min-w-0">
                                 <span
                                   data-model-title
-                                  class="block w-fit max-w-full break-words text-[12.5px] font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]"
+                                  class="block w-fit max-w-full break-words text-ui font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]"
                                 >
                                   {model.label || model.id}
                                 </span>
                                 <Show when={model.label && model.label !== model.id}>
-                                  <span class="block break-all font-mono text-[10.5px] text-[var(--text-muted)]">
+                                  <span class="block break-all font-mono text-meta text-[var(--text-muted)]">
                                     {model.id}
                                   </span>
                                 </Show>
                               </span>
-                              <span class="flex shrink-0 items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                              <span class="flex shrink-0 items-center gap-2 text-meta text-[var(--text-muted)]">
                                 <Show when={ctx()}>
                                   {(windowSize) => (
-                                    <span class="rounded bg-[var(--bg-canvas)]/70 px-1.5 py-0.5 font-mono text-[10px]">
+                                    <span class="font-mono text-meta">
                                       {windowSize()}
                                     </span>
                                   )}
                                 </Show>
                                 <Show when={model.id === p.default_model}>
-                                  <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                                  <span class="rounded-md bg-[var(--accent-soft)] px-2 py-1 text-meta text-[var(--text-secondary)]">
                                     {t("settings.providers.defaultBadge")}
                                   </span>
                                 </Show>
@@ -402,7 +400,7 @@ export function ProviderModelDirectory(props: Props) {
                                   viewBox="0 0 16 16"
                                   fill="currentColor"
                                   aria-hidden="true"
-                                  class="h-3.5 w-3.5 text-[var(--text-muted)]"
+                                  class="size-4 text-[var(--text-muted)]"
                                 >
                                   <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
                                 </svg>

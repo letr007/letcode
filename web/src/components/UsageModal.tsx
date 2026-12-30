@@ -136,7 +136,7 @@ function TipBubble(props: { tip: Tip | null }) {
       {(tip) => (
         <div
           ref={bubble}
-          class="usage-tip rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2 py-1 text-[11px] text-[var(--text-primary)] shadow-[var(--shadow-elevated)]"
+          class="usage-tip w-max max-w-full rounded-md bg-[var(--text-primary)] px-2 py-1 text-meta text-[var(--bg-canvas)] [overflow-wrap:anywhere]"
           style={{ left: `${left(tip())}px`, top: `${tip().y}px` }}
         >
           {tip().text}
@@ -205,7 +205,7 @@ export function UsageModal(props: UsageModalProps) {
   return (
     <Show when={mounted()}>
       <div
-        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-5`}
+        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-4`}
         onClick={(e) => {
           if (e.target === e.currentTarget) props.onClose();
         }}
@@ -217,66 +217,65 @@ export function UsageModal(props: UsageModalProps) {
           aria-label={t("usage.title")}
           class={`${closing() ? "anim-modal-out" : "anim-modal"} flex max-h-[90dvh] w-full max-w-[800px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl`}
         >
-          <header class="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-4">
+          <header class="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b border-[var(--border-subtle)] px-4 py-4 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:px-6">
             <div class="min-w-0">
-              <h2 class="text-[15px] font-semibold tracking-[-0.015em]">{t("usage.title")}</h2>
-              <p class="mt-0.5 text-xs text-[var(--text-muted)]">{t("usage.subtitle")}</p>
+              <h2 class="text-lg font-semibold">{t("usage.title")}</h2>
+              <p class="mt-1 text-ui text-[var(--text-secondary)]">{t("usage.subtitle")}</p>
             </div>
-            <div class="flex shrink-0 items-center gap-2">
-              <Show when={report()?.workspace}>
-                <div
-                  ref={(el) => {
-                    scopeGroup = el;
-                    queueMicrotask(() => {
-                      if (el.isConnected) scopeIndicator.sync({ instant: true });
-                    });
-                  }}
-                  class="anim-inline-in relative flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs"
-                >
-                  <div
-                    class="settings-tab-indicator"
-                    data-variant="segment"
-                    style={scopeIndicator.style()}
-                  />
-                  <For each={SCOPES}>
-                    {(value, index) => (
-                      <button
-                        type="button"
-                        ref={(el) => {
-                          scopeButtons[index()] = el;
-                        }}
-                        onClick={() => setScope(value)}
-                        aria-pressed={scope() === value}
-                        class={`press-scale relative z-10 rounded-md px-2.5 py-1 ${
-                          scope() === value
-                            ? "text-[var(--text-primary)]"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {t(value === "all" ? "usage.scopeAll" : "usage.scopeWorkspace")}
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </Show>
-              <button
-                type="button"
-                onClick={() => props.onClose()}
-                aria-label={t("settings.close")}
-                class="press-scale flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+            <Show when={report()?.workspace}>
+              <div
+                ref={(el) => {
+                  scopeGroup = el;
+                  onCleanup(scopeIndicator.reset);
+                  queueMicrotask(() => {
+                    if (el.isConnected) scopeIndicator.attach();
+                  });
+                }}
+                class="anim-inline-in relative col-span-2 row-start-2 grid grid-cols-2 gap-1 rounded-lg bg-[var(--bg-surface)] text-ui outline-1 -outline-offset-1 outline-[var(--border-subtle)] sm:col-span-1 sm:col-start-2 sm:row-start-1"
               >
-                <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
-                  <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
-                </svg>
-              </button>
-            </div>
+                <div
+                  class="settings-tab-indicator"
+                  data-variant="segment"
+                  style={scopeIndicator.style()}
+                />
+                <For each={SCOPES}>
+                  {(value, index) => (
+                    <button
+                      type="button"
+                      ref={(el) => {
+                        scopeButtons[index()] = el;
+                      }}
+                      onClick={() => setScope(value)}
+                      aria-pressed={scope() === value}
+                      class={`press-scale relative z-10 min-h-[var(--control-height)] rounded-md px-2 py-1 font-medium focus-visible:-outline-offset-2 ${
+                        scope() === value
+                          ? "text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {t(value === "all" ? "usage.scopeAll" : "usage.scopeWorkspace")}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <button
+              type="button"
+              onClick={() => props.onClose()}
+              aria-label={t("settings.close")}
+              class="press-scale col-start-2 row-start-1 -mr-2 grid size-[var(--control-height)] place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] sm:col-start-3"
+            >
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" class="size-5">
+                <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
+              </svg>
+            </button>
           </header>
 
-          <div class="flex-1 overflow-y-auto px-5 py-4 text-xs">
+          <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 text-ui sm:px-6 sm:py-6">
             <Switch>
               <Match when={error()}>
                 {(message) => (
-                  <p class="anim-fade-up text-[var(--danger)]">
+                  <p class="anim-fade-up py-4 text-[var(--danger)] [overflow-wrap:anywhere]">
                     {t("usage.failed", { error: message() })}
                   </p>
                 )}
@@ -285,7 +284,7 @@ export function UsageModal(props: UsageModalProps) {
                 <UsageSkeleton />
               </Match>
               <Match when={isEmpty()}>
-                <p class="anim-fade-up text-[var(--text-muted)]">{t("usage.empty")}</p>
+                <p class="anim-fade-up py-8 text-center text-sm text-[var(--text-muted)]">{t("usage.empty")}</p>
               </Match>
               <Match when={stats()}>
                 {(current) => <UsageBody stats={current()} today={report()!.today} />}
@@ -300,15 +299,15 @@ export function UsageModal(props: UsageModalProps) {
 
 /** Mirrors the final layout so the modal keeps its size when data arrives. */
 function UsageSkeleton() {
-  const bar = "rounded bg-[var(--bg-surface-hover)]";
+  const bar = "rounded-md bg-[var(--bg-surface-hover)]";
   return (
-    <div class="space-y-5" aria-busy="true">
+    <div class="space-y-6" aria-busy="true">
       <p class="shimmer-text w-fit">{t("usage.loading")}</p>
-      <div class="usage-skeleton grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-4">
-        <For each={Array.from({ length: 8 })}>
+      <div class="usage-skeleton grid grid-cols-2 gap-4 border-b border-[var(--border-subtle)] pb-6 sm:grid-cols-4">
+        <For each={SUMMARY}>
           {() => (
-            <div class="space-y-2 bg-[var(--bg-surface)] px-3.5 py-3">
-              <div class={`${bar} h-2.5 w-10`} />
+            <div class="flex h-11 flex-col justify-center gap-2">
+              <div class={`${bar} h-3 w-12`} />
               <div class={`${bar} h-4 w-16`} />
             </div>
           )}
@@ -335,15 +334,15 @@ function UsageSkeleton() {
         </svg>
       </div>
       <div class={`usage-skeleton ${bar} h-24`} />
-      <div class="usage-skeleton grid gap-5 sm:grid-cols-2">
+      <div class="usage-skeleton grid gap-6 sm:grid-cols-2">
         <For each={[0, 1]}>
           {() => (
             <div class="space-y-3">
               <For each={Array.from({ length: RANKED_ROWS })}>
                 {(_, index) => (
-                  <div class="space-y-1.5">
-                    <div class={`${bar} h-2.5`} style={{ width: `${70 - index() * 9}%` }} />
-                    <div class={`${bar} h-1.5`} />
+                  <div class="space-y-2">
+                    <div class={`${bar} h-3`} style={{ width: `${70 - index() * 9}%` }} />
+                    <div class={`${bar} h-1`} />
                   </div>
                 )}
               </For>
@@ -368,27 +367,27 @@ const SUMMARY: { label: I18nKey; value: (stats: UsageStats) => number; grouped?:
 
 function UsageBody(props: { stats: UsageStats; today: number }) {
   return (
-    <div class="space-y-5">
-      <div
-        class="usage-reveal grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-4"
+    <div class="space-y-6">
+      <dl
+        class="usage-reveal grid grid-cols-2 gap-4 border-b border-[var(--border-subtle)] pb-6 sm:grid-cols-4"
         style={{ "--i": 0 }}
       >
         <For each={SUMMARY}>
           {(item) => {
             const shown = createCountUp(() => item.value(props.stats));
             return (
-              <div class="bg-[var(--bg-surface)] px-3.5 py-2.5">
-                <div class="text-[11px] text-[var(--text-muted)]">{t(item.label)}</div>
-                <div class="mt-0.5 text-[15px] font-semibold tabular-nums">
+              <div class="min-w-0">
+                <dt class="text-meta text-[var(--text-secondary)]">{t(item.label)}</dt>
+                <dd class="mt-1 text-lg font-semibold tabular-nums [overflow-wrap:anywhere]">
                   {item.grouped
                     ? GROUPED.format(Math.round(shown()))
                     : compact(Math.round(shown()))}
-                </div>
+                </dd>
               </div>
             );
           }}
         </For>
-      </div>
+      </dl>
 
       <Section
         index={1}
@@ -399,7 +398,7 @@ function UsageBody(props: { stats: UsageStats; today: number }) {
         })}`}
       >
         <Heatmap stats={props.stats} today={props.today} />
-        <div class="mt-2 flex items-center justify-between gap-3 text-[11px] text-[var(--text-muted)]">
+        <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-meta text-[var(--text-muted)]">
           <span>
             <Show when={props.stats.total.unreported_requests > 0}>
               {t("usage.unreported", {
@@ -407,12 +406,12 @@ function UsageBody(props: { stats: UsageStats; today: number }) {
               })}
             </Show>
           </span>
-          <span class="flex items-center gap-1">
+          <span class="ml-auto flex items-center gap-1">
             {t("usage.less")}
             <For each={[0, ...HEAT_LEVELS]}>
               {(percent) => (
                 <span
-                  class="inline-block h-2.5 w-2.5 rounded-[2px]"
+                  class="inline-block size-3 shrink-0 rounded-md"
                   style={{
                     background: percent === 0 ? "var(--border-subtle)" : accentMix(percent),
                   }}
@@ -428,7 +427,7 @@ function UsageBody(props: { stats: UsageStats; today: number }) {
         <DailyBars stats={props.stats} today={props.today} />
       </Section>
 
-      <div class="grid gap-5 sm:grid-cols-2">
+      <div class="grid gap-6 sm:grid-cols-2">
         <Section index={3} title={t("usage.models")}>
           <RankedList
             rows={props.stats.models.map((model) => ({
@@ -459,13 +458,11 @@ function Section(props: {
   children: JSX.Element;
 }) {
   return (
-    <section class="usage-reveal" style={{ "--i": props.index }}>
-      <div class="mb-2 flex items-baseline justify-between gap-3">
-        <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-          {props.title}
-        </span>
+    <section class="usage-reveal min-w-0" style={{ "--i": props.index }}>
+      <div class="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h3 class="text-sm font-semibold">{props.title}</h3>
         <Show when={props.aside}>
-          <span class="text-[11px] text-[var(--text-muted)]">{props.aside}</span>
+          <span class="text-meta text-[var(--text-secondary)]">{props.aside}</span>
         </Show>
       </div>
       {props.children}
@@ -545,7 +542,7 @@ function Heatmap(props: { stats: UsageStats; today: number }) {
         >
           <Index each={grid().months}>
             {(month) => (
-              <text x={month().x} y={10} font-size="10" style={{ fill: "var(--text-muted)" }}>
+              <text x={Math.min(month().x, width - 2 * STEP)} y={12} class="text-meta" style={{ fill: "var(--text-muted)" }}>
                 {month().label}
               </text>
             )}
@@ -583,7 +580,7 @@ function DailyBars(props: { stats: UsageStats; today: number }) {
   const segments = [
     { key: "cached", label: () => t("usage.cached"), color: accentMix(30) },
     { key: "uncached", label: () => t("usage.uncached"), color: accentMix(60) },
-    { key: "unknown", label: () => t("usage.unknownCache"), color: "var(--text-muted)" },
+    { key: "unknown", label: () => t("usage.unknownCache"), color: accentMix(80) },
     { key: "output", label: () => t("usage.output"), color: accentMix(100) },
   ] as const;
 
@@ -674,14 +671,14 @@ function DailyBars(props: { stats: UsageStats; today: number }) {
         </Index>
       </svg>
       <TipBubble tip={tip()} />
-      <div class="mt-1.5 flex items-center justify-between gap-3 text-[11px] text-[var(--text-muted)]">
+      <div class="mt-2 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 text-meta text-[var(--text-muted)]">
         <span>{formatDay(days()[0].day, { month: "short", day: "numeric" })}</span>
-        <span class="flex flex-wrap items-center gap-3">
+        <span class="col-span-3 row-start-2 flex flex-wrap items-center gap-x-3 gap-y-2 sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:justify-center">
           <For each={segments.filter((segment) => segment.key !== "unknown" || props.stats.total.unknown_cache_input_tokens > 0)}>
             {(segment) => (
               <span class="flex items-center gap-1">
                 <span
-                  class="inline-block h-2.5 w-2.5 rounded-[2px]"
+                  class="inline-block size-3 shrink-0 rounded-md"
                   style={{ background: segment.color }}
                 />
                 {segment.label()}
@@ -689,7 +686,7 @@ function DailyBars(props: { stats: UsageStats; today: number }) {
             )}
           </For>
         </span>
-        <span>{formatDay(props.today, { month: "short", day: "numeric" })}</span>
+        <span class="col-start-3 row-start-1">{formatDay(props.today, { month: "short", day: "numeric" })}</span>
       </div>
     </div>
   );
@@ -704,19 +701,19 @@ function RankedList(props: { rows: { name: string; value: number; failed: number
         {(row, index) => (
           <div>
             <div class="flex items-baseline justify-between gap-3">
-              <span class="truncate font-mono text-[11.5px]" title={row().name}>
+              <span class="truncate font-mono text-ui" title={row().name}>
                 {row().name}
               </span>
               <span class="shrink-0 tabular-nums text-[var(--text-secondary)]">
                 {compact(row().value)}
                 <Show when={row().failed > 0}>
-                  <span class="ml-1.5 text-[var(--danger)]">
+                  <span class="ml-2 text-meta text-[var(--danger)]">
                     {t("usage.failedCalls", { count: compact(row().failed) })}
                   </span>
                 </Show>
               </span>
             </div>
-            <div class="mt-1 h-1.5 overflow-hidden rounded-full bg-[var(--bg-surface)]">
+            <div class="mt-1 h-1 overflow-hidden rounded-md bg-[var(--border-subtle)]">
               <div class="usage-rank-fill flex h-full" style={{ "--i": index }}>
                 <div
                   class="h-full"

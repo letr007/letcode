@@ -31,14 +31,14 @@ function HistoryDetail(props: { detail: HistoryEntryDetail }) {
     }
   };
   return (
-    <details class="border-t border-[var(--border-subtle)] px-3 text-xs">
-      <summary class="cursor-pointer break-words py-2 font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+    <details class="pl-8 pr-2 text-ui">
+      <summary class="min-h-[var(--control-height)] cursor-pointer break-words rounded-md px-2 py-2 text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus-visible:-outline-offset-2">
         {title()}
       </summary>
-      <div class="mb-3 max-h-64 space-y-2 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-canvas)] p-3 leading-relaxed text-[var(--text-secondary)]">
+      <div class="mb-2 max-h-64 space-y-2 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-canvas)] p-3 text-ui text-[var(--text-secondary)]">
         {detail.kind === "tool" ? (
           <>
-            <div class="font-mono text-[11px] text-[var(--text-muted)]">{detail.call_id}</div>
+            <div class="font-mono text-meta text-[var(--text-muted)]">{detail.call_id}</div>
             <div class="font-medium">{t("tool.arguments")}</div>
             <pre class="whitespace-pre-wrap break-words">{detail.arguments}</pre>
             <Show when={detail.output != null}>
@@ -113,13 +113,14 @@ export function HistoryTree(props: HistoryTreeProps) {
     const entries = history.error ? [] : history()?.entries ?? [];
     const depths = new Map<string, number>();
     const byId = new Map(entries.map((entry) => [entry.id, entry]));
-    return entries.map((entry) => {
+    return entries.map((entry, index) => {
       const parent = entry.parent_id ? byId.get(entry.parent_id) : undefined;
       const depth = parent
         ? (depths.get(parent.id) ?? 0) + Number(parent.branch_id !== entry.branch_id)
         : 0;
       depths.set(entry.id, depth);
-      return { entry, depth };
+      const branchStart = !parent || parent.branch_id !== entry.branch_id || parent.id !== entries[index - 1]?.id;
+      return { entry, depth, branchStart };
     });
   });
 
@@ -151,15 +152,15 @@ export function HistoryTree(props: HistoryTreeProps) {
           requestClose();
         }
       }}
-      class={`${closing() ? "anim-modal-out" : "anim-modal"} m-auto flex max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-elevated)] backdrop:bg-black/55 backdrop:backdrop-blur-[2px]`}
+      class={`${closing() ? "anim-modal-out" : "anim-modal"} m-auto flex max-h-[85dvh] w-[calc(100%-2rem)] max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0 text-[var(--text-primary)] shadow-[var(--shadow-elevated)] backdrop:bg-black/50`}
     >
-      <header class="border-b border-[var(--border-subtle)] px-5 py-4">
+      <header class="px-4 pt-4 sm:px-6 sm:pt-6">
         <div class="flex items-start justify-between gap-4">
           <div class="min-w-0">
-            <h2 id="history-title" class="text-body font-semibold tracking-[-0.015em]">
+            <h2 id="history-title" class="text-base font-semibold">
               {t("history.title")}
             </h2>
-            <p class="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
+            <p class="mt-1 text-ui text-[var(--text-secondary)]">
               {t("history.description")}
             </p>
           </div>
@@ -168,34 +169,32 @@ export function HistoryTree(props: HistoryTreeProps) {
             disabled={busy()}
             onClick={() => requestClose()}
             aria-label={t("history.close")}
-            class="press-scale flex size-11 shrink-0 sm:size-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            class="press-scale flex size-[var(--control-height)] shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
-            <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
-              <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="size-5" aria-hidden="true">
+              <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
             </svg>
           </button>
         </div>
       </header>
 
-      <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-4 sm:px-4">
         <Show when={history.loading}>
-          <p class="text-xs text-[var(--text-muted)]">{t("history.loading")}</p>
+          <p role="status" class="px-2 text-ui text-[var(--text-muted)]">{t("history.loading")}</p>
         </Show>
         <Show when={history.error || error()}>
-          <p role="alert" class="mb-3 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs text-[var(--danger)]">
+          <p role="alert" class="mb-3 break-words rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-ui text-[var(--danger)]">
             {history.error?.message ?? error()}
           </p>
         </Show>
         <Show when={!history.error && history()}>
           {(data) => (
-            <fieldset class="min-w-0 space-y-2" disabled={busy()}>
+            <fieldset class="min-w-0 space-y-1 disabled:opacity-60" disabled={busy()}>
               <legend class="sr-only">{t("history.title")}</legend>
               <label
                 data-current-entry={data().current_entry_id === null ? "true" : undefined}
-                class={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs transition ${
-                  selectedId() === "entry-0"
-                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]"
+                class={`flex min-h-[var(--control-height)] cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-ui focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-[var(--accent-border)] ${
+                  selectedId() === "entry-0" ? "bg-[var(--session-active-bg)]" : "hover:bg-[var(--bg-surface-hover)]"
                 }`}
               >
                 <input
@@ -204,40 +203,42 @@ export function HistoryTree(props: HistoryTreeProps) {
                   value="entry-0"
                   checked={selectedId() === "entry-0"}
                   onChange={() => setSelectedId("entry-0")}
-                  class="accent-[var(--accent)]"
+                  class="size-4 shrink-0 accent-[var(--accent)] focus:outline-none"
                 />
                 <span class="font-medium text-[var(--text-primary)]">{t("history.start")}</span>
                 <Show when={data().current_entry_id === null}>
-                  <span class="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+                  <span class="text-meta font-semibold text-[var(--ok)]">
                     {t("history.current")}
                   </span>
                 </Show>
               </label>
 
               <Show when={rows().length === 0}>
-                <p class="py-6 text-center text-xs text-[var(--text-muted)]">{t("history.empty")}</p>
+                <p class="py-6 text-center text-ui text-[var(--text-muted)]">{t("history.empty")}</p>
               </Show>
 
               <For each={rows()}>
-                {({ entry, depth }) => {
+                {({ entry, depth, branchStart }) => {
                   const selected = () => selectedId() === entry.id;
                   const isCurrent = () => data().current_entry_id === entry.id;
                   const onActivePath = () => activePathIds().has(entry.id);
                   return (
                     <div
                       data-current-entry={isCurrent() ? "true" : undefined}
-                      class={`rounded-xl border text-xs transition ${
+                      class={`rounded-lg text-ui transition-colors duration-[var(--motion-hover)] ${
                         selected()
-                          ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                          ? "bg-[var(--session-active-bg)] text-[var(--session-active-fg)]"
                           : onActivePath()
-                            ? "border-[var(--border-subtle)] border-l-2 border-l-[var(--accent)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]"
-                            : "border-[var(--border-subtle)] bg-[var(--bg-surface)] opacity-80 hover:bg-[var(--bg-surface-hover)] hover:opacity-100"
+                            ? "text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)]"
                       }`}
-                      style={{ "margin-left": `${Math.min(depth, 6) * 14}px` }}
+                      style={{ "margin-left": `${Math.min(depth, 6) * 12}px` }}
                     >
-                      <label class={`flex items-start gap-3 p-3 ${entry.navigable ? "cursor-pointer" : ""}`}>
+                      <label class={`flex min-h-[var(--control-height)] items-start gap-2 rounded-lg p-2 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-[var(--accent-border)] ${
+                        !entry.navigable || busy() ? "cursor-default" : selected() ? "cursor-pointer" : "cursor-pointer hover:bg-[var(--bg-surface-hover)]"
+                      }`}>
                         <input
-                          class="mt-0.5 shrink-0 accent-[var(--accent)]"
+                          class="size-4 shrink-0 accent-[var(--accent)] focus:outline-none disabled:opacity-45"
                           type="radio"
                           name="history-entry"
                           value={entry.id}
@@ -246,32 +247,27 @@ export function HistoryTree(props: HistoryTreeProps) {
                           onChange={() => setSelectedId(entry.id)}
                         />
                         <div class="min-w-0 flex-1">
-                          <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-[var(--text-muted)]">
-                            <span
-                              class={`rounded px-1.5 py-0.5 font-medium ${
-                                entry.kind === "user"
-                                  ? "bg-[var(--bg-user-bubble)] text-[var(--text-primary)]"
-                                  : "bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
-                              }`}
-                            >
+                          <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-meta text-[var(--text-muted)]">
+                            <span class={onActivePath() ? "font-semibold text-[var(--text-primary)]" : "font-medium text-[var(--text-secondary)]"}>
                               {t(`history.${entry.kind}`)}
                             </span>
-                            <span class="break-all font-mono">
-                              @{entry.sequence} · {entry.branch_id}
+                            <span class="break-all font-mono" title={entry.parent_id ? `${entry.branch_id} ← ${entry.parent_id}` : entry.branch_id}>
+                              @{entry.sequence}
+                              <Show when={branchStart}> · {entry.branch_id}</Show>
                             </span>
-                            <Show when={entry.parent_id}>
-                              <span class="font-mono opacity-75">← {entry.parent_id}</span>
+                            <Show when={branchStart && entry.parent_id}>
+                              <span class="break-all font-mono">← {entry.parent_id}</span>
                             </Show>
                             <Show when={!entry.navigable}>
                               <span>{t("history.viewOnly")}</span>
                             </Show>
                             <Show when={isCurrent()}>
-                              <span class="rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+                              <span class="text-meta font-semibold text-[var(--ok)]">
                                 {t("history.current")}
                               </span>
                             </Show>
                           </div>
-                          <p class="mt-1.5 line-clamp-3 whitespace-pre-wrap break-words text-[12.5px] leading-snug text-[var(--text-primary)]">
+                          <p class="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-ui">
                             {entry.label}
                           </p>
                         </div>
@@ -288,12 +284,12 @@ export function HistoryTree(props: HistoryTreeProps) {
         </Show>
       </div>
 
-      <footer class="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3.5">
+      <footer class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-4 py-3 sm:px-6">
         <button
           type="button"
           disabled={busy()}
           onClick={() => requestClose()}
-          class="press-scale rounded-lg border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          class="press-scale min-h-[var(--control-height)] rounded-lg px-3 py-2 text-ui font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
         >
           {t("sidebar.cancel")}
         </button>
@@ -301,7 +297,7 @@ export function HistoryTree(props: HistoryTreeProps) {
           type="button"
           disabled={!canSelect() || busy() || closing()}
           onClick={() => void navigate()}
-          class="press-scale rounded-lg bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-ink)] hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+          class="press-scale min-h-[var(--control-height)] rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-40"
         >
           {selectedEntry()?.kind === "user" ? t("history.edit") : t("history.continue")}
         </button>

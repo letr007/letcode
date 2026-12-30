@@ -911,7 +911,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
           <div
             ref={(el) => (errorEl = el)}
             role="alert"
-            class="anim-inline-in rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]"
+            class="anim-inline-in rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-meta text-[var(--danger)]"
           >
             {err()}
           </div>
@@ -925,15 +925,15 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
           class="settings-form @container min-w-0 text-ui"
         >
           <fieldset disabled={busy()} class="m-0 min-w-0 space-y-4 border-0 p-0">
-            <legend class="mb-3 text-body font-semibold">
+            <legend class="text-body font-semibold">
               <span class="inline-block">
                 {chatgptAccount() ? t("settings.providers.fetchModels") : creating() ? t("settings.providers.add") : t("settings.providers.connection")}
               </span>
             </legend>
             <Show when={!chatgptAccount()}>
-            <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+            <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
               <div>
-                <label for={pFieldId("name")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                <label for={pFieldId("name")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                   {t("settings.providers.name")}
                 </label>
                 <input
@@ -944,11 +944,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                   value={formName()}
                   onInput={(e) => setFormName(e.currentTarget.value)}
                   placeholder="openai"
-                  class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none disabled:opacity-60"
+                  class="settings-input font-mono text-ui"
                 />
               </div>
               <div>
-                <label for={pFieldId("protocol")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                <label for={pFieldId("protocol")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                   {t("settings.providers.protocol")}
                 </label>
                 <SelectMenu
@@ -963,7 +963,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
             </div>
 
             <div>
-              <label for={pFieldId("base-url")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
+              <label for={pFieldId("base-url")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                 {t("settings.providers.baseUrl")}
               </label>
               <input
@@ -973,12 +973,12 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 value={formBaseUrl()}
                 onInput={(e) => setFormBaseUrl(e.currentTarget.value)}
                 placeholder="https://api.openai.com/v1"
-                class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                class="settings-input font-mono text-ui"
               />
             </div>
 
             <div>
-              <label for={pFieldId("default-model")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
+              <label for={pFieldId("default-model")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                 {t("settings.providers.defaultModel")}
               </label>
               <Show
@@ -991,7 +991,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     value={formDefaultModel()}
                     onInput={(e) => setFormDefaultModel(e.currentTarget.value)}
                     placeholder="gpt-5"
-                    class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                    class="settings-input font-mono text-ui"
                   />
                 }
               >
@@ -1035,7 +1035,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
 
               <Show when={credMode() === "inline"}>
                 <div class="anim-inline-in">
-                  <label for={pFieldId("api-key")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                  <label for={pFieldId("api-key")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                     {t("settings.providers.apiKey")}
                   </label>
                   <input
@@ -1051,14 +1051,14 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                         ? t("settings.providers.apiKeyKeep")
                         : "sk-..."
                     }
-                    class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                    class="settings-input font-mono text-ui"
                   />
                 </div>
               </Show>
 
               <Show when={credMode() === "env"}>
                 <div class="anim-inline-in">
-                  <label for={pFieldId("credential-env")} class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                  <label for={pFieldId("credential-env")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                     {t("settings.providers.credentialEnv")}
                   </label>
                   <input
@@ -1069,7 +1069,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     placeholder={t("settings.providers.credentialEnvPlaceholder", {
                       name: editingProv()?.default_credential_env ?? "",
                     })}
-                    class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                    class="settings-input font-mono text-ui"
                   />
                   <p class="mt-1 text-meta text-[var(--text-muted)]">
                     {t("settings.providers.credentialEnvHint")}
@@ -1084,7 +1084,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     <button
                       type="button"
                       onClick={() => setClearStoredKey(true)}
-                      class="press-scale rounded border border-[var(--border-subtle)] px-2 py-1 text-meta text-[var(--text-secondary)] transition hover:border-[var(--danger-border)] hover:text-[var(--danger)]"
+                      class="settings-action press-scale rounded-lg px-2 text-ui text-[var(--text-secondary)] enabled:hover:bg-[var(--danger-soft)] enabled:hover:text-[var(--danger)]"
                     >
                       {t("settings.providers.clearStoredKey")}
                     </button>
@@ -1098,7 +1098,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                       <button
                         type="button"
                         onClick={() => setClearStoredKey(false)}
-                        class="press-scale rounded px-1.5 py-0.5 text-meta text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
+                        class="settings-action press-scale rounded-lg px-2 text-ui text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)]"
                       >
                         {t("sidebar.cancel")}
                       </button>
@@ -1126,7 +1126,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                   type="button"
                   disabled={!canFetchModels()}
                   onClick={() => void fetchRemoteModels()}
-                  class="press-scale inline-flex min-h-9 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-ui font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+                  class="settings-action press-scale inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-ui font-medium text-[var(--text-primary)] enabled:hover:border-[var(--border-strong)] enabled:hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
                 >
                   <Show when={remoteLoading()}>
                     <span class="h-3 w-3 animate-spin motion-reduce:animate-none rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
@@ -1145,7 +1145,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 {(message) => (
                   <div
                     role="alert"
-                    class="anim-inline-in break-words rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2.5 py-1.5 text-meta text-[var(--danger)]"
+                    class="anim-inline-in break-words rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-meta text-[var(--danger)]"
                   >
                     {message()}
                   </div>
@@ -1170,7 +1170,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                           onInput={(e) => setRemoteQuery(e.currentTarget.value)}
                           placeholder={t("settings.providers.remoteSearch")}
                           aria-label={t("settings.providers.remoteSearch")}
-                          class="min-w-0 flex-[1_1_11rem] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 text-ui text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--text-muted)] focus:outline-none"
+                          class="settings-input flex-[1_1_11rem] text-ui"
                         />
                         <span class="shrink-0 font-mono text-meta text-[var(--text-muted)]">
                           {t("settings.providers.remoteSelected", { count: importIds().length })}
@@ -1179,7 +1179,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                           type="button"
                           disabled={visibleRemoteModels().every((model) => configuredIds().has(model.id))}
                           onClick={toggleShownImports}
-                          class="press-scale shrink-0 rounded-md px-2 py-1 text-meta font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                          class="settings-action press-scale shrink-0 rounded-lg px-2 text-ui font-medium text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-50"
                         >
                           {visibleRemoteModels()
                             .filter((model) => !configuredIds().has(model.id))
@@ -1189,7 +1189,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                         </button>
                       </div>
 
-                      <div class="max-h-64 overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                      <div class="max-h-64 overflow-y-auto overscroll-contain border-y border-[var(--border-subtle)]">
                         <For
                           each={visibleRemoteModels()}
                           fallback={
@@ -1203,14 +1203,14 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                             const checked = () => configured() || importIds().includes(model.id);
                             const isDefault = () => formDefaultModel().trim() === model.id;
                             return (
-                              <div class="group flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] px-2.5 py-2 last:border-b-0 hover:bg-[var(--bg-surface-hover)]">
-                                <label class="flex min-w-0 flex-[1_1_10rem] cursor-pointer items-center gap-2">
+                              <div class="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] px-2 py-1 last:border-b-0 hover:bg-[var(--bg-surface-hover)]">
+                                <label class="flex min-h-[var(--control-height)] min-w-0 flex-[1_1_10rem] cursor-pointer items-center gap-2">
                                   <input
                                     type="checkbox"
                                     checked={checked()}
                                     disabled={configured()}
                                     onChange={() => toggleImport(model.id)}
-                                    class="h-3.5 w-3.5 shrink-0 accent-[var(--text-primary)]"
+                                    class="size-4 shrink-0 accent-[var(--text-primary)]"
                                   />
                                   <span class="min-w-0 flex-1">
                                     <span class="block truncate font-mono text-ui text-[var(--text-primary)]">
@@ -1234,13 +1234,13 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                                     <button
                                       type="button"
                                       onClick={() => makeDefault(model.id)}
-                                      class="shrink-0 rounded px-2 py-1 text-meta text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+                                      class="settings-action shrink-0 rounded-lg px-2 text-meta text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
                                     >
                                       {t("settings.providers.remoteMakeDefault")}
                                     </button>
                                   )}
                                 >
-                                  <span class="shrink-0 rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 text-meta font-medium text-[var(--text-secondary)]">
+                                  <span class="shrink-0 rounded-md bg-[var(--bg-canvas)] px-2 py-1 text-meta font-medium text-[var(--text-secondary)]">
                                     {t("settings.providers.remoteDefault")}
                                   </span>
                                 </Show>
@@ -1262,7 +1262,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 type="button"
                 aria-expanded={providerAdvancedOpen()}
                 onClick={() => setProviderAdvancedOpen((v) => !v)}
-                class="flex min-h-10 w-full items-center justify-between gap-2 rounded-lg py-2 text-left text-ui font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)]/50 hover:text-[var(--text-primary)]"
+                class="settings-action flex w-full items-center justify-between gap-2 rounded-lg py-2 text-left text-sm font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
               >
                 <span>{t("settings.providers.advancedOptions")}</span>
                 <svg
@@ -1283,13 +1283,14 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                 inert={!providerAdvancedOpen() ? true : undefined}
               >
                 <div class="accordion-inner">
-                  <div class="space-y-4 px-px pt-2 pb-px">
-                    <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+                  <div class="space-y-4 pt-2">
+                    <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
                       <div>
-                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                        <label for={pFieldId("auth-type")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                           {t("settings.providers.authType")}
                         </label>
                         <SelectMenu
+                          id={pFieldId("auth-type")}
                           value={formAdvanced().authType}
                           options={authTypeOptions()}
                           disabled={busy()}
@@ -1305,23 +1306,25 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                         }
                       >
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("auth-name")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             {t("settings.providers.authName")}
                           </label>
                           <input
+                            id={pFieldId("auth-name")}
                             type="text"
                             value={formAdvanced().authName}
                             onInput={(e) => patchProvAdv({ authName: e.currentTarget.value })}
                             placeholder="x-api-key"
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                       </Show>
                       <div>
-                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                        <label for={pFieldId("variant")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                           {t("settings.providers.variant")}
                         </label>
                         <SelectMenu
+                          id={pFieldId("variant")}
                           value={formAdvanced().variant}
                           options={variantOptions()}
                           disabled={busy()}
@@ -1330,23 +1333,25 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                         />
                       </div>
                       <div>
-                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                        <label for={pFieldId("connect-timeout-secs")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                           {t("settings.providers.connectTimeout")}
                         </label>
                         <input
+                          id={pFieldId("connect-timeout-secs")}
                           type="text"
                           inputmode="numeric"
                           value={formAdvanced().connectTimeoutSecs}
                           onInput={(e) => patchProvAdv({ connectTimeoutSecs: e.currentTarget.value })}
                           placeholder="10"
-                          class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          class="settings-input font-mono text-ui"
                         />
                       </div>
                       <div>
-                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                        <label for={pFieldId("no-proxy-loopback")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                           {t("settings.providers.noProxyLoopback")}
                         </label>
                         <SelectMenu
+                          id={pFieldId("no-proxy-loopback")}
                           value={formAdvanced().noProxyLoopback}
                           options={boolOptions()}
                           disabled={busy()}
@@ -1356,15 +1361,16 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     </div>
 
                     <div class="border-t border-[var(--border-subtle)] pt-3">
-                      <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
+                      <div class="mb-3 text-sm font-semibold text-[var(--text-primary)]">
                         {t("settings.providers.cacheGroup")}
                       </div>
-                      <div class="grid grid-cols-1 gap-3.5 @min-[28rem]:grid-cols-3">
+                      <div class="grid grid-cols-1 gap-4 @min-[28rem]:grid-cols-3">
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("cache-enabled")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             {t("settings.providers.cacheEnabled")}
                           </label>
                           <SelectMenu
+                            id={pFieldId("cache-enabled")}
                             value={formAdvanced().cacheEnabled}
                             options={boolOptions()}
                             disabled={busy()}
@@ -1372,10 +1378,11 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("cache-retention")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             {t("settings.providers.cacheRetention")}
                           </label>
                           <SelectMenu
+                            id={pFieldId("cache-retention")}
                             value={formAdvanced().cacheRetention}
                             options={cacheRetentionOptions()}
                             disabled={busy()}
@@ -1384,29 +1391,31 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("cache-namespace")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             {t("settings.providers.cacheNamespace")}
                           </label>
                           <input
+                            id={pFieldId("cache-namespace")}
                             type="text"
                             value={formAdvanced().cacheNamespace}
                             onInput={(e) => patchProvAdv({ cacheNamespace: e.currentTarget.value })}
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                       </div>
                     </div>
 
                     <div class="border-t border-[var(--border-subtle)] pt-3">
-                      <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
+                      <div class="mb-3 text-sm font-semibold text-[var(--text-primary)]">
                         {t("settings.providers.retryGroup")}
                       </div>
-                      <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+                      <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("retry-enabled")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             {t("settings.providers.retryEnabled")}
                           </label>
                           <SelectMenu
+                            id={pFieldId("retry-enabled")}
                             value={formAdvanced().retryEnabled}
                             options={boolOptions()}
                             disabled={busy()}
@@ -1414,23 +1423,25 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("retry-max-attempts")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             {t("settings.providers.retryMaxAttempts")}
                           </label>
                           <input
+                            id={pFieldId("retry-max-attempts")}
                             type="text"
                             inputmode="numeric"
                             value={formAdvanced().retryMaxAttempts}
                             onInput={(e) => patchProvAdv({ retryMaxAttempts: e.currentTarget.value })}
                             placeholder="50"
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("retry-max-recovery-attempts")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             {t("settings.providers.retryMaxRecovery")}
                           </label>
                           <input
+                            id={pFieldId("retry-max-recovery-attempts")}
                             type="text"
                             inputmode="numeric"
                             value={formAdvanced().retryMaxRecoveryAttempts}
@@ -1438,14 +1449,15 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                               patchProvAdv({ retryMaxRecoveryAttempts: e.currentTarget.value })
                             }
                             placeholder="3"
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("retry-initial-delay-secs")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             {t("settings.providers.retryInitialDelay")}
                           </label>
                           <input
+                            id={pFieldId("retry-initial-delay-secs")}
                             type="text"
                             inputmode="numeric"
                             value={formAdvanced().retryInitialDelaySecs}
@@ -1453,14 +1465,15 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                               patchProvAdv({ retryInitialDelaySecs: e.currentTarget.value })
                             }
                             placeholder="1"
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("retry-exponential-backoff")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             {t("settings.providers.retryExpBackoff")}
                           </label>
                           <SelectMenu
+                            id={pFieldId("retry-exponential-backoff")}
                             value={formAdvanced().retryExponentialBackoff}
                             options={boolOptions()}
                             disabled={busy()}
@@ -1470,136 +1483,145 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("retry-backoff-multiplier")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             {t("settings.providers.retryBackoffMultiplier")}
                           </label>
                           <input
+                            id={pFieldId("retry-backoff-multiplier")}
                             type="text"
                             value={formAdvanced().retryBackoffMultiplier}
                             onInput={(e) =>
                               patchProvAdv({ retryBackoffMultiplier: e.currentTarget.value })
                             }
                             placeholder="2.0"
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("retry-jitter-secs")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             {t("settings.providers.retryJitter")}
                           </label>
                           <input
+                            id={pFieldId("retry-jitter-secs")}
                             type="text"
                             inputmode="numeric"
                             value={formAdvanced().retryJitterSecs}
                             onInput={(e) => patchProvAdv({ retryJitterSecs: e.currentTarget.value })}
                             placeholder="1"
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                       </div>
                     </div>
 
                     <div class="border-t border-[var(--border-subtle)] pt-3">
-                      <div class="mb-3 text-ui font-semibold text-[var(--text-primary)]">
+                      <div class="mb-3 text-sm font-semibold text-[var(--text-primary)]">
                         {t("settings.providers.endpointsGroup")}
                       </div>
-                      <div class="grid grid-cols-1 gap-3.5 @min-[24rem]:grid-cols-2">
+                      <div class="grid grid-cols-1 gap-4 @min-[24rem]:grid-cols-2">
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("endpoint-responses-path")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             responses path
                           </label>
                           <input
+                            id={pFieldId("endpoint-responses-path")}
                             type="text"
                             value={formAdvanced().endpointResponsesPath}
                             onInput={(e) =>
                               patchProvAdv({ endpointResponsesPath: e.currentTarget.value })
                             }
                             placeholder="/responses"
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("endpoint-completions-path")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             completions path
                           </label>
                           <input
+                            id={pFieldId("endpoint-completions-path")}
                             type="text"
                             value={formAdvanced().endpointCompletionsPath}
                             onInput={(e) =>
                               patchProvAdv({ endpointCompletionsPath: e.currentTarget.value })
                             }
                             placeholder="/chat/completions"
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("endpoint-anthropic-path")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             anthropic path
                           </label>
                           <input
+                            id={pFieldId("endpoint-anthropic-path")}
                             type="text"
                             value={formAdvanced().endpointAnthropicPath}
                             onInput={(e) =>
                               patchProvAdv({ endpointAnthropicPath: e.currentTarget.value })
                             }
                             placeholder="/messages"
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("endpoint-google-path")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             google path
                           </label>
                           <input
+                            id={pFieldId("endpoint-google-path")}
                             type="text"
                             value={formAdvanced().endpointGooglePath}
                             onInput={(e) =>
                               patchProvAdv({ endpointGooglePath: e.currentTarget.value })
                             }
                             placeholder="/models/{model}:streamGenerateContent"
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                         <div>
-                          <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          <label for={pFieldId("endpoint-jev-path")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                             jev path
                           </label>
                           <input
+                            id={pFieldId("endpoint-jev-path")}
                             type="text"
                             value={formAdvanced().endpointJevPath}
                             onInput={(e) =>
                               patchProvAdv({ endpointJevPath: e.currentTarget.value })
                             }
                             placeholder="/v1/systemone"
-                            class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[12px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                            class="settings-input font-mono text-ui"
                           />
                         </div>
                       </div>
                     </div>
 
-                    <div class="grid grid-cols-1 gap-3.5 border-t border-[var(--border-subtle)] pt-3 @min-[24rem]:grid-cols-2">
+                    <div class="grid grid-cols-1 gap-4 border-t border-[var(--border-subtle)] pt-3 @min-[24rem]:grid-cols-2">
                       <div>
-                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                        <label for={pFieldId("headers")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                           {t("settings.providers.extraHeaders")}
                         </label>
                         <textarea
+                          id={pFieldId("headers")}
                           rows={3}
                           value={formAdvanced().headers}
                           onInput={(e) => patchProvAdv({ headers: e.currentTarget.value })}
                           placeholder="X-Custom: value"
-                          class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[11.5px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          class="settings-input py-2 font-mono text-ui"
                         />
                       </div>
                       <div>
-                        <label class="mb-1 block text-[11px] text-[var(--text-muted)]">
+                        <label for={pFieldId("query")} class="mb-1 block text-ui font-medium text-[var(--text-secondary)]">
                           {t("settings.providers.extraQuery")}
                         </label>
                         <textarea
+                          id={pFieldId("query")}
                           rows={3}
                           value={formAdvanced().query}
                           onInput={(e) => patchProvAdv({ query: e.currentTarget.value })}
                           placeholder="api-version: 2025-01-01"
-                          class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-2.5 py-1.5 font-mono text-[11.5px] text-[var(--text-primary)] focus:border-[var(--text-muted)] focus:outline-none"
+                          class="settings-input py-2 font-mono text-ui"
                         />
                       </div>
                     </div>
@@ -1613,17 +1635,18 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
               <button
                 type="button"
                 onClick={(e) => closeForm(false, e.detail === 0)}
-                class="press-scale rounded-lg px-3 py-1.5 text-ui text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="settings-action press-scale rounded-lg px-3 text-ui text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-40"
               >
                 {t("sidebar.cancel")}
               </button>
               <button
                 type="submit"
                 disabled={busy() || importPending()}
-                class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-ui font-medium text-[var(--btn-primary-fg)] hover:opacity-90 disabled:opacity-40"
+                aria-busy={busy()}
+                class="settings-submit settings-action press-scale rounded-lg bg-[var(--btn-primary-bg)] px-4 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:opacity-90 disabled:opacity-40"
               >
                 <Show when={busy()}>
-                  <span class="h-3 w-3 animate-spin motion-reduce:animate-none rounded-full border-[1.5px] border-current border-t-transparent" />
+                  <span aria-hidden="true" class="size-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent motion-reduce:animate-none" />
                 </Show>
                 <span>{chatgptAccount() ? t("chatgpt.import_selected", { count: importIds().length }) : t("settings.providers.save")}</span>
               </button>
@@ -1637,7 +1660,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
           when={props.config}
           fallback={
             <Show when={props.loading}>
-              <div class="py-8 text-center text-xs text-[var(--text-muted)]">
+              <div class="py-8 text-center text-meta text-[var(--text-muted)]">
                 {t("messages.loading")}
               </div>
             </Show>
@@ -1707,16 +1730,16 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     ref={(el) => (detailsBackEl = el)}
                     type="button"
                     onClick={backToDirectory}
-                    class="press-scale -ms-1.5 rounded-md px-1.5 py-0.5 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-strong)]"
+                    class="settings-action press-scale -ms-2 rounded-lg px-2 text-ui text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                   >
                     ← {t("settings.providers.backToModels")}
                   </button>
                   <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                    <h3 ref={el => (detailTitle = el)} class="w-fit min-w-0 max-w-full break-words text-base font-semibold leading-tight [overflow-wrap:anywhere]">
+                    <h3 ref={el => (detailTitle = el)} class="w-fit min-w-0 max-w-full break-words text-base font-semibold [overflow-wrap:anywhere]">
                       {current().model.label || current().model.id}
                     </h3>
                     <Show when={isDefault()}>
-                      <span class="rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-meta text-[var(--text-muted)]">
+                      <span class="rounded-md bg-[var(--accent-soft)] px-2 py-1 text-meta text-[var(--text-secondary)]">
                         {t("settings.providers.providerDefault")}
                       </span>
                     </Show>
@@ -1725,7 +1748,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                     {current().provider.name}/{current().model.id}
                   </p>
                 </div>
-                <div class="flex w-full flex-wrap items-center gap-1.5 @min-[30rem]:w-auto @min-[30rem]:shrink-0 @min-[30rem]:justify-end">
+                <div class="flex w-full flex-wrap items-center gap-2 @min-[30rem]:w-auto @min-[30rem]:max-w-1/2 @min-[30rem]:shrink-0 @min-[30rem]:justify-end">
                   <Show when={!isDefault()}>
                     <button
                       type="button"
@@ -1733,7 +1756,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                       onClick={() =>
                         void setModelDefault(current().provider.name, current().model.id)
                       }
-                      class="press-scale min-h-9 whitespace-nowrap rounded-md border border-[var(--border-subtle)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                      class="settings-action press-scale rounded-lg px-3 text-ui font-medium text-[var(--text-secondary)] enabled:hover:bg-[var(--bg-surface-hover)] enabled:hover:text-[var(--text-primary)] disabled:opacity-50"
                     >
                       {t("settings.providers.setProviderDefault")}
                     </button>
@@ -1746,7 +1769,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                       const { provider, model } = current();
                       motion.move(editLabel(), () => openModelEditor(provider.name, model), editorLabel, event.detail === 0);
                     }}
-                    class="press-scale min-h-9 whitespace-nowrap rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+                    class="settings-action press-scale rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 text-ui font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
                   >
                     <span class="inline-block">{t("settings.providers.editOverrides")}</span>
                   </button>
@@ -1764,7 +1787,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                       type="button"
                       disabled={busy() || !canDelete()}
                       onClick={() => setConfirmDeleteInspect(true)}
-                      class="press-scale inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3.5 py-1.5 text-xs font-medium text-[var(--danger)] transition hover:border-[var(--danger)] hover:bg-[var(--danger)] hover:text-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-40"
+                      class="settings-action press-scale inline-flex items-center gap-2 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-4 text-ui font-medium text-[var(--danger)] transition hover:border-[var(--danger)] hover:bg-[var(--danger)] hover:text-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       <svg
                         viewBox="0 0 16 16"
@@ -1772,7 +1795,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                         stroke="currentColor"
                         stroke-width="1.5"
                         aria-hidden="true"
-                        class="h-3.5 w-3.5 shrink-0"
+                        class="size-4 shrink-0"
                       >
                         <path stroke-linecap="round" stroke-linejoin="round" d="M2.75 4.25h10.5M6.25 4.25V3a.75.75 0 0 1 .75-.75h2a.75.75 0 0 1 .75.75v1.25m1.5 0-.45 7.55a1.5 1.5 0 0 1-1.5 1.45H6.7a1.5 1.5 0 0 1-1.5-1.45l-.45-7.55" />
                       </svg>
@@ -1787,7 +1810,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                       onClick={() =>
                         void removeModel(current().provider.name, current().model.id)
                       }
-                      class="press-scale inline-flex min-h-9 items-center rounded-lg border border-[var(--danger)] bg-[var(--danger)] px-3.5 py-1.5 text-xs font-medium text-[var(--bg-canvas)] transition hover:opacity-90 disabled:opacity-50"
+                      class="settings-action press-scale inline-flex items-center rounded-lg border border-[var(--danger)] bg-[var(--danger)] px-4 text-ui font-medium text-[var(--bg-canvas)] transition hover:opacity-90 disabled:opacity-50"
                     >
                       {t("sidebar.deleteConfirm")}
                     </button>
@@ -1801,7 +1824,7 @@ export function ProvidersConfigSection(props: ProvidersConfigSectionProps) {
                         setConfirmDeleteInspect(false);
                         focusLater(() => detailsDeleteEl);
                       }}
-                      class="press-scale inline-flex min-h-9 items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
+                      class="settings-action press-scale inline-flex items-center rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 text-ui font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
                     >
                       {t("sidebar.cancel")}
                     </button>

@@ -59,7 +59,7 @@ export function HelpModal(props: HelpModalProps) {
   return (
     <Show when={mounted()}>
       <div
-        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-5`}
+        class={`${closing() ? "anim-backdrop-out" : "anim-backdrop"} fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px] sm:items-center sm:p-4`}
         onClick={(e) => {
           if (e.target === e.currentTarget) {
             props.onClose();
@@ -71,43 +71,36 @@ export function HelpModal(props: HelpModalProps) {
           role="dialog"
           aria-modal="true"
           aria-label={t("help.title")}
+          aria-describedby="help-subtitle"
           class={`${closing() ? "anim-modal-out" : "anim-modal"} flex max-h-[85dvh] w-full max-w-[580px] flex-col overflow-hidden rounded-t-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-sm text-[var(--text-primary)] shadow-[var(--shadow-elevated)] sm:rounded-2xl`}
         >
-          <header class="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] px-5 py-4">
-            <div class="min-w-0">
-              <h2 class="text-[15px] font-semibold tracking-[-0.015em]">
-                {t("help.title")}
-              </h2>
-              <p class="mt-0.5 text-xs text-[var(--text-muted)]">
-                {t("help.subtitle")}
-              </p>
-            </div>
+          <header class="flex shrink-0 items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-4 py-3 sm:px-6">
+            <h2 class="text-lg font-semibold">{t("help.title")}</h2>
+            <p id="help-subtitle" class="sr-only">{t("help.subtitle")}</p>
             <button
               type="button"
               onClick={() => props.onClose()}
               aria-label={t("settings.close")}
-              class="press-scale flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+              class="press-scale -mr-2 grid size-[var(--control-height)] shrink-0 place-items-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
             >
-              <svg viewBox="0 0 20 20" fill="currentColor" class="h-4 w-4">
-                <path d="M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z" />
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" class="size-5">
+                <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
               </svg>
             </button>
           </header>
 
-          <div class="flex-1 space-y-5 overflow-y-auto px-5 py-4 text-xs">
+          <div class="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain px-4 py-4 text-ui sm:px-6 sm:py-6">
             <section>
-              <div class="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                {t("help.shortcuts")}
-              </div>
-              <div class="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+              <h3 class="mb-2 text-sm font-semibold">{t("help.shortcuts")}</h3>
+              <div class="divide-y divide-[var(--border-subtle)]">
                 <For each={SHORTCUTS}>
                   {(row) => (
-                    <div class="flex items-center justify-between gap-3 px-3.5 py-2">
+                    <div class="flex items-center justify-between gap-3 py-2">
                       <span class="text-[var(--text-secondary)]">{t(row.descKey)}</span>
                       <div class="flex shrink-0 items-center gap-1">
                         <For each={row.keys}>
                           {(key) => (
-                            <kbd class="rounded-md border border-[var(--border-strong)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]">
+                            <kbd class="inline-grid min-h-6 min-w-6 place-items-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-1 font-mono text-meta">
                               {key}
                             </kbd>
                           )}
@@ -120,17 +113,15 @@ export function HelpModal(props: HelpModalProps) {
             </section>
 
             <section>
-              <div class="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                {t("help.commands")}
-              </div>
-              <div class="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+              <h3 class="mb-2 text-sm font-semibold">{t("help.commands")}</h3>
+              <div class="divide-y divide-[var(--border-subtle)]">
                 <For each={SLASH_LIST}>
                   {(item) => (
-                    <div class="flex items-baseline justify-between gap-4 px-3.5 py-2">
-                      <code class="shrink-0 font-mono text-[12px] font-medium text-[var(--accent)]">
+                    <div class="flex items-baseline justify-between gap-4 py-2">
+                      <code class="shrink-0 font-mono text-ui font-medium">
                         {item.cmd}
                       </code>
-                      <span class="text-right text-[11.5px] text-[var(--text-secondary)]">
+                      <span class="min-w-0 text-right text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                         {t(item.descKey)}
                       </span>
                     </div>

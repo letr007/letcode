@@ -107,7 +107,8 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
     <Show when={mounted()}>
       <Portal>
         <div
-          class={`fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 ${
+          data-sessions-overlay
+          class={`fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 ${
             closing() ? "anim-backdrop-out" : "anim-backdrop"
           }`}
           onClick={props.onClose}
@@ -118,16 +119,16 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
             aria-modal="true"
             aria-label={t("workspace.remote.title")}
             onClick={(event) => event.stopPropagation()}
-            class={`flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] shadow-[var(--shadow-modal)] ${
+            class={`flex max-h-[85dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-ui shadow-[var(--shadow-elevated)] ${
               closing() ? "anim-modal-out" : "anim-modal"
             }`}
           >
-            <div class="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4">
+            <div class="flex items-start justify-between gap-3 px-4 pt-4 sm:px-6 sm:pt-6">
               <div>
-                <h2 class="text-sm font-semibold text-[var(--text-primary)]">
+                <h2 class="text-base font-semibold text-[var(--text-primary)]">
                   {t("workspace.remote.title")}
                 </h2>
-                <p class="mt-0.5 text-xs text-[var(--text-muted)]">
+                <p class="mt-1 text-ui text-[var(--text-secondary)]">
                   {t("workspace.remote.description")}
                 </p>
               </div>
@@ -135,16 +136,16 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
                 type="button"
                 onClick={props.onClose}
                 aria-label={t("workspace.cancel")}
-                class="rounded-lg p-1 text-[var(--text-muted)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                class="press-scale flex size-[var(--control-height)] shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
               >
-                <svg viewBox="0 0 16 16" fill="currentColor" class="h-4 w-4">
-                  <path d="M5.28 4.22a.75.75 0 0 0-1.06 1.06L6.94 8l-2.72 2.72a.75.75 0 1 0 1.06 1.06L8 9.06l2.72 2.72a.75.75 0 1 0 1.06-1.06L9.06 8l2.72-2.72a.75.75 0 0 0-1.06-1.06L8 6.94 5.28 4.22Z" />
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" class="size-5" aria-hidden="true">
+                  <path stroke-linecap="round" d="M5 5l10 10M15 5 5 15" />
                 </svg>
               </button>
             </div>
 
             <form onSubmit={(event) => void handleSubmit(event)} class="flex min-h-0 flex-1 flex-col">
-              <div class="space-y-3.5 overflow-y-auto px-5 py-4 text-xs">
+              <div class="space-y-4 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
                 <label class="block">
                   <span class="mb-1 block font-medium text-[var(--text-secondary)]">
                     {t("workspace.remote.urlLabel")}
@@ -159,16 +160,17 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
                       resetProbeIfConnectionChanged();
                     }}
                     placeholder={t("workspace.remote.urlPlaceholder")}
-                    class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                    class="w-full h-[var(--control-height)] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3 font-mono text-base text-[var(--text-primary)] placeholder:text-ui placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-2 focus:-outline-offset-2 focus:outline-[var(--accent-border)] lg:text-ui"
                   />
                 </label>
 
-                <label class="block">
-                  <span class="mb-1 block font-medium text-[var(--text-secondary)]">
+                <div>
+                  <label for="remote-workspace-token" class="mb-1 block font-medium text-[var(--text-secondary)]">
                     {t("workspace.remote.tokenLabel")}
-                  </span>
-                  <div class="flex items-center gap-1.5">
+                  </label>
+                  <div class="flex items-center gap-2">
                     <input
+                      id="remote-workspace-token"
                       type={showToken() ? "text" : "password"}
                       required
                       value={token()}
@@ -177,26 +179,26 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
                         resetProbeIfConnectionChanged();
                       }}
                       placeholder={t("workspace.remote.tokenPlaceholder")}
-                      class="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                      class="min-w-0 flex-1 h-[var(--control-height)] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3 font-mono text-base text-[var(--text-primary)] placeholder:text-ui placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-2 focus:-outline-offset-2 focus:outline-[var(--accent-border)] lg:text-ui"
                     />
                     <button
                       type="button"
                       onClick={() => setShowToken((v) => !v)}
-                      class="shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      class="min-h-[var(--control-height)] shrink-0 rounded-lg px-2 text-ui text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                     >
                       {showToken()
                         ? t("workspace.remote.hideToken")
                         : t("workspace.remote.showToken")}
                     </button>
                   </div>
-                </label>
+                </div>
 
-                <div class="flex items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
                     disabled={!canProbe()}
                     onClick={() => void handleProbe()}
-                    class="press-scale inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--accent)] hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                    class="press-scale inline-flex min-h-[var(--control-height)] items-center gap-2 rounded-lg bg-[var(--accent-soft)] px-3 py-2 text-ui font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <Show when={probing()}>
                       <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-[var(--border-strong)] border-t-[var(--text-primary)]" />
@@ -207,7 +209,7 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
                   </button>
                   <Show when={probe()}>
                     {(info) => (
-                      <span class="font-mono text-[11px] text-[var(--ok)]">
+                      <span role="status" class="break-all text-meta text-[var(--ok)]">
                         {t("workspace.remote.serverVersion", { version: info().version })}
                       </span>
                     )}
@@ -216,16 +218,16 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
 
                 <Show when={probe()}>
                   {(info) => (
-                    <div class="space-y-1.5">
+                    <div class="space-y-2">
                       <div class="font-medium text-[var(--text-secondary)]">
                         {t("workspace.remote.selectWorkspace")}
                       </div>
-                      <div class="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
+                      <div class="max-h-40 space-y-1 overflow-y-auto rounded-lg bg-[var(--bg-surface)] p-2">
                         <For each={info().workspaces}>
                           {(ws) => (
-                            <div class="px-2.5 py-1 text-[var(--text-secondary)]">
+                            <div class="px-1 py-1 text-[var(--text-secondary)]">
                               <div class="truncate font-medium">{ws.name}</div>
-                              <div class="truncate font-mono text-[10.5px] text-[var(--text-muted)]" title={ws.path}>
+                              <div class="truncate font-mono text-meta text-[var(--text-muted)]" title={ws.path}>
                                 {ws.path}
                               </div>
                             </div>
@@ -246,7 +248,7 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
                       value={customPath()}
                       onInput={(event) => setCustomPath(event.currentTarget.value)}
                       placeholder={t("workspace.remote.pathPlaceholder")}
-                      class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                      class="w-full h-[var(--control-height)] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3 font-mono text-base text-[var(--text-primary)] placeholder:text-ui placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-2 focus:-outline-offset-2 focus:outline-[var(--accent-border)] lg:text-ui"
                     />
                   </label>
                 </Show>
@@ -260,31 +262,31 @@ export function RemoteWorkspaceModal(props: RemoteWorkspaceModalProps) {
                     value={name()}
                     onInput={(event) => setName(event.currentTarget.value)}
                     placeholder={t("workspace.remote.namePlaceholder")}
-                    class="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+                    class="w-full h-[var(--control-height)] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-input)] px-3 text-base text-[var(--text-primary)] placeholder:text-ui placeholder:text-[var(--text-muted)] focus:border-[var(--accent-border)] focus:outline-2 focus:-outline-offset-2 focus:outline-[var(--accent-border)] lg:text-ui"
                   />
                 </label>
 
                 <Show when={displayError()}>
                   {(message) => (
-                    <div class="rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-[11.5px] text-[var(--danger)]">
+                    <div role="alert" class="break-words rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-ui text-[var(--danger)]">
                       {message()}
                     </div>
                   )}
                 </Show>
               </div>
 
-              <div class="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
+              <div class="flex shrink-0 items-center justify-end gap-2 px-4 pb-4 pt-2 sm:px-6">
                 <button
                   type="button"
                   onClick={props.onClose}
-                  class="rounded-lg px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                  class="press-scale min-h-[var(--control-height)] rounded-lg px-3 py-2 text-ui font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
                 >
                   {t("workspace.cancel")}
                 </button>
                 <button
                   type="submit"
                   disabled={!canSubmit()}
-                  class="press-scale inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-3.5 py-1.5 text-xs font-medium text-[var(--btn-primary-fg)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                  class="press-scale inline-flex min-h-[var(--control-height)] items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-ui font-medium text-[var(--btn-primary-fg)] enabled:hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Show when={submitting()}>
                     <span class="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current/35 border-t-current" />

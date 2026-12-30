@@ -127,20 +127,20 @@ export function ModelConfigDetails(props: {
   }
 
   return (
-    <section class="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-      <div class="border-b border-[var(--border-subtle)] px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-        {t("settings.providers.effective")}
-      </div>
-      <table class="w-full table-fixed border-collapse text-left text-xs">
-        <thead class="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 text-[11px] text-[var(--text-muted)]">
+    <section class="border-t border-[var(--border-subtle)] pt-4">
+      <table class="w-full table-fixed border-collapse text-left text-ui [overflow-wrap:anywhere]">
+        <caption class="pb-1 text-left text-sm font-semibold text-[var(--text-primary)]">
+          {t("settings.providers.effective")}
+        </caption>
+        <thead class="border-b border-[var(--border-strong)] text-meta text-[var(--text-muted)]">
           <tr>
-            <th class="w-[42%] py-2 ps-4 pe-2 font-medium" scope="col">
+            <th class="w-[42%] py-2 pe-2 font-medium" scope="col">
               {t("settings.providers.field")}
             </th>
             <th class="w-[28%] py-2 pe-2 font-medium" scope="col">
               {t("settings.providers.value")}
             </th>
-            <th class="py-2 pe-4 font-medium" scope="col">
+            <th class="py-2 font-medium" scope="col">
               {t("settings.providers.source")}
             </th>
           </tr>
@@ -151,14 +151,14 @@ export function ModelConfigDetails(props: {
               <tr>
                 <th
                   scope="row"
-                  class="py-2 ps-4 pe-2 font-normal text-[var(--text-secondary)]"
+                  class="py-2 pe-2 font-normal text-[var(--text-secondary)]"
                 >
                   {t(row.label)}
                 </th>
-                <td class="break-words py-2 pe-2 font-mono text-[var(--text-primary)] [overflow-wrap:anywhere]">
+                <td class="py-2 pe-2 font-mono text-[var(--text-primary)]">
                   {display(row)}
                 </td>
-                <td class="break-words py-2 pe-4 text-[var(--text-secondary)]">
+                <td class="py-2 text-meta text-[var(--text-secondary)]">
                   {source(row)}
                 </td>
               </tr>
