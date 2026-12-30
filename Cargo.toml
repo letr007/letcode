@@ -101,6 +101,10 @@ tokio = { version = "1", features = ["test-util"] }
 [profile.dev]
 debug = 0
 
+# Keep the test binary's __eh_frame below the macOS linker's 16 MiB limit.
+[profile.test.package.letcode]
+opt-level = 1
+
 [profile.release]
 lto = "fat"
 strip = "symbols"
