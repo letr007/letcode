@@ -7,6 +7,24 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-30
+
+### Added
+
+- Web 支持在 Markdown 中预览工作区图片，点击可放大。
+
+### Changed
+
+- 在 TUI 和 Web 的 `/display result` 模式下，手动中断后保留已生成的回答，收起执行过程。
+- 在 Web 的 `/display result` 模式下，其他会话和代理发来的消息随回合一起折叠。
+- Web 默认预览前 120 行代码差异，可展开查看全部。
+
+### Fixed
+
+- 修复 Web 加载图片后停止自动滚动的问题。
+- 修复 Web 侧栏出现多余空白会话的问题。
+- 修复 Web 输出速率不准、切换会话后仍显示旧速率的问题。
+
 ## [1.3.0] - 2026-12-30
 
 ### Added
@@ -1051,7 +1069,8 @@
 - 运行时配置热重载；可选 Langfuse / OpenTelemetry 追踪
 - TUI 主题、工具输出展开、滚动条与 `/` 本地命令补全
 
-[Unreleased]: https://github.com/letr007/letcode/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/letr007/letcode/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/letr007/letcode/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/letr007/letcode/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/letr007/letcode/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/letr007/letcode/compare/v1.0.0...v1.1.0
