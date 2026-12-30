@@ -1,8 +1,9 @@
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/letcode-dark.svg"><img src="docs/letcode-light.svg" alt="LetCode" width="204" height="36"></picture></h1>
 
 <p align="center">
-  letcode 是 Rust 编写的终端 Agent。
+  一个追求小而美的终端编程 Agent。
 </p>
+
 
 <p align="center">
   <a href="https://github.com/letr007/letcode/actions/workflows/test.yml"><img src="https://img.shields.io/github/actions/workflow/status/letr007/letcode/test.yml?branch=main&style=flat-square" alt="Test"></a>
@@ -16,55 +17,53 @@
 
 ![letcode 演示视频](docs/letcode-demo.gif)
 
-letcode 是面向生产力打造的终端编程 Agent。它基于 Ratatui 构建了交互式终端界面（TUI），提供行命令式 REPL、自动化单次批处理调用、标准 Agent Client Protocol（ACP）协议服务端，以及基于 HTTP / SSE 的本地服务与内嵌 Web/PWA 界面。
-
-## 核心特性
-
-- **多专家协同机制**：内置 `explorer`（只读探索）、`fixer`（代码修复）、`oracle`（根因分析与风险审查）、`designer`（方案设计）、`librarian`（资料检索）与 `general`（通用任务与修改）六类专家，基于任务池管理并发调度与独占文件路径锁。默认 `expert` 模式仅由父代理委派；可选的 `swarm` 模式支持递归委派与同树会话消息，共享整树上限。详见[子代理文档](docs/components/subagents.md)；
-- **终端原生富文本渲染**：在终端网格中原生渲染流式 Markdown、LaTeX 数学公式与 Mermaid 矢量图表（流程图、时序图、状态图），无需外部浏览器辅助；
-- **内嵌 Web/PWA 与远程服务**。执行 `letcode web` 或 `letcode serve` 启动 HTTP / SSE 服务与内嵌 SolidJS Web/PWA 界面，支持多会话并发管理、60 秒一次性扫码配对、父子代理审批托管、在线配置编辑与 VAPID Web Push 离线通知。详见[服务端与 Web 文档](docs/components/server.md)；
-- **原生多协议支持**：完整支持 OpenAI Responses、Chat Completions 与 Anthropic Messages 协议，支持 Responses 协议下的全双工 WebSocket 流式传输；
-- **分层安全权限模型**。提供 `safe`（人工确认）、`default`（读放行写确认）、`auto`（智能审查）和 `yolo`（全自动）四种运行模式，支持会话级授权表与参数特征比对；
-- **会话历史整理**：内置 `historian` 按三档增量压缩上下文，支持按会话回查原始记录。
-- **开放外部生态**：支持本地 stdio 与远程 HTTP 形式的 Model Context Protocol（MCP）工具服务，内置 ACP 服务端支持与 Zed 等现代编辑器直接集成。
+LetCode 使用 Rust 编写，启动快，资源占用低。提供 CLI、TUI 和 Web UI。
 
 ## 快速上手
 
-### 1. 安装
+### 安装
 
-**方式 A：下载预编译二进制（推荐）**
-
-从 [GitHub Releases](https://github.com/letr007/letcode/releases) 下载适合当前平台的打包文件。预编译产物已包含内嵌 Web/PWA 前端资源，目前提供 Linux x86-64/ARM64、macOS Intel/Apple Silicon，以及 Windows x86-64/ARM64 版本。解压后将 `letcode` 二进制放入系统的 `PATH` 路径中。
-
-**方式 B：通过源码编译安装**
-
-确保本地已安装 Rust 工具链（建议 1.85+），在源码目录执行以下命令。
-
-```sh
-cargo install --path .
-```
-
-从源码构建并打包内嵌 Web/PWA 前端时，需提前使用 Node.js 与 `pnpm` 构建前端产物。
-
-```sh
-pnpm --dir web install --frozen-lockfile
-pnpm --dir web build
-cargo install --path . --locked --features embed-web
-```
-
-**方式 C：通过 npm 安装**
-
-需要 Node.js 18+，安装包通过平台可选依赖引入对应二进制。
+使用 npm 安装需要 Node.js 18 或更高版本。
 
 ```sh
 npm install -g @letr/letcode
 ```
 
-`npx @letr/letcode` 可在不全局安装的情况下直接运行。
+不想全局安装，可以用 `npx @letr/letcode` 启动。
 
-### 2. 配置
+也可以从 [GitHub Releases](https://github.com/letr007/letcode/releases) 下载 Linux、macOS 或 Windows 预编译包。解压后，将可执行文件放到 `PATH` 中的任一目录。
 
-letcode 启动时读取 `~/.config/letcode/letcode.toml` 配置文件。创建该文件并填入最小配置：
+<details>
+<summary>从源码构建</summary>
+
+安装 Rust 工具链后，在仓库根目录执行以下命令。
+
+```sh
+cargo install-local
+```
+
+如果需要内嵌 Web 界面，先安装 Node.js 和 pnpm，改用以下命令。
+
+```sh
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+cargo install-local --features embed-web
+```
+
+</details>
+
+### 首次启动
+
+在项目目录下运行 `letcode` 打开终端界面，或运行 `letcode web --open` 在浏览器中打开工作区。
+
+首次启动时，跟随引导完成基础配置即可。LetCode 会自动推导大部分配置项。
+
+在终端界面中输入 `/lang zh-CN` 可切换到简体中文。
+
+<details>
+<summary>手动配置模型</summary>
+
+创建 `~/.config/letcode/letcode.toml`。以下示例使用 OpenAI，其他服务商的设置见[配置参考](docs/components/configuration.md)。
 
 ```toml
 #:schema https://raw.githubusercontent.com/letr007/letcode/main/letcode.schema.json
@@ -78,61 +77,21 @@ model = "gpt-5.5"
 protocol = "responses"
 ```
 
-随后在终端导出对应的 API 密钥：
+在同一个终端中设置 API 密钥并启动 LetCode。
 
 ```sh
 export OPENAI_API_KEY="your-api-key"
-```
-
-完整的高级设置（多服务商配置、超时策略、重试控制、MCP 服务与环境仿真）参见 [配置参考手册](docs/components/configuration.md)。
-
-### 3. 运行
-
-在任意工作区目录下直接启动默认的终端界面：
-
-```sh
 letcode
 ```
 
-TUI 界面支持 English（`en`）与简体中文（`zh-CN`）。进入界面后可输入 `/language zh-CN` 切换显示语言。
+</details>
 
-## 常用命令
+## 文档
 
-| 使用场景 | 命令示例 | 说明 |
-| --- | --- | --- |
-| **交互式 TUI** | `letcode` 或 `letcode --tui` | 启动全功能终端用户界面（默认模式） |
-| **行交互 REPL** | `letcode --cli` 或 `letcode repl` | 启动轻量级行交互命令行，按行提交提示词 |
-| **脚本批处理** | `letcode -p "审查当前 git diff" --json` | 单次执行提示词，输出结构化 JSON 数据流并自动退出 |
-| **恢复既有会话** | `letcode resume <session-id>` | 读取指定历史日志，恢复分支上下文并进入 TUI |
-| **ACP 协议服务** | `letcode acp` | 启动标准输入输出协议服务，供 Zed 等外部编辑器接入 |
-| **Web / PWA 界面** | `letcode web --open` | 启动 HTTP / SSE 服务和内嵌 Web/PWA 界面，打印一次性配对链接 |
-| **HTTP / SSE 接口** | `letcode serve` | 启动无界面的 HTTP / SSE 服务，供外部脚本或自定义客户端调用 |
-| **脱机配置校验** | `letcode config validate` | 校验 `letcode.toml` 格式与模型参数合法性 |
-| **版本检查与升级** | `letcode update check`<br/>`letcode update` | 检查 GitHub Release 新版本并执行安全原子升级 |
+[使用指南](docs/help/zh-CN.md) · [配置参考](docs/components/configuration.md) · [命令行](docs/components/cli.md) · [Web 与移动端](docs/components/server.md) · [权限](docs/components/permission.md) · [子代理](docs/components/subagents.md)
 
-详尽的命令行选项与参数说明参见 [CLI 命令行与批处理指南](docs/components/cli.md)。
-
-在 TUI、REPL 或 Web 输入框中输入 `!git status` 可直接执行 shell 命令。
-执行结果会进入后续对话的上下文。详见 [shell 命令说明](docs/help/zh-CN.md#执行-shell-命令)。
-
-## 技术文档
-
-项目提供完备的组件设计与架构技术文档。参见 [技术文档总览](docs/index.md)。维护者的测试与验证指南参见 [测试指南](docs/test/README.md)。
-
-## 外部依赖
-
-从源码构建需要 Rust 工具链；如需打包内嵌 Web/PWA 前端，还需 Node.js 与 `pnpm`（GitHub Releases 预编译包已内嵌前端产物）。部分内置工具会调用以下外部程序，请确保它们位于 `PATH` 中：
-
-| 程序 | 使用位置 | 是否必需 |
-| --- | --- | --- |
-| [`git`](https://git-scm.com/) | `git` 工具与分支状态显示 | 推荐安装。缺少时仅 Git 工具与分支状态受限 |
-| [`rg`](https://github.com/BurntSushi/ripgrep) | `search__rg` 快速文本搜索 | 推荐安装。缺少时文本搜索工具不可用 |
-| [`ast-grep`](https://ast-grep.github.io/) | `code__ast_search` 与 `code__ast_replace_preview` 语法树分析 | 可选。缺少时仅语法树分析工具不可用 |
-
-`shell__exec` 与本地 MCP 依赖实际调用的系统命令；`web__fetch` 与远程 MCP 需要可用的网络连接。
+[Skills](docs/components/skills.md) · [MCP](docs/components/tools.md#mcp-外部工具扩展) · [ACP](docs/components/acp.md) · [技术文档](docs/index.md) · [测试指南](docs/test/README.md)
 
 ## 许可协议
 
-本项目采用 MIT + NO CLAUDE License（MITNC-1.0）。除 Anthropic, PBC 及其关联方外，任何个人或组织均可使用、修改和再分发本项目。
-
-完整条款见 [LICENSE](LICENSE)。
+#### [MIT + NO CLAUDE License（MITNC-1.0）](LICENSE)

@@ -1,7 +1,7 @@
 <h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="../letcode-dark.svg"><img src="../letcode-light.svg" alt="LetCode" width="204" height="36"></picture></h1>
 
 <p align="center">
-  letcode es un agente de terminal escrito en Rust.
+  Un agente de programación para la terminal, pequeño y diseñado con cuidado.
 </p>
 
 <p align="center">
@@ -14,57 +14,55 @@
   <a href="../../README.md">简体中文</a> | <a href="README.en.md">English</a> | <a href="README.zh-TW.md">繁體中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a> | Español | <a href="README.fr.md">Français</a> | <a href="README.de.md">Deutsch</a> | <a href="README.pt-BR.md">Português</a> | <a href="README.ru.md">Русский</a>
 </p>
 
-![Demostración de letcode](../letcode-demo.gif)
+![Demostración de LetCode](../letcode-demo.gif)
 
-letcode es un agente de programación en terminal diseñado para impulsar la productividad del desarrollador. Construido sobre Ratatui, ofrece una interfaz de usuario interactiva en terminal (TUI), una CLI REPL basada en líneas, procesamiento por lotes automatizado en una sola ejecución, un servidor estándar integrado de Agent Client Protocol (ACP) y un servidor HTTP/SSE con interfaz Web/PWA integrada.
-
-## Características principales
-
-- **Colaboración multi-experto**: Seis subagentes integrados (`explorer`, `fixer`, `oracle`, `designer`, `librarian`, `general`) coordinados mediante un pool concurrente con bloqueo por ruta. El modo predeterminado `expert` mantiene la delegación en el agente padre; el modo opcional `swarm` añade delegación recursiva y mensajería entre sesiones del mismo árbol con límites compartidos. Consulta la [documentación de subagentes](../components/subagents.md).
-- **Renderizado enriquecido nativo en terminal**: Renderiza Markdown en streaming, fórmulas matemáticas LaTeX y diagramas vectoriales Mermaid (diagramas de flujo, de secuencia y de estado) de forma nativa en la cuadrícula de la terminal.
-- **Web/PWA integrado y servicio remoto**: Ejecuta `letcode web` o `letcode serve` para exponer una API HTTP/SSE con un frontend SolidJS Web/PWA integrado. Admite gestión concurrente de múltiples sesiones, emparejamiento mediante código QR de un solo uso válido por 60 segundos, delegación de aprobaciones padre/subagente, edición de configuración en línea y notificaciones VAPID Web Push. Consulta la [documentación de Servidor / Web](../components/server.md).
-- **Soporte multiprotocolo nativo**: Soporte nativo completo para los protocolos OpenAI Responses, Chat Completions y Anthropic Messages, incluido streaming WebSocket dúplex completo para Responses.
-- **Modelo de seguridad y permisos por capas**: Cuatro modos operativos (`safe`, `default`, `auto`, `yolo`) con tablas de concesión a nivel de sesión y huella digital de parámetros.
-- **Compactación inteligente y memoria a largo plazo**: Compactación incremental del historial en tres niveles mediante el experto interno `historian`, combinada con un almacén SQLite aislado por espacio de trabajo para memoria de proyecto a largo plazo.
-- **Ecosistema extensible**: Compatible con servidores de herramientas Model Context Protocol (MCP) locales por stdio y remotos por HTTP, además de un servidor ACP nativo para integrarse directamente con editores modernos como Zed.
+LetCode está escrito en Rust, arranca rápido y consume pocos recursos. Ofrece una interfaz de línea de comandos (CLI), una interfaz de terminal (TUI) y una interfaz web.
 
 ## Inicio rápido
 
-### 1. Instalación
+### Instalación
 
-**Método A: Binarios precompilados (Recomendado)**
-
-Descarga el archivo precompilado para tu plataforma desde [GitHub Releases](https://github.com/letr007/letcode/releases). Las publicaciones ya incluyen los recursos Web/PWA integrados y cubren Linux x86-64/ARM64, macOS Intel/Apple Silicon y Windows x86-64/ARM64. Extrae el archivo correspondiente y coloca el binario `letcode` en tu `PATH`.
-
-**Método B: Compilar desde el código fuente**
-
-Asegúrate de tener instalada la cadena de herramientas de Rust (se recomienda 1.85+) y ejecuta en la raíz del repositorio:
-
-```sh
-cargo install --path .
-```
-
-Para incluir el frontend Web/PWA integrado al compilar desde el código fuente, compila primero los recursos del frontend con Node.js y `pnpm`:
-
-```sh
-pnpm --dir web install --frozen-lockfile
-pnpm --dir web build
-cargo install --path . --locked --features embed-web
-```
-
-**Método C: npm**
-
-Requiere Node.js 18+. El paquete resuelve el binario para la plataforma actual mediante dependencias opcionales.
+Para instalar con npm necesitas Node.js 18 o posterior.
 
 ```sh
 npm install -g @letr/letcode
 ```
 
-`npx @letr/letcode` ejecuta el mismo paquete sin una instalación global.
+Para ejecutar LetCode sin instalarlo de forma global, usa `npx @letr/letcode`.
 
-### 2. Configuración
+También puedes descargar el binario para Linux, macOS o Windows desde [GitHub Releases](https://github.com/letr007/letcode/releases). Descomprime el archivo y coloca el ejecutable en un directorio de tu `PATH`.
 
-letcode carga su configuración desde `~/.config/letcode/letcode.toml`. Crea este archivo con la configuración mínima:
+<details>
+<summary>Compilar desde el código fuente</summary>
+
+Instala Rust y ejecuta este comando desde la raíz del repositorio.
+
+```sh
+cargo install-local
+```
+
+Para incluir la interfaz web, instala Node.js y pnpm y ejecuta estos comandos en su lugar.
+
+```sh
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+cargo install-local --features embed-web
+```
+
+</details>
+
+### Primer inicio
+
+En el directorio de tu proyecto, ejecuta `letcode` para abrir la interfaz de terminal o `letcode web --open` para abrir el espacio de trabajo en el navegador.
+
+La primera vez, sigue las instrucciones para configurar el modelo. LetCode deduce la mayoría de los ajustes automáticamente.
+
+En la interfaz de terminal, usa `/lang en` para cambiar al inglés o `/lang zh-CN` para cambiar al chino simplificado.
+
+<details>
+<summary>Configurar el modelo manualmente</summary>
+
+Crea `~/.config/letcode/letcode.toml`. Este ejemplo usa OpenAI. Para otros proveedores, consulta la [referencia de configuración](../components/configuration.md).
 
 ```toml
 #:schema https://raw.githubusercontent.com/letr007/letcode/main/letcode.schema.json
@@ -78,60 +76,21 @@ model = "gpt-5.5"
 protocol = "responses"
 ```
 
-Exporta tu clave API en el shell:
+Define la clave de API e inicia LetCode en la misma terminal.
 
 ```sh
 export OPENAI_API_KEY="your-api-key"
-```
-
-Para opciones avanzadas (enrutamiento multiprovedor, modos de subagentes, tiempos de espera, reintentos, servicios MCP y perfiles de cliente), consulta el [Manual de referencia de configuración](../components/configuration.md).
-
-### 3. Ejecución
-
-Inicia la interfaz de terminal predeterminada en cualquier directorio de proyecto:
-
-```sh
 letcode
 ```
 
-La TUI admite inglés (`en`) y chino simplificado (`zh-CN`). Cambia de idioma con `/language zh-CN` o `/language en`.
+</details>
 
-## Comandos comunes
+## Documentación
 
-| Caso de uso | Ejemplo de comando | Descripción |
-| --- | --- | --- |
-| **TUI interactiva** | `letcode` o `letcode --tui` | Inicia la interfaz completa en terminal (predeterminada) |
-| **REPL de línea** | `letcode --cli` o `letcode repl` | Inicia la CLI ligera basada en líneas |
-| **Procesamiento por lotes** | `letcode -p "review git diff" --json` | Ejecución única del prompt con salida JSON en streaming |
-| **Reanudar sesión** | `letcode resume <session-id>` | Restaura el contexto de la conversación y abre la TUI |
-| **Servidor ACP** | `letcode acp` | Inicia el servidor stdio para Zed y otros editores |
-| **Interfaz Web / PWA** | `letcode web --open` | Inicia el servidor HTTP/SSE con el frontend Web/PWA integrado y emparejamiento QR |
-| **API HTTP / SSE** | `letcode serve` | Inicia el servidor HTTP/SSE sin interfaz para scripts y clientes propios |
-| **Validar configuración** | `letcode config validate` | Valida la sintaxis de `letcode.toml` y los parámetros de modelos |
-| **Comprobar y actualizar** | `letcode update check`<br/>`letcode update` | Comprueba versiones en GitHub Releases y realiza una actualización atómica |
+[Guía de uso](../help/en.md) · [Configuración](../components/configuration.md) · [Línea de comandos](../components/cli.md) · [Web y móvil](../components/server.md) · [Permisos](../components/permission.md) · [Subagentes](../components/subagents.md)
 
-Para ver todas las opciones de línea de comandos, consulta la [Guía de CLI y procesamiento por lotes](../components/cli.md).
-
-Escribe `!git status` en el cuadro de entrada de TUI, REPL o Web para ejecutar un comando de shell directamente. El resultado se incluye en el contexto de los mensajes posteriores. Consulta [comandos de shell](../help/en.md#run-shell-commands-directly).
-
-## Documentación técnica
-
-La documentación completa de arquitectura y componentes está disponible en el [Índice de documentación técnica](../index.md). Para flujos de prueba de colaboradores y mantenimiento, consulta la [Guía de pruebas](../test/README.md) (en chino).
-
-## Dependencias externas
-
-Compilar desde el código fuente requiere la cadena de herramientas de Rust, y empaquetar el frontend Web/PWA integrado requiere además Node.js y `pnpm` (los binarios de GitHub Releases ya incluyen los recursos Web). Algunas herramientas integradas invocan programas externos cuando están disponibles en `PATH`:
-
-| Programa | Usado por | Requisito |
-| --- | --- | --- |
-| [`git`](https://git-scm.com/) | Herramienta `git` e indicador de rama en la TUI | Recomendado; si falta, solo se ven afectados la herramienta Git y el indicador de rama |
-| [`rg`](https://github.com/BurntSushi/ripgrep) | Búsqueda rápida de texto `search__rg` | Recomendado; si falta, las herramientas de búsqueda no están disponibles |
-| [`ast-grep`](https://ast-grep.github.io/) | Análisis AST `code__ast_search` y `code__ast_replace_preview` | Opcional; si falta, solo las herramientas AST no están disponibles |
-
-`shell__exec` y los servidores MCP locales dependen de los comandos del sistema invocados; `web__fetch` y los servidores MCP remotos requieren acceso a la red.
+[Skills](../components/skills.md) · [MCP](../components/tools.md#mcp-外部工具扩展) · [ACP](../components/acp.md) · [Documentación técnica](../index.md) · [Guía de pruebas](../test/README.md)
 
 ## Licencia
 
-Este proyecto se distribuye bajo la MIT + NO CLAUDE License (MITNC-1.0). Cualquier persona, excepto Anthropic, PBC y sus filiales, puede usarlo, modificarlo y redistribuirlo.
-
-Consulta [LICENSE](../../LICENSE) para ver los términos completos.
+#### [MIT + NO CLAUDE License (MITNC-1.0)](../../LICENSE)
