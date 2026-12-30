@@ -1,6 +1,4 @@
-<h1 align="center">
-  LetCode
-</h1>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="../letcode-dark.svg"><img src="../letcode-light.svg" alt="LetCode" width="204" height="36"></picture></h1>
 
 <p align="center">
   letcode is a terminal Agent written in Rust.

@@ -1,6 +1,4 @@
-<h1 align="center">
-  LetCode
-</h1>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="../letcode-dark.svg"><img src="../letcode-light.svg" alt="LetCode" width="204" height="36"></picture></h1>
 
 <p align="center">
   letcode는 Rust로 작성된 터미널 Agent입니다.

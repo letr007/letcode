@@ -1,6 +1,4 @@
-<h1 align="center">
-  LetCode
-</h1>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/letcode-dark.svg"><img src="docs/letcode-light.svg" alt="LetCode" width="204" height="36"></picture></h1>
 
 <p align="center">
   letcode 是 Rust 编写的终端 Agent。
