@@ -193,13 +193,13 @@
 
 @layer components {
   .session-bar {
-    min-height: 3.5rem;
+    --bar-height: 3.5rem;
+    min-height: calc(var(--bar-height) + env(safe-area-inset-top));
     padding-top: env(safe-area-inset-top);
-    box-sizing: content-box;
   }
 
   @media (max-width: 639px) {
-    .session-bar { min-height: 3rem; }
+    .session-bar { --bar-height: 3rem; }
   }
 
   .session-bar-action {
