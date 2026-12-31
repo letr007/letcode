@@ -715,6 +715,16 @@ export function StatusLine(props: StatusLineProps) {
                       </span>
                     </span>
 
+                    <Show when={seg().cacheHitPct !== null}>
+                      <span
+                        data-status-priority="7"
+                        style={{ display: "none" }}
+                        class="shrink-0 text-[var(--text-secondary)]"
+                        title={t("status.contextCacheHit")}
+                      >
+                        {t("status.contextCached")} {seg().cacheHitPct!.toFixed(1)}%
+                      </span>
+                    </Show>
                     <Show when={u().context_window_tokens > 0}>
                       <ContextUsageRing percent={seg().usedPct} />
                       <span
