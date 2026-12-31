@@ -74,7 +74,11 @@ pub(crate) fn model_request_from_prompt_plan(
                     .collect::<Vec<_>>();
                 for part in content.parts() {
                     match part {
-                        crate::projection::user_content::UserMessagePart::Text { text } => {
+                        crate::projection::user_content::UserMessagePart::Text { text }
+                        | crate::projection::user_content::UserMessagePart::Command {
+                            prompt: text,
+                            ..
+                        } => {
                             parts.push(ContentPart::Text(text));
                         }
                         crate::projection::user_content::UserMessagePart::Attachment {

@@ -356,6 +356,22 @@ fn session_setting_and_title_events_update_cli_state() {
 }
 
 #[test]
+fn repl_submits_only_standalone_init_as_a_command_prompt() {
+    assert_eq!(
+        parse_repl_command("  /init\n"),
+        ReplCommand::Prompt(crate::agent::init_message())
+    );
+    assert!(matches!(
+        parse_repl_command("/init extra"),
+        ReplCommand::Invalid(error) if error.key() == "parse.usage"
+    ));
+    assert_eq!(
+        parse_repl_command("explain /init"),
+        ReplCommand::Prompt("explain /init".into())
+    );
+}
+
+#[test]
 fn shell_input_bypasses_prompt_routing() {
     assert_eq!(
         parse_repl_command("! ls -la"),

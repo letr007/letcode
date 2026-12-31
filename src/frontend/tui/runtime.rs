@@ -32,8 +32,8 @@ use super::presentation::provider_display_name;
 use super::render;
 use super::slash::{SlashCommandEntry, matching_completion_commands};
 use super::state::{
-    ConfigAction, ConfigFieldRef, ConfigPanel, ConfigTab, ContextDetailTarget, DialogItem,
-    DialogKind, DialogState, PendingQuestionState, PermissionChoice, QuestionAdvance,
+    ComposerSnapshot, ConfigAction, ConfigFieldRef, ConfigPanel, ConfigTab, ContextDetailTarget,
+    DialogItem, DialogKind, DialogState, PendingQuestionState, PermissionChoice, QuestionAdvance,
     SavedComposer, SessionPickerScope, ToastKind, TranscriptClickTarget, TuiState,
 };
 use super::terminal::{OwnedTerminal, TerminalSession, TerminalStatus};
@@ -160,10 +160,7 @@ const SESSION_DELETE_CANCEL_ID: &str = "cancel";
 #[derive(Debug, Clone)]
 struct ComposerDraft {
     submission_id: Option<String>,
-    input_buffer: String,
-    input_cursor: usize,
-    shell_mode: bool,
-    tokens: Vec<crate::frontend::tui::state::ComposerToken>,
+    snapshot: ComposerSnapshot,
 }
 
 #[derive(Default)]
@@ -172,7 +169,7 @@ struct InputHistory {
     kinds: Vec<crate::frontend::tui::state::ComposerHistoryKind>,
     drafts: Vec<ComposerDraft>,
     selection: Option<usize>,
-    draft: Option<ComposerDraft>,
+    draft: Option<ComposerSnapshot>,
 }
 
 impl InputHistory {
@@ -184,7 +181,7 @@ impl InputHistory {
         else {
             return false;
         };
-        for token in &draft.tokens {
+        for token in &draft.snapshot.composer_tokens {
             token.record_skill_material(&message.content.skill_material);
         }
         true
@@ -2679,13 +2676,6 @@ impl TuiRuntime {
         );
         if active_session_turn {
             match active_turn_disposition {
-                Some(crate::session::ActiveTurnCommandDisposition::QueuePrompt)
-                    if !self.state.is_read_only_child_view() =>
-                {
-                    let submission = UserMessageSubmission::new(next_submission_id(), content);
-                    self.record_prompt_submission(submission.clone(), true);
-                    return Ok(Some(SessionCommand::SubmitPrompt(submission)));
-                }
                 Some(crate::session::ActiveTurnCommandDisposition::Reject)
                 | Some(crate::session::ActiveTurnCommandDisposition::Interrupt)
                 | None
@@ -2708,7 +2698,14 @@ impl TuiRuntime {
             return Ok(None);
         }
 
-        if let Some(command) = self.handle_parsed_command(parsed_command)? {
+        if let Some(SessionCommand::SubmitPrompt(prompt)) = session_command {
+            if matches!(parsed_command, Ok(CommandIntent::Init))
+                && self.state.restored_command.is_none()
+            {
+                content = prompt.content;
+                self.state.restored_command = Some(std::sync::Arc::new(content.clone()));
+            }
+        } else if let Some(command) = self.handle_parsed_command(parsed_command)? {
             self.state.clear_input();
             return Ok(match command {
                 SubmittedCommand::LocalOnly => None,
@@ -2717,7 +2714,7 @@ impl TuiRuntime {
         }
 
         let submission = UserMessageSubmission::new(next_submission_id(), content);
-        self.record_prompt_submission(submission.clone(), false);
+        self.record_prompt_submission(submission.clone(), active_session_turn);
 
         Ok(Some(SessionCommand::SubmitPrompt(submission)))
     }
@@ -2761,13 +2758,7 @@ impl TuiRuntime {
             Some(0) => 0,
             Some(index) => index.saturating_sub(1),
             None => {
-                self.input_history.draft = Some(ComposerDraft {
-                    submission_id: None,
-                    input_buffer: self.state.input_buffer.clone(),
-                    input_cursor: self.state.input_cursor,
-                    shell_mode: self.state.shell_mode,
-                    tokens: self.state.composer_tokens.clone(),
-                });
+                self.input_history.draft = Some(self.state.composer_snapshot());
                 self.input_history.prompts.len().saturating_sub(1)
             }
         };
@@ -2791,22 +2782,14 @@ impl TuiRuntime {
             return;
         }
 
-        let draft = self.input_history.draft.take().unwrap_or(ComposerDraft {
-            submission_id: None,
-            input_buffer: String::new(),
-            input_cursor: 0,
-            shell_mode: false,
-            tokens: Vec::new(),
-        });
         self.input_history.selection = None;
-        self.state.input_buffer = draft.input_buffer;
-        self.state.input_cursor = draft.input_cursor.min(self.state.input_buffer.len());
-        self.state.shell_mode = draft.shell_mode;
-        self.state.composer_tokens = draft.tokens;
-        self.state.clear_composer_undo();
-        self.state.assert_composer_token_invariant();
-        self.state.sync_input_phase();
-        self.state.sync_slash_panel();
+        if let Some(draft) = self.input_history.draft.take() {
+            self.state.restore_composer_snapshot(draft);
+            self.state.clear_composer_undo();
+        } else {
+            self.state.exit_shell_mode();
+            self.state.clear_input();
+        }
     }
 
     fn restore_submitted_prompt_draft(&mut self, index: usize) {
@@ -2824,13 +2807,8 @@ impl TuiRuntime {
                 .set_input(self.input_history.prompts[index].clone());
             return;
         };
-        self.state.input_buffer = draft.input_buffer;
-        self.state.input_cursor = draft.input_cursor.min(self.state.input_buffer.len());
-        self.state.composer_tokens = draft.tokens;
+        self.state.restore_composer_snapshot(draft.snapshot);
         self.state.clear_composer_undo();
-        self.state.assert_composer_token_invariant();
-        self.state.sync_input_phase();
-        self.state.sync_slash_panel();
     }
 
     fn reset_history_navigation(&mut self) {
@@ -2986,7 +2964,7 @@ impl TuiRuntime {
 
         match intent {
             CommandIntent::Language(value) => Ok(Some(self.handle_language_command(value))),
-            CommandIntent::Prompt(_) => Ok(None),
+            CommandIntent::Prompt(_) | CommandIntent::Init => Ok(None),
             CommandIntent::Exit => {
                 self.state.apply_event(SessionEvent::Quit);
                 Ok(Some(SubmittedCommand::LocalOnly))
@@ -4427,7 +4405,7 @@ impl TuiRuntime {
 }
 
 fn composer_draft_for_submission(state: &TuiState, submission_id: Option<String>) -> ComposerDraft {
-    let mut input_buffer = state.input_buffer.trim().to_string();
+    let input_buffer = state.input_buffer.trim().to_string();
     let mut tokens = state
         .composer_tokens
         .iter()
@@ -4451,10 +4429,13 @@ fn composer_draft_for_submission(state: &TuiState, submission_id: Option<String>
     let input_cursor = input_buffer.len();
     ComposerDraft {
         submission_id,
-        input_buffer: std::mem::take(&mut input_buffer),
-        input_cursor,
-        shell_mode: state.shell_mode,
-        tokens,
+        snapshot: ComposerSnapshot {
+            input_buffer,
+            input_cursor,
+            shell_mode: state.shell_mode,
+            composer_tokens: tokens,
+            restored_command: state.restored_command.clone(),
+        },
     }
 }
 
@@ -4530,7 +4511,7 @@ fn redaction_blocks_prompt(
     parsed: &Result<CommandIntent, crate::frontend::command::CommandParseError>,
 ) -> bool {
     preparing
-        && (matches!(parsed, Ok(CommandIntent::Prompt(_)))
+        && (matches!(parsed, Ok(CommandIntent::Prompt(_) | CommandIntent::Init))
             || matches!(parsed, Ok(CommandIntent::Side(text)) if !text.is_empty()))
 }
 

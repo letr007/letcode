@@ -980,11 +980,8 @@ async fn interactive_loop(
                 )
                 .await?;
             }
-            ReplCommand::Prompt(input) => {
-                let submission = UserMessageSubmission::new(
-                    next_submission_id(),
-                    UserMessageContent::new(input, Vec::new()),
-                );
+            ReplCommand::Prompt(content) => {
+                let submission = UserMessageSubmission::new(next_submission_id(), content);
                 let outcome = submit_and_wait(
                     ingress,
                     &mut events,
@@ -1868,7 +1865,7 @@ enum ReplCommand {
     Shell(String),
     ShellPrompt,
     Unsupported(String),
-    Prompt(String),
+    Prompt(UserMessageContent),
 }
 
 fn parse_repl_command(input: &str) -> ReplCommand {
@@ -1937,6 +1934,7 @@ fn parse_repl_command(input: &str) -> ReplCommand {
         CommandIntent::Rename(None) => ReplCommand::RenamePrompt,
         CommandIntent::Language(value) => ReplCommand::Language(value),
         CommandIntent::Prompt(_)
+        | CommandIntent::Init
         | CommandIntent::PermissionSet(_)
         | CommandIntent::ModelSet(_)
         | CommandIntent::FastSet(_)
@@ -1955,11 +1953,10 @@ fn parse_repl_command(input: &str) -> ReplCommand {
 fn repl_command_from_session_command(command: SessionCommand) -> ReplCommand {
     match command {
         SessionCommand::SubmitPrompt(submission) => {
-            let prompt = submission.text().to_string();
-            if prompt.is_empty() {
+            if submission.content.is_empty() {
                 ReplCommand::Empty
             } else {
-                ReplCommand::Prompt(prompt)
+                ReplCommand::Prompt(submission.content)
             }
         }
         SessionCommand::SetPermissionMode(mode) => ReplCommand::PermissionSet(mode),

@@ -77,6 +77,7 @@ TUI 在进程内按[工作区和会话](../architecture.md#消息提交与草稿
 | `/display` | — | 调整思考和工具的显示方式 |
 | `/tree` | — | 浏览历史树，查看节点详情或回到选中的位置 |
 | `/undo`、`/redo` | — | 撤销或恢复一次回合或独立的 Shell 交互 |
+| `/init` | — | 通过对话[创建或完善 `AGENTS.md`](instructions.md#制定项目指令) |
 | `/compact` | — | 整理会话历史并压缩上下文 |
 | `/language` | `/lang` | 查看或切换界面语言 |
 | `/theme` | — | 查看或切换配色主题 |

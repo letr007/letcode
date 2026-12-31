@@ -2531,8 +2531,10 @@ fn redaction_preparation_only_blocks_prompt_submission() {
             "{command}"
         );
     }
-    assert!(redaction_blocks_prompt(true, &parse_command("hello")));
-    assert!(!redaction_blocks_prompt(false, &parse_command("hello")));
+    for prompt in ["hello", "/init"] {
+        assert!(redaction_blocks_prompt(true, &parse_command(prompt)));
+        assert!(!redaction_blocks_prompt(false, &parse_command(prompt)));
+    }
 }
 
 #[test]
@@ -2971,6 +2973,7 @@ fn child_transcript_view_blocks_parent_mutating_submit_paths() {
         "@explorer inspect src/agent.rs",
         "@fixer wire agent__fixer tool",
         "@oracle review src/main.rs",
+        "/init",
         "/new",
         "/resume abc123",
         "/model gpt-5.5-mini",
@@ -3438,6 +3441,104 @@ fn child_view_transport_navigation_does_not_show_toasts() {
         runtime_context: event_context("parent-session", 1),
     });
     assert!(runtime.state().toast().is_none());
+}
+
+#[test]
+fn init_completes_and_submits_a_structured_prompt_in_either_pane() {
+    for side in [false, true] {
+        let mut runtime = runtime();
+        runtime.state.is_side = side;
+        if side {
+            runtime.apply_session_transport_event(SessionTransportEvent::TurnStarted);
+        }
+        runtime.state.set_input("/ini");
+        runtime
+            .handle_input_action(InputAction::SlashPanelAccept)
+            .unwrap();
+        assert_eq!(runtime.state.input_buffer, "/init");
+        let Some(SessionCommand::SubmitPrompt(submitted)) =
+            runtime.handle_input_action(InputAction::Submit).unwrap()
+        else {
+            panic!("expected an init prompt");
+        };
+        assert_eq!(submitted.content, crate::agent::init_message());
+        assert_eq!(runtime.submitted_prompts(), &["/init".to_owned()]);
+        assert!(runtime.state.input_buffer.is_empty());
+        if side {
+            assert_eq!(runtime.queued_prompts[0].content, submitted.content);
+        }
+    }
+}
+
+#[test]
+fn init_requires_removing_attachments_and_skills_before_submission() {
+    for skill in [false, true] {
+        let mut runtime = runtime();
+        runtime.state.set_input("/init");
+        if skill {
+            runtime.state.add_composer_skill("review".into());
+        } else {
+            runtime
+                .state
+                .add_composer_attachment(UserAttachment::from_bytes(
+                    "notes.txt",
+                    "text/plain",
+                    b"notes",
+                ));
+        }
+        let draft = runtime.state.composer_content();
+        assert_eq!(
+            runtime.handle_input_action(InputAction::Submit).unwrap(),
+            None
+        );
+        assert_eq!(runtime.state.composer_content(), draft);
+        assert_eq!(
+            runtime.state.toast().unwrap().message,
+            runtime.state.t("runtime.remove_attachments")
+        );
+    }
+}
+
+#[test]
+fn restored_init_retries_the_saved_prompt_until_edited() {
+    use crate::projection::user_content::{UserMessageContent, UserMessagePart};
+
+    let mut runtime = runtime();
+    let saved = UserMessageContent::from_parts(vec![UserMessagePart::Command {
+        invocation: "/init".into(),
+        prompt: "saved instructions".into(),
+    }]);
+    runtime.state.set_composer_content(saved.clone());
+    assert_eq!(runtime.state.input_buffer, "/init");
+    for _ in 0..2 {
+        let Some(SessionCommand::SubmitPrompt(retry)) =
+            runtime.handle_input_action(InputAction::Submit).unwrap()
+        else {
+            panic!("expected a retry");
+        };
+        assert_eq!(retry.content, saved);
+        assert!(runtime.state.composer_content().is_empty());
+        runtime.navigate_history_previous();
+        assert_eq!(runtime.state.composer_content(), saved);
+    }
+    runtime.navigate_history_next();
+    assert!(runtime.state.composer_content().is_empty());
+    runtime.navigate_history_previous();
+    runtime
+        .handle_input_action(InputAction::DeleteToStart)
+        .unwrap();
+    runtime.handle_input_action(InputAction::Undo).unwrap();
+    assert_eq!(runtime.state.composer_content(), saved);
+    runtime.handle_input_action(InputAction::Redo).unwrap();
+    runtime
+        .handle_input_action(InputAction::Paste("new task".into()))
+        .unwrap();
+    let Some(SessionCommand::SubmitPrompt(edited)) =
+        runtime.handle_input_action(InputAction::Submit).unwrap()
+    else {
+        panic!("expected an edited prompt");
+    };
+    assert_eq!(edited.content, UserMessageContent::from("new task"));
 }
 
 #[test]

@@ -15,7 +15,7 @@ struct SlashCommand {
     hint: Option<&'static str>,
 }
 
-const COMMANDS: [SlashCommand; 9] = [
+const COMMANDS: [SlashCommand; 10] = [
     SlashCommand {
         name: "permission",
         description: "Set the session permission mode",
@@ -30,6 +30,11 @@ const COMMANDS: [SlashCommand; 9] = [
         name: "reasoning",
         description: "Set the reasoning effort of the model the session runs with",
         hint: Some("off|none|minimal|low|medium|high|xhigh|max|persistent"),
+    },
+    SlashCommand {
+        name: "init",
+        description: "Create or refine AGENTS.md through a conversation",
+        hint: None,
     },
     SlashCommand {
         name: "compact",
@@ -83,6 +88,7 @@ pub(super) fn update() -> SessionUpdate {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SlashRequest {
     Prompt,
+    Init,
     Command(SessionCommand),
     Rejected(String),
 }
@@ -104,6 +110,7 @@ pub(super) fn request(text: &str) -> SlashRequest {
         };
     };
     let parsed = match (name, words.next(), words.next()) {
+        ("init", None, None) => return SlashRequest::Init,
         ("compact", None, None) => Some(SessionCommand::Compact),
         ("new", None, None) => Some(SessionCommand::NewSession),
         ("undo", None, None) => Some(SessionCommand::Undo),

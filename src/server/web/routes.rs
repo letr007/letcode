@@ -987,8 +987,15 @@ async fn submit_prompt(
                 &session_id,
                 &payload.attachment_ids,
                 |attachments| {
-                    let mut content = UserMessageContent::new(payload.text, attachments)
-                        .with_selected_skills(selected_skills);
+                    let mut content = if attachments.is_empty()
+                        && selected_skills.is_empty()
+                        && payload.text.trim() == "/init"
+                    {
+                        crate::agent::init_message()
+                    } else {
+                        UserMessageContent::new(payload.text, attachments)
+                            .with_selected_skills(selected_skills)
+                    };
                     content.skill_material = skill_material;
                     bridge.submit_prompt(submission_id, content, payload.history_skills)
                 },

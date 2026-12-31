@@ -34,6 +34,9 @@ pub(crate) fn history_input(
                     .collect();
                 parts.extend(content.parts().into_iter().map(|part| match part {
                     UserMessagePart::Text { text } => json!({"kind":"text","text":text}),
+                    UserMessagePart::Command { invocation, prompt } => json!({
+                        "kind":"command", "invocation":invocation, "prompt":prompt
+                    }),
                     UserMessagePart::Attachment { attachment } => json!({
                         "kind":"attachment",
                         "attachment":history_attachment(attachment, &mut attachments)

@@ -416,7 +416,7 @@ async fn handshake_dispatches_the_slash_commands_it_advertises() {
                         .map(|command| command.name.as_str())
                         .collect::<Vec<_>>(),
                     vec![
-                        "permission", "model", "reasoning", "compact", "fast", "new",
+                        "permission", "model", "reasoning", "init", "compact", "fast", "new",
                         "resume", "undo", "redo",
                     ]
                 );

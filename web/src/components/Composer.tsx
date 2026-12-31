@@ -237,6 +237,9 @@ interface SlashCommand {
   run: () => void;
 }
 
+const initCommand = { name: "/init", descKey: "composer.slash.init" } as const;
+type SlashOption = SlashCommand | typeof initCommand;
+
 function formatCtx(tokens?: number | null): string {
   if (!tokens) return "";
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
@@ -297,7 +300,7 @@ export function Composer(props: ComposerProps) {
   const [mountedPopover, setMountedPopover] = createSignal<PopoverKind>(null);
   const [slashIndex, setSlashIndex] = createSignal(0);
   const [slashMounted, setSlashMounted] = createSignal(false);
-  const [slashRows, setSlashRows] = createSignal<SlashCommand[]>([]);
+  const [slashRows, setSlashRows] = createSignal<SlashOption[]>([]);
   let slashPanel: HTMLDivElement | undefined;
   let slashScroll: HTMLDivElement | undefined;
   let slashHighlight: HTMLDivElement | undefined;
@@ -588,7 +591,11 @@ export function Composer(props: ComposerProps) {
       return [];
     }
     const lower = raw.toLowerCase();
-    return slashCommands.filter((cmd) => cmd.name.startsWith(lower));
+    const matches: SlashOption[] = slashCommands.filter((cmd) => cmd.name.startsWith(lower));
+    if (initCommand.name.startsWith(raw) && !uploading() && !attachments().length && !store.attachedSkills.length) {
+      matches.push(initCommand);
+    }
+    return matches;
   });
 
   const showSlashMenu = () => !shellMode() && matchingSlashCommands().length > 0;
@@ -798,6 +805,13 @@ export function Composer(props: ComposerProps) {
       textareaRef.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd);
       resizeTextarea();
     }
+  }
+
+  function selectSlashCommand(cmd: SlashOption, keyboard: boolean) {
+    if ("run" in cmd) return executeSlashCommand(cmd);
+    if (!canSend()) return;
+    setText(cmd.name);
+    void handleSubmit(keyboard);
   }
 
   function executeSlashCommand(cmd: SlashCommand) {
@@ -1138,7 +1152,7 @@ export function Composer(props: ComposerProps) {
         const picked = list[slashIndex() % list.length];
         if (picked) {
           e.preventDefault();
-          executeSlashCommand(picked);
+          selectSlashCommand(picked, true);
           return;
         }
       }
@@ -1320,7 +1334,7 @@ export function Composer(props: ComposerProps) {
               />
             <For each={slashRows()}>
               {(cmd, idx) => {
-                const disabled = () => cmd.requiresIdle && !isIdle();
+                const disabled = () => "run" in cmd ? cmd.requiresIdle && !isIdle() : !canSend();
                 const selected = () => idx() === slashIndex() % Math.max(1, slashRows().length);
                 return (
                   <button
@@ -1332,7 +1346,7 @@ export function Composer(props: ComposerProps) {
                       setSlashIndex(idx());
                       highlightSlashRow(idx());
                     }}
-                    onClick={() => executeSlashCommand(cmd)}
+                    onClick={(e) => selectSlashCommand(cmd, e.detail === 0)}
                     class={`model-picker-detail relative flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-ui disabled:opacity-50 ${
                       selected()
                         ? "text-[var(--text-primary)]"

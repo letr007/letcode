@@ -48,7 +48,7 @@ letcode repl
 
 回合运行中按 `Ctrl+C` 中断当前回合，终端回到提示符。需要退出时输入 `/exit` 或按 `Ctrl+D`。标准输出不是终端时，关闭颜色和动画，只输出文本。
 
-REPL 支持与 TUI 相同的会话命令：`/model`、`/permission`、`/reasoning`、`/fast`、`/compact`、`/tree`、`/resume`、`/new`。
+REPL 支持与 TUI 相同的会话命令：`/model`、`/permission`、`/reasoning`、`/fast`、`/compact`、`/tree`、`/resume`、`/new`。输入 `/init` 可通过对话[创建或完善项目指令](instructions.md#制定项目指令)。
 
 以下命令使用行式流程：
 

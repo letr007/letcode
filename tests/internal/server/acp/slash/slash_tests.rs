@@ -93,6 +93,10 @@ fn a_command_written_without_its_value_reports_how_to_write_it() {
         SlashRequest::Rejected(_)
     ));
     assert_eq!(
+        request("/init now"),
+        SlashRequest::Rejected("Usage: /init".into())
+    );
+    assert_eq!(
         request("/undo now"),
         SlashRequest::Rejected("Usage: /undo".into())
     );

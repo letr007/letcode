@@ -2515,6 +2515,41 @@ async fn selecting_history_returns_the_committed_draft_with_fresh_attachment_tic
 }
 
 #[tokio::test]
+async fn only_a_standalone_init_prompt_starts_the_project_interview() {
+    let mut h = TestHarness::start(Vec::new(), false, 5).await;
+    let client = h.client();
+    for (id, text, skills, expected) in [
+        ("init", " /init ", vec![], crate::agent::init_message()),
+        (
+            "literal",
+            "/init example",
+            vec![],
+            UserMessageContent::from("/init example"),
+        ),
+        (
+            "skill",
+            "/init",
+            vec!["demo"],
+            UserMessageContent::from("/init").with_selected_skills(vec!["demo".into()]),
+        ),
+    ] {
+        let response = client
+            .post(h.instance_url("/v1/prompts"))
+            .bearer_auth(&h.token)
+            .json(&json!({"session_id":"sess-test-1", "submission_id":id, "text":text, "selected_skills":skills}))
+            .send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let SessionEngineControl::Command(SessionEngineCommand::Request(
+            crate::session::SessionCommand::SubmitPrompt(submission),
+        )) = h.engine.recv_control().await.unwrap()
+        else {
+            panic!("expected prompt submission");
+        };
+        assert_eq!(submission.content, expected);
+    }
+}
+
+#[tokio::test]
 async fn retry_message_navigates_to_parent_and_reuses_attachments_and_skills() {
     let mut h = TestHarness::start(Vec::new(), false, 5).await;
     let client = h.client();

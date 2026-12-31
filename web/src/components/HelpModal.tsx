@@ -10,6 +10,7 @@ interface HelpModalProps {
 
 const SLASH_LIST: { cmd: string; descKey: I18nKey }[] = [
   { cmd: "/new", descKey: "composer.slash.new" },
+  { cmd: "/init", descKey: "composer.slash.init" },
   { cmd: "/compact", descKey: "composer.slash.compact" },
   { cmd: "/undo", descKey: "composer.slash.undo" },
   { cmd: "/redo", descKey: "composer.slash.redo" },

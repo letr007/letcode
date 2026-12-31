@@ -1124,6 +1124,10 @@ impl ProtocolItem {
                 for part in &content.parts {
                     match part {
                         UserMessagePart::Text { text } => field!(0x0d, text),
+                        UserMessagePart::Command { invocation, prompt } => {
+                            field!(0x12, invocation);
+                            field!(0x13, prompt);
+                        }
                         UserMessagePart::Attachment { attachment } => {
                             let placeholder = attachment.prompt_plan_placeholder();
                             field!(0x0e, &placeholder);

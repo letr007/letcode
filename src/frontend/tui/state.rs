@@ -1618,6 +1618,7 @@ pub(crate) struct ComposerSnapshot {
     pub(crate) input_cursor: usize,
     pub(crate) shell_mode: bool,
     pub(crate) composer_tokens: Vec<ComposerToken>,
+    pub(super) restored_command: Option<Arc<UserMessageContent>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1666,6 +1667,7 @@ pub struct TuiState {
     pub input_cursor: usize,
     pub shell_mode: bool,
     pub composer_tokens: Vec<ComposerToken>,
+    pub(super) restored_command: Option<Arc<UserMessageContent>>,
     composer_undo: ComposerUndoState,
     parent_composer: Option<SavedComposer>,
     pub timeline: Timeline,
@@ -1776,6 +1778,7 @@ impl Default for TuiState {
             input_cursor: 0,
             shell_mode: false,
             composer_tokens: Vec::new(),
+            restored_command: None,
             composer_undo: ComposerUndoState::default(),
             parent_composer: None,
             background_shells: Vec::new(),
@@ -2671,6 +2674,7 @@ impl TuiState {
         self.input_buffer = input.into().replace(COMPOSER_ATTACHMENT_MARKER, "");
         self.input_cursor = self.input_buffer.len();
         self.composer_tokens.clear();
+        self.restored_command = None;
         self.clear_composer_undo();
         self.sync_input_phase();
         self.sync_slash_panel();
@@ -2698,9 +2702,9 @@ impl TuiState {
         let mut parts = content.parts().into_iter().peekable();
         self.input_buffer.clear();
         self.composer_tokens.clear();
-        for name in content.selected_skills {
+        for name in &content.selected_skills {
             self.input_buffer.push(COMPOSER_ATTACHMENT_MARKER);
-            let token = ComposerToken::skill(name);
+            let token = ComposerToken::skill(name.clone());
             token.record_skill_material(&content.skill_material);
             self.composer_tokens.push(token);
         }
@@ -2715,6 +2719,9 @@ impl TuiState {
                             if text == labeler.next_attachment_label(attachment)
                     ) => {}
                 UserMessagePart::Text { text } => self.input_buffer.push_str(&text),
+                UserMessagePart::Command { invocation, .. } => {
+                    self.input_buffer.push_str(&invocation)
+                }
                 UserMessagePart::Attachment { attachment } => {
                     labeler.attachment_label(&attachment);
                     self.input_buffer.push(COMPOSER_ATTACHMENT_MARKER);
@@ -2723,6 +2730,9 @@ impl TuiState {
                 }
             }
         }
+        self.restored_command =
+            matches!(content.parts.as_slice(), [UserMessagePart::Command { .. }])
+                .then(|| Arc::new(content));
         self.input_cursor = self.input_buffer.len();
         self.assert_composer_token_invariant();
         self.sync_input_phase();
@@ -2733,6 +2743,7 @@ impl TuiState {
         self.input_buffer.clear();
         self.input_cursor = 0;
         self.composer_tokens.clear();
+        self.restored_command = None;
         self.clear_composer_undo();
         self.sync_input_phase();
         self.sync_slash_panel();
@@ -2760,6 +2771,7 @@ impl TuiState {
                 input_cursor: std::mem::take(&mut self.input_cursor),
                 shell_mode: std::mem::take(&mut self.shell_mode),
                 composer_tokens: std::mem::take(&mut self.composer_tokens),
+                restored_command: self.restored_command.take(),
             },
             undo: std::mem::take(&mut self.composer_undo),
         }
@@ -2770,16 +2782,17 @@ impl TuiState {
         self.composer_undo = composer.undo;
     }
 
-    fn composer_snapshot(&self) -> ComposerSnapshot {
+    pub(super) fn composer_snapshot(&self) -> ComposerSnapshot {
         ComposerSnapshot {
             input_buffer: self.input_buffer.clone(),
             input_cursor: self.input_cursor,
             shell_mode: self.shell_mode,
             composer_tokens: self.composer_tokens.clone(),
+            restored_command: self.restored_command.clone(),
         }
     }
 
-    fn restore_composer_snapshot(&mut self, snapshot: ComposerSnapshot) {
+    pub(super) fn restore_composer_snapshot(&mut self, snapshot: ComposerSnapshot) {
         let mut cursor = snapshot.input_cursor.min(snapshot.input_buffer.len());
         while cursor > 0 && !snapshot.input_buffer.is_char_boundary(cursor) {
             cursor -= 1;
@@ -2788,6 +2801,7 @@ impl TuiState {
         self.input_cursor = cursor;
         self.shell_mode = snapshot.shell_mode;
         self.composer_tokens = snapshot.composer_tokens;
+        self.restored_command = snapshot.restored_command;
         self.assert_composer_token_invariant();
         self.sync_input_phase();
         self.sync_slash_panel();
@@ -2814,6 +2828,7 @@ impl TuiState {
             let snapshot = self.composer_snapshot();
             self.composer_undo.undo_stack.push_back(snapshot);
         }
+        self.restored_command = None;
         self.composer_undo.redo_stack.clear();
         self.composer_undo.last_group = Some(group);
     }
@@ -2866,6 +2881,9 @@ impl TuiState {
 
     pub fn composer_content(&self) -> UserMessageContent {
         self.assert_composer_token_invariant();
+        if let Some(content) = &self.restored_command {
+            return content.as_ref().clone();
+        }
         let mut tokens = self.composer_tokens.iter();
         let mut parts = Vec::new();
         let mut content = UserMessageContent::default();

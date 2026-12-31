@@ -467,6 +467,47 @@ base_url = "https://example.invalid/v1"
 }
 
 #[test]
+fn replay_displays_the_command_and_sends_its_saved_prompt_as_user_input() {
+    use crate::projection::user_content::{UserMessageContent, UserMessagePart};
+
+    let original = UserMessageContent::from_parts(vec![UserMessagePart::Command {
+        invocation: "/init".into(),
+        prompt: "Interview instructions from an earlier version".into(),
+    }]);
+    let saved = serde_json::to_vec(&original).unwrap();
+    let content: UserMessageContent = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(content.text, "/init");
+    assert_eq!(content.display_text(), "/init");
+    let frames = [ProtocolFrame::from_history_item(
+        0,
+        &HistoryItem::user_content(content),
+    )];
+    let plan = build_prompt_plan(PromptPlanBuildInput {
+        model_id: "model",
+        prelude: &[],
+        snapshot: &RuntimeSnapshot::new("test"),
+        selected_frames: &frames,
+        segment_order_offset: 0,
+        protected_suffix_len: 1,
+    });
+    let expected = "Interview instructions from an earlier version";
+    assert_eq!(plan.segments[0].text, expected);
+    let request = model_request_from_prompt_plan(
+        &replay_test_route("responses"),
+        &ModelRequestMetadata::default(),
+        &plan,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(request.messages.len(), 1);
+    assert_eq!(request.messages[0].role, MessageRole::User);
+    assert_eq!(
+        request.messages[0].content,
+        [ContentPart::Text(expected.into())]
+    );
+}
+
+#[test]
 fn selected_skills_are_blocks_in_their_user_message() {
     let project = |content: crate::projection::user_content::UserMessageContent| {
         let frames = vec![ProtocolFrame::from_history_item(

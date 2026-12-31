@@ -243,7 +243,7 @@ impl Driver {
                     ));
                     return None;
                 }
-                let content = match prompt_content(&prompt) {
+                let mut content = match prompt_content(&prompt) {
                     Ok(content) => content,
                     Err(error) => {
                         let _ = responder.respond_with_error(error);
@@ -253,6 +253,7 @@ impl Driver {
                 if content.attachments.is_empty() {
                     match slash::request(&content.text) {
                         SlashRequest::Prompt => {}
+                        SlashRequest::Init => content = crate::agent::init_message(),
                         SlashRequest::Command(command) => {
                             return self.submit_slash_command(ingress, command, responder);
                         }

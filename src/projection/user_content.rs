@@ -156,6 +156,10 @@ pub enum UserMessagePart {
     Text {
         text: String,
     },
+    Command {
+        invocation: String,
+        prompt: String,
+    },
     #[serde(rename = "attachment", alias = "image")]
     Attachment {
         attachment: UserAttachment,
@@ -274,13 +278,14 @@ impl UserMessageContent {
             .iter()
             .filter_map(|part| match part {
                 UserMessagePart::Text { text } => Some(text.as_str()),
+                UserMessagePart::Command { invocation, .. } => Some(invocation.as_str()),
                 UserMessagePart::Attachment { .. } => None,
             })
             .collect::<String>();
         let attachments = parts
             .iter()
             .filter_map(|part| match part {
-                UserMessagePart::Text { .. } => None,
+                UserMessagePart::Text { .. } | UserMessagePart::Command { .. } => None,
                 UserMessagePart::Attachment { attachment } => Some(attachment.clone()),
             })
             .collect();
@@ -364,6 +369,7 @@ impl UserMessageContent {
             .map(|name| format!("[Skill: {name}]"))
             .chain(self.parts().into_iter().map(|part| match part {
                 UserMessagePart::Text { text } => text,
+                UserMessagePart::Command { invocation, .. } => invocation,
                 UserMessagePart::Attachment { attachment } => attachment.placeholder_summary(),
             }))
             .collect::<Vec<_>>()
@@ -374,6 +380,7 @@ impl UserMessageContent {
         self.skill_blocks()
             .chain(self.parts().into_iter().map(|part| match part {
                 UserMessagePart::Text { text } => text,
+                UserMessagePart::Command { prompt, .. } => prompt,
                 UserMessagePart::Attachment { attachment } => attachment.prompt_plan_placeholder(),
             }))
             .collect::<Vec<_>>()

@@ -170,6 +170,7 @@ pub enum FakeCommand {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandIntent {
     Prompt(String),
+    Init,
     Language(Option<String>),
     Help,
     Exit,
@@ -211,20 +212,21 @@ pub enum CommandIntent {
 
 impl CommandIntent {
     pub(crate) fn into_session_command(self) -> Option<SessionCommand> {
+        let submit = |content| {
+            let id = format!(
+                "cmd-prompt-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            Some(SessionCommand::SubmitPrompt(UserMessageSubmission::new(
+                id, content,
+            )))
+        };
         match self {
-            Self::Prompt(text) => {
-                let id = format!(
-                    "cmd-prompt-{}",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_nanos())
-                        .unwrap_or(0)
-                );
-                Some(SessionCommand::SubmitPrompt(UserMessageSubmission::new(
-                    id,
-                    UserMessageContent::from(text),
-                )))
-            }
+            Self::Prompt(text) => submit(UserMessageContent::from(text)),
+            Self::Init => submit(crate::agent::init_message()),
             Self::Compact => Some(SessionCommand::Compact),
             Self::Tree => Some(SessionCommand::ShowHistoryTree),
             Self::Undo => Some(SessionCommand::Undo),
@@ -584,6 +586,15 @@ const COMMANDS: &[CommandMetadata] = &[
         visible_in_summary: true,
     },
     CommandMetadata {
+        name: "/init",
+        insert_text: "/init",
+        description_key: "command.init",
+        usage: "/init",
+        visible_in_slash: true,
+        visible_in_help: true,
+        visible_in_summary: true,
+    },
+    CommandMetadata {
         name: "/new",
         insert_text: "/new",
         description_key: "command.new",
@@ -724,6 +735,7 @@ pub fn parse_command(input: &str) -> Result<CommandIntent, CommandParseError> {
         "/redo" => expect_no_extra_args(&parts, "/redo", CommandIntent::Redo),
         "/resume" => parse_resume(&parts),
         "/rename" => parse_rename(&parts),
+        "/init" => expect_no_extra_args(&parts, "/init", CommandIntent::Init),
         "/new" => expect_no_extra_args(&parts, "/new", CommandIntent::NewSession),
         "/context" => expect_no_extra_args(&parts, "/context", CommandIntent::ContextBrowse),
         "/mcp" => expect_no_extra_args(&parts, "/mcp", CommandIntent::McpBrowse),

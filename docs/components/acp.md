@@ -37,7 +37,7 @@ ACP 使用标准输入输出通信。协议回调只转交请求。驱动器在�
 
 权限模式支持 `safe`、`default`、`auto` 和 `yolo`。当前模型决定可选的思考深度。驱动器在切换模型后更新可用选项。
 
-ACP Server 向客户端公布可用的[斜杠命令](../architecture.md#斜杠命令)，自行解析纯文本提示中的命令和参数。驱动器通过目标会话的句柄提交 `/compact` 等操作，调用 SessionManager 处理 `/new` 和 `/resume`。带附件的输入按普通消息处理。
+ACP Server 向客户端公布可用的[斜杠命令](../architecture.md#斜杠命令)，自行解析纯文本提示中的命令和参数。驱动器通过目标会话的句柄提交 `/compact` 等操作，调用 SessionManager 处理 `/new` 和 `/resume`。[`/init`](instructions.md#制定项目指令) 通过普通用户回合启动访谈。带附件的输入按普通消息处理。
 
 实例关闭时，驱动器结束该实例的订阅，移除对应的句柄。客户端断开连接时，驱动器向 SessionManager 请求[关闭该连接所属的全部实例](session.md#关闭会话)，等待资源清理完成后退出。
 

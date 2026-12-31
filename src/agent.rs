@@ -39,6 +39,7 @@ pub(crate) use events::{
 };
 pub(crate) use factory::{SubagentChildFactory, SubagentDelegate};
 pub(crate) use history_runtime::{HistorianFailure, HistoryCoordinator, HistoryWork};
+pub(crate) use instructions::init_message;
 pub(crate) use route::{ConfiguredPrimaryRouteFactory, PreparedPrimaryRoute, PrimaryRouteFactory};
 pub(crate) use runtime::Agent;
 pub(crate) use turn_context::AgentTurnContext;

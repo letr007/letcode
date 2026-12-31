@@ -17,6 +17,7 @@ letcode
 
 - Use `/model` to choose a configured model.
 - Use `/permission` to check the permission mode.
+- Type `/init` on its own to discuss project requirements and how the agent should work. Review the draft or diff and confirm whether to save `AGENTS.md` in the workspace root.
 - Type a task and press `Enter`. Include the goal and relevant files.
 - Type `/help` or `/?` to open this manual.
 

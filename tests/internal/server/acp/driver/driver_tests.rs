@@ -806,6 +806,7 @@ mod integration_tests {
                     else {
                         panic!("expected prompt command");
                     };
+                    assert_eq!(prompt.content, crate::agent::init_message());
                     driver.cancel(&ingress);
                     assert!(driver.turn.is_some());
                     assert!(matches!(
@@ -841,7 +842,7 @@ mod integration_tests {
                     let response = connection
                         .send_request(PromptRequest::new(
                             SessionId::new("session-1"),
-                            vec![text_block("hello")],
+                            vec![text_block("/init")],
                         ))
                         .block_task()
                         .await
