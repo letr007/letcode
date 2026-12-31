@@ -719,10 +719,14 @@ export function StatusLine(props: StatusLineProps) {
                       <span
                         data-status-priority="7"
                         style={{ display: "none" }}
-                        class="shrink-0 text-[var(--text-secondary)]"
+                        class="inline-flex shrink-0 items-center gap-1 text-[var(--text-secondary)]"
                         title={t("status.contextCacheHit")}
                       >
-                        {t("status.contextCached")} {seg().cacheHitPct!.toFixed(1)}%
+                        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="size-3.5">
+                          <ellipse cx="8" cy="3.5" rx="5.5" ry="2" />
+                          <path d="M2.5 3.5v9a5.5 2 0 0 0 11 0v-9M2.5 8a5.5 2 0 0 0 11 0" />
+                        </svg>
+                        {seg().cacheHitPct!.toFixed(1)}%
                       </span>
                     </Show>
                     <Show when={u().context_window_tokens > 0}>
