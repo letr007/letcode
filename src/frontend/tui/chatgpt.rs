@@ -31,6 +31,7 @@ pub(super) struct Flow {
     dir: PathBuf,
     bound: Option<String>,
     choices: Vec<Choice>,
+    browser: tokio::task::JoinSet<std::io::Result<()>>,
     job: Option<tokio::task::JoinHandle<Result<Ready>>>,
 }
 
@@ -131,13 +132,25 @@ impl Flow {
     }
 
     pub(super) fn poll(&mut self, state: &mut TuiState) {
+        if let Some(result) = self.browser.try_join_next()
+            && !matches!(result, Ok(Ok(())))
+        {
+            let message = state.t("chatgpt.browser_failed");
+            if let Some(view) = &mut state.chatgpt {
+                view.error = Some(message);
+            }
+        }
         let Some(result) = self.job.as_mut().and_then(|job| job.now_or_never()) else {
             return;
         };
         self.job = None;
+        self.browser = Default::default();
         match result.map_err(anyhow::Error::from).and_then(|r| r) {
             Ok(Ready::Browser(login)) => {
-                let _ = super::transcript_ratatui::open_hyperlink_url(&login.url);
+                self.browser
+                    .spawn(super::transcript_ratatui::open_hyperlink_url(
+                        login.url.clone(),
+                    ));
                 if let Some(view) = &mut state.chatgpt {
                     view.login_link = Some(ChatGptLoginLink {
                         url: login.url.clone(),
@@ -207,6 +220,7 @@ impl Flow {
                 view.selected = (view.selected + 1).min(view.items.len().saturating_sub(1))
             }
             InputAction::DialogCancel => {
+                self.browser = Default::default();
                 if let Some(job) = self.job.take() {
                     job.abort()
                 }

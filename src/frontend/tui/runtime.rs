@@ -257,6 +257,7 @@ pub struct TuiRuntime {
     config_draft: Option<toml_edit::DocumentMut>,
     config_draft_baseline: Option<crate::configuration::ConfigDocument>,
     chatgpt: super::chatgpt::Flow,
+    opening_links: tokio::task::JoinSet<std::io::Result<()>>,
     config_import:
         Option<tokio::task::JoinHandle<Result<Vec<crate::model::provider_models::RemoteModel>>>>,
 }
@@ -321,6 +322,7 @@ impl TuiRuntime {
             config_draft_baseline: None,
             config_import: None,
             chatgpt: Default::default(),
+            opening_links: Default::default(),
         }
     }
 
@@ -530,6 +532,15 @@ impl TuiRuntime {
         self.poll_usage_stats();
         self.poll_config_import();
         self.chatgpt.poll(&mut self.state);
+        if let Some(result) = self.opening_links.try_join_next()
+            && let Err(error) = result.map_err(std::io::Error::other).and_then(|r| r)
+        {
+            self.show_toast(
+                self.state
+                    .t_fmt("runtime.failed_open_link", &[("error", &error.to_string())]),
+                ToastKind::Error,
+            );
+        }
         self.poll_update_check();
         self.poll_session_archive_pass();
         self.poll_git_branch();
@@ -4088,13 +4099,8 @@ impl TuiRuntime {
     fn handle_transcript_click(&mut self, col: u16, row: u16, activate_link: bool) {
         match self.state.transcript_click_target(col, row) {
             Some(TranscriptClickTarget::OpenUrl(url)) if activate_link => {
-                if let Err(error) = super::transcript_ratatui::open_hyperlink_url(&url) {
-                    self.show_toast(
-                        self.state
-                            .t_fmt("runtime.failed_open_link", &[("error", &error.to_string())]),
-                        ToastKind::Error,
-                    );
-                }
+                self.opening_links
+                    .spawn(super::transcript_ratatui::open_hyperlink_url(url));
             }
             Some(TranscriptClickTarget::OpenUrl(_)) => {}
             Some(TranscriptClickTarget::TurnProcess(index)) if !activate_link => {

@@ -217,42 +217,76 @@ pub(crate) fn safe_hyperlink_url(url: &str) -> bool {
         )
 }
 
-/// Open a previously-validated http(s) URL in the platform browser.
-///
-/// Mouse capture owns clicks in this TUI, so OSC 8 alone cannot open links; the
-/// click handler must call this. Spawns and returns — never blocks the UI thread.
-pub(crate) fn open_hyperlink_url(url: &str) -> io::Result<()> {
-    if !safe_hyperlink_url(url) {
+pub(super) async fn open_hyperlink_url(url: String) -> io::Result<()> {
+    if !safe_hyperlink_url(&url) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "refusing to open non-http(s) hyperlink",
         ));
     }
 
-    // ponytail: std process spawn per platform; swap for `open` crate if we need
-    // WSL/flatpak edge cases later.
-    let mut command = {
-        #[cfg(target_os = "macos")]
-        {
-            let mut command = std::process::Command::new("open");
-            command.arg(url);
-            command
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let mut command = std::process::Command::new("cmd");
-            command.args(["/c", "start", "", url]);
-            command
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-        {
-            let mut command = std::process::Command::new("xdg-open");
-            command.arg(url);
-            command
-        }
+    open_in_browser(url).await
+}
+
+#[cfg(not(windows))]
+async fn open_in_browser(url: String) -> io::Result<()> {
+    use std::process::Stdio;
+
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
     };
-    command.stdin(std::process::Stdio::null());
-    command.stdout(std::process::Stdio::null());
-    command.stderr(std::process::Stdio::null());
-    command.spawn().map(|_| ())
+    let status = tokio::process::Command::new(program)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await?;
+    if !status.success() {
+        return Err(io::Error::other(format!("{program}: {status}")));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn open_in_browser(url: String) -> io::Result<()> {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::{
+        System::Com::{
+            COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+        },
+        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+
+    // Shell extensions can require an STA, independent of the runtime worker's COM apartment.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().spawn(move || {
+        let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
+        let flags = (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32;
+        let hr = unsafe { CoInitializeEx(null(), flags) };
+        if hr < 0 {
+            let _ = tx.send(Err(io::Error::other(format!("CoInitializeEx: {hr:#x}"))));
+            return;
+        }
+        let result = unsafe {
+            let result = ShellExecuteW(
+                null_mut(),
+                windows_sys::w!("open"),
+                url.as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+            CoUninitialize();
+            result as isize
+        };
+        let _ = tx.send(if result > 32 {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("ShellExecuteW: {result}")))
+        });
+    })?;
+    rx.await.map_err(io::Error::other)?
 }
