@@ -756,6 +756,22 @@
   transition: width 220ms cubic-bezier(0.2, 0, 0, 1), opacity 180ms ease;
 }
 
+.sidebar-shell[data-resizing] {
+  transition: none;
+}
+
+.sidebar-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+}
+
+.sidebar-resizer:hover::after,
+.sidebar-resizer:focus-visible::after,
+.sidebar-shell[data-resizing] + .sidebar-resizer::after {
+  background: var(--text-muted);
+}
+
 :root[data-theme-reveal]::view-transition {
   pointer-events: none;
 }

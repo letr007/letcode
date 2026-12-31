@@ -3,6 +3,7 @@ import { setCommandOrigin } from "./components/commandOrigin";
 import { useModalExit } from "./components/useModalExit";
 import { AgentsModal } from "./components/AgentsModal";
 import { Composer, type ComposerRecall } from "./components/Composer";
+import { DesktopSessions } from "./components/DesktopSessions";
 import { HelpModal } from "./components/HelpModal";
 import { UsageModal } from "./components/UsageModal";
 import { HistoryTree } from "./components/HistoryTree";
@@ -307,18 +308,9 @@ export function App() {
         style={{ height: viewportHeight(), "--viewport-height": viewportHeight() }}
         class="flex overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
       >
-        <aside
-          inert={sidebarCollapsed()}
-          class={`sidebar-shell hidden shrink-0 overflow-hidden bg-[var(--bg-sidebar)] lg:block ${
-            sidebarCollapsed()
-              ? "w-0 border-r-0 opacity-0"
-              : "w-sidebar border-r border-[var(--border-subtle)] opacity-100"
-          }`}
-        >
-          <div class="h-full w-sidebar">
-            <SessionSidebar open={!sidebarCollapsed()} onCollapseDesktop={toggleDesktopSidebar} onOpenHistory={openHistory} />
-          </div>
-        </aside>
+        <DesktopSessions collapsed={sidebarCollapsed()}>
+          <SessionSidebar open={!sidebarCollapsed()} onCollapseDesktop={toggleDesktopSidebar} onOpenHistory={openHistory} />
+        </DesktopSessions>
 
         <MobileSessions
           open={drawerOpen()}

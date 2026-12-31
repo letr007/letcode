@@ -81,6 +81,7 @@ const EN = {
 
   "app.connecting": "Connecting to letcode…",
   "app.toggleSidebar": "Toggle sidebar",
+  "app.resizeSidebar": "Resize sidebar",
   "app.openSessions": "Open sessions",
   "app.settings": "Settings",
   "app.toggleTheme": "Toggle theme",
@@ -1053,6 +1054,7 @@ const ZH_CN: Record<I18nKey, string> = {
 
   "app.connecting": "正在连接 letcode…",
   "app.toggleSidebar": "切换侧边栏",
+  "app.resizeSidebar": "调整侧边栏宽度",
   "app.openSessions": "打开会话列表",
   "app.settings": "设置",
   "app.toggleTheme": "切换深浅外观",
