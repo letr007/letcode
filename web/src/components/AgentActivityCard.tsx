@@ -117,7 +117,14 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
 
   const fromId = () => activity()?.from ?? "";
   const toId = () => activity()?.to || currentSessionId();
-  const route = () => {
+  const detail = createMemo(() => {
+    const value = result();
+    if (value) {
+      const child = store.childSessions.find(
+        (entry) => entry.child_session_id === value.child_session_id,
+      );
+      return child ? childLabel(child) : value.agent_name || value.child_session_id;
+    }
     const message = activity();
     if (!message) return "";
     const from =
@@ -125,17 +132,7 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
         ? `${t("activity.peer")} · ${message.instance_id ? `${message.instance_id}/` : ""}${message.from}`
         : identity(message.from);
     return toId() ? `${from} → ${identity(toId())}` : from;
-  };
-
-  const resultIdentity = () => {
-    const value = result();
-    if (!value) return "";
-    const child = store.childSessions.find(
-      (entry) => entry.child_session_id === value.child_session_id,
-    );
-    if (child) return childLabel(child);
-    return value.agent_name || value.child_session_id;
-  };
+  });
   const explicitSummary = () => {
     const value = result();
     if (value?.summary?.trim()) return value.summary.trim();
@@ -185,60 +182,37 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
     <div
       data-activity-id={props.message.id}
       data-agent-activity={result() ? "completion" : "message"}
-      class={result() ? "anim-fade-up overflow-hidden rounded-xl bg-[var(--bg-surface)]" : "tool-step"}
+      class="tool-step"
     >
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open()}
-        class={result()
-          ? "flex min-h-[var(--control-height)] w-full items-center gap-2 px-3 py-2 text-left transition hover:bg-[var(--bg-surface-hover)] focus-visible:-outline-offset-2"
-          : "tool-step-trigger text-ui"}
+        class="tool-step-trigger text-ui"
       >
-        <Show
-          when={result()}
-          fallback={
-            <>
-              <span class="tool-step-icon" aria-hidden="true">
-                <svg
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  class="size-4 text-[var(--text-muted)]"
-                >
-                  <path stroke-linecap="round" stroke-linejoin="round" d="M2.5 4.5h11v7h-11z" />
-                  <path stroke-linecap="round" stroke-linejoin="round" d="m3 5 5 3.6L13 5" />
-                </svg>
-              </span>
-              <span class="tool-step-heading flex min-w-0 flex-1 items-baseline gap-2">
-                <span class="tool-step-label truncate font-medium text-[var(--text-primary)]">
-                  {t("activity.received")}
-                </span>
-                <span class="min-w-0 truncate font-mono text-meta text-[var(--text-muted)]" title={route()}>
-                  {route()}
-                </span>
-              </span>
-            </>
-          }
-        >
+        <span class="tool-step-icon" aria-hidden="true">
           <svg
             viewBox="0 0 16 16"
             fill="none"
             stroke="currentColor"
             stroke-width="1.5"
-            class="size-4 shrink-0 text-[var(--text-muted)]"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            class="size-4 text-[var(--text-muted)]"
           >
-            <path stroke-linecap="round" stroke-linejoin="round" d="M2.8 8h7.4M7.4 4.8 10.6 8l-3.2 3.2" />
-            <path stroke-linecap="round" d="M13 3.2v9.6" />
+            <path d={result()
+              ? "M2.8 8h7.4M7.4 4.8 10.6 8l-3.2 3.2M13 3.2v9.6"
+              : "M2.5 4.5h11v7h-11zM3 5l5 3.6L13 5"} />
           </svg>
-          <span class="max-w-[45%] shrink-0 truncate text-ui font-semibold text-[var(--text-primary)]">
-            {t("activity.completed")}
+        </span>
+        <span class="tool-step-heading flex min-w-0 flex-1 items-baseline gap-2">
+          <span class="tool-step-label truncate font-medium text-[var(--text-primary)]">
+            {t(result() ? "activity.completed" : "activity.received")}
           </span>
-          <span class="min-w-0 truncate font-mono text-meta text-[var(--text-muted)]">
-            {resultIdentity()}
+          <span class="min-w-0 truncate font-mono text-meta text-[var(--text-muted)]" title={detail()}>
+            {detail()}
           </span>
-        </Show>
+        </span>
         <span class="ml-auto flex shrink-0 items-center gap-2">
           <Show when={result()}>
             {(value) => <TaskStatus status={value().status} />}
@@ -246,8 +220,7 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
           <svg
             viewBox="0 0 16 16"
             fill="currentColor"
-            class="size-4 text-[var(--text-muted)] transition-transform duration-200 motion-reduce:transition-none"
-            classList={{ "tool-step-arrow": !result(), "rotate-90": !!result() && open() }}
+            class="tool-step-arrow size-4 text-[var(--text-muted)] transition-transform duration-200 motion-reduce:transition-none"
           >
             <path d="M6.22 3.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 0 1-1.06-1.06L9.94 8 6.22 4.28a.75.75 0 0 1 0-1.06Z" />
           </svg>
@@ -255,21 +228,18 @@ export function AgentActivityCard(props: AgentActivityCardProps) {
       </button>
 
       <Show when={!open() && preview()}>
-        <div class={`${result() ? "px-3" : "tool-step-nested"} pb-2 text-meta leading-4 text-[var(--text-muted)]`}>
+        <div class="tool-step-nested pb-2 text-meta leading-4 text-[var(--text-muted)]">
           <div class="line-clamp-2 break-words">{preview()}</div>
         </div>
       </Show>
 
       <div
-        class="accordion-grid"
-        classList={{ "tool-disclosure": !result() }}
+        class="accordion-grid tool-disclosure"
         data-open={open() ? "true" : "false"}
         inert={!open() ? true : undefined}
       >
-        <div class="accordion-inner" classList={{ "min-w-0": !result() }}>
-          <div class={result()
-            ? "space-y-3 border-t border-[var(--border-subtle)] px-4 py-3 text-meta"
-            : "tool-step-body space-y-3 text-meta"}>
+        <div class="accordion-inner min-w-0">
+          <div class="tool-step-body space-y-3 text-meta">
             <Show
               when={activity()}
               fallback={

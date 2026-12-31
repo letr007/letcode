@@ -284,15 +284,14 @@ function MessageRow(props: {
         </Show>
       }
     >
-      <Show when={!props.message.subagent_result} fallback={
-        <AgentActivityCard message={props.message} onInspectSubagent={props.onInspectSubagent} />
-      }>
-        <div class="assistant-row anim-fade-up flex flex-col gap-2">
-          <AssistantHeading />
-          <AgentActivityCard message={props.message} />
-          <RowTime />
-        </div>
-      </Show>
+      <div class="assistant-row anim-fade-up flex flex-col gap-2">
+        <AssistantHeading />
+        <AgentActivityCard
+          message={props.message}
+          onInspectSubagent={props.message.subagent_result ? props.onInspectSubagent : undefined}
+        />
+        <RowTime />
+      </div>
     </Show>
   );
 }
