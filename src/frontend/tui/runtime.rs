@@ -4274,7 +4274,7 @@ impl TuiRuntime {
     }
 
     fn clipboard_paste_context(&self) -> ClipboardPasteContext {
-        if self.state.dialog_is_open() {
+        if self.state.chatgpt.is_some() || self.state.dialog_is_open() {
             ClipboardPasteContext::Dialog
         } else if self.state.pending_question.is_some() {
             ClipboardPasteContext::Question

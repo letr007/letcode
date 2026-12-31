@@ -62,6 +62,18 @@ pub(in crate::frontend::tui) fn render_chatgpt(
     ])
     .areas(inner);
     render_header(frame, header, theme, &view.title);
+    let body = if view.login_link.is_some() {
+        let hint = Paragraph::new(translator.t("chatgpt.callback_hint"))
+            .style(muted_style(theme))
+            .wrap(Wrap { trim: true });
+        let height = (hint.line_count(body.width) as u16).min(body.height.saturating_sub(3));
+        let [content, help] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(height)]).areas(body);
+        frame.render_widget(hint, help);
+        content
+    } else {
+        body
+    };
     let (message, style) = if let Some(error) = &view.error {
         (error, theme.error_style())
     } else {
@@ -122,7 +134,21 @@ pub(in crate::frontend::tui) fn render_chatgpt(
         )
     }
     let mut hints = Vec::new();
-    if !view.items.is_empty() {
+    if view.login_link.is_some() {
+        let paste = if cfg!(target_os = "macos") {
+            "Cmd+V"
+        } else {
+            "Ctrl+V"
+        };
+        hints.extend([
+            Span::styled(paste, accent_style(theme)),
+            Span::styled(
+                format!(" {}", translator.t("chatgpt.callback_input")),
+                muted_style(theme),
+            ),
+            Span::styled(theme.skin.separator_style.wide(), muted_style(theme)),
+        ]);
+    } else if !view.items.is_empty() {
         hints.extend([
             Span::styled("Enter", accent_style(theme)),
             Span::styled(

@@ -271,7 +271,10 @@ fn config_editor_key_action(state: &TuiState, key: KeyEvent) -> InputAction {
 }
 
 pub fn map_key_event(state: &TuiState, key: KeyEvent) -> InputAction {
-    if state.chatgpt.is_some() {
+    if let Some(view) = &state.chatgpt {
+        if view.login_link.is_some() && is_clipboard_paste_key(key) {
+            return InputAction::PasteFromClipboard;
+        }
         return match key.code {
             KeyCode::Esc | KeyCode::Left => InputAction::DialogCancel,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -807,8 +810,12 @@ pub fn apply_edit_action(state: &mut TuiState, action: &InputAction) -> bool {
 }
 
 pub fn map_paste_event(state: &TuiState, text: String) -> InputAction {
-    if state.chatgpt.is_some() {
-        return InputAction::NoOp;
+    if let Some(view) = &state.chatgpt {
+        return if view.login_link.is_some() {
+            InputAction::DialogPaste(text)
+        } else {
+            InputAction::NoOp
+        };
     }
     if state.pending_question.is_none()
         && state.pending_permission.is_none()

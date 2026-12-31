@@ -4,7 +4,7 @@ use super::{
     state::{ChatGptLoginLink, ChatGptView},
 };
 use crate::model::{
-    chatgpt::{self, Account, Login, Profile},
+    chatgpt::{self, Account, CallbackInput, Login, Profile},
     provider_models::RemoteModel,
 };
 use anyhow::Result;
@@ -32,6 +32,7 @@ pub(super) struct Flow {
     bound: Option<String>,
     choices: Vec<Choice>,
     browser: tokio::task::JoinSet<std::io::Result<()>>,
+    callback: Option<CallbackInput>,
     job: Option<tokio::task::JoinHandle<Result<Ready>>>,
 }
 
@@ -144,9 +145,11 @@ impl Flow {
             return;
         };
         self.job = None;
+        self.callback = None;
         self.browser = Default::default();
         match result.map_err(anyhow::Error::from).and_then(|r| r) {
             Ok(Ready::Browser(login)) => {
+                self.callback = Some(login.callback());
                 self.browser
                     .spawn(super::transcript_ratatui::open_hyperlink_url(
                         login.url.clone(),
@@ -209,8 +212,33 @@ impl Flow {
         state: &mut TuiState,
         action: InputAction,
     ) -> Option<(String, String)> {
+        let translator = state.translator();
         let view = state.chatgpt.as_mut()?;
         match action {
+            InputAction::DialogPaste(_) | InputAction::PasteFromClipboard => {
+                let callback = self.callback.as_ref()?;
+                let text = if let InputAction::DialogPaste(text) = action {
+                    Ok(text)
+                } else {
+                    arboard::Clipboard::new()
+                        .map_err(|_| "runtime.clipboard_unavailable")
+                        .and_then(|mut clipboard| {
+                            clipboard.get_text().map_err(|_| "runtime.paste_failed")
+                        })
+                };
+                self.browser = Default::default();
+                match text
+                    .and_then(|url| callback.paste(&url).map_err(|_| "chatgpt.invalid_callback"))
+                {
+                    Ok(()) => {
+                        self.callback = None;
+                        view.login_link = None;
+                        view.error = None;
+                        view.hint = translator.t("chatgpt.completing");
+                    }
+                    Err(key) => view.error = Some(translator.t(key)),
+                }
+            }
             InputAction::CopyChatGptLink => {
                 let link = view.login_link.as_mut()?;
                 link.copy_result = Some(super::runtime::write_clipboard(link.url.clone()));
@@ -220,6 +248,7 @@ impl Flow {
                 view.selected = (view.selected + 1).min(view.items.len().saturating_sub(1))
             }
             InputAction::DialogCancel => {
+                self.callback = None;
                 self.browser = Default::default();
                 if let Some(job) = self.job.take() {
                     job.abort()

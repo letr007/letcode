@@ -189,6 +189,7 @@ pub(crate) fn run(config_path: &Path) -> Result<bool> {
             let action = match event {
                 Event::Key(key) => super::input::map_key_event(&state, key),
                 Event::Mouse(mouse) => super::input::map_mouse_event(&state, mouse),
+                Event::Paste(text) => super::input::map_paste_event(&state, text),
                 _ => continue,
             };
             if let Some((account, model)) = flow.handle(&mut state, action) {
