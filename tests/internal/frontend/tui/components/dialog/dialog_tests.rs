@@ -27,6 +27,7 @@ fn chatgpt_takes_priority_over_the_active_rename_dialog() {
     state.open_dialog(dialog);
     state.chatgpt = Some(ChatGptView {
         title: "Sign in".into(),
+        login_link: None,
         hint: "Continue in browser".into(),
         items: vec![],
         selected: 0,

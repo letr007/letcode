@@ -1642,9 +1642,17 @@ pub(super) struct SavedComposer {
     undo: ComposerUndoState,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct ChatGptLoginLink {
+    pub url: String,
+    pub copy_targets: Vec<ratatui::layout::Rect>,
+    pub copy_result: Option<Result<(), &'static str>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChatGptView {
     pub title: String,
+    pub login_link: Option<ChatGptLoginLink>,
     pub hint: String,
     pub items: Vec<String>,
     pub selected: usize,

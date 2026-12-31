@@ -60,6 +60,7 @@ mod child;
 mod model_catalog;
 pub(crate) use model_catalog::{AvailableExpert, AvailableModel};
 mod support;
+pub(super) use support::write_clipboard;
 use support::{
     ClipboardPasteChoice, ClipboardPasteContext, TERMINAL_TITLE_TICKS_PER_FRAME,
     choose_clipboard_paste, dropped_file_paths, file_attachment, file_label, format_terminal_title,
@@ -2485,6 +2486,7 @@ impl TuiRuntime {
             | InputAction::MoveCursorRight
             | InputAction::MoveCursorHome
             | InputAction::MoveCursorEnd
+            | InputAction::CopyChatGptLink
             | InputAction::NoOp => Ok(None),
         }
     }
@@ -4259,22 +4261,9 @@ impl TuiRuntime {
     }
 
     fn copy_to_clipboard(&mut self, text: String, copied_key: &str) {
-        use arboard::Clipboard;
-
-        match Clipboard::new() {
-            Ok(mut clipboard) => {
-                if clipboard.set_text(text).is_err() {
-                    self.show_toast(self.state.t("runtime.copy_failed"), ToastKind::Error);
-                } else {
-                    self.show_toast(self.state.t(copied_key), ToastKind::Success);
-                }
-            }
-            Err(_) => {
-                self.show_toast(
-                    self.state.t("runtime.clipboard_unavailable"),
-                    ToastKind::Error,
-                );
-            }
+        match write_clipboard(text) {
+            Ok(()) => self.show_toast(self.state.t(copied_key), ToastKind::Success),
+            Err(key) => self.show_toast(self.state.t(key), ToastKind::Error),
         }
     }
 

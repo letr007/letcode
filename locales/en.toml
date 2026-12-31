@@ -65,7 +65,7 @@ loading = "Loading ChatGPT models…"
 signed_out = "Signed out"
 confirm_logout = "Sign out on this device? Providers using this account will need to sign in again."
 use_account = "Use a saved account"
-browser = "Open the URL below in your browser to continue."
+browser = "Open the link below in your browser to continue. Click the link to copy it to the clipboard."
 shortcut = "F2 Continue with ChatGPT"
 
 [config]

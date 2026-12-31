@@ -8,7 +8,7 @@ fn draw(setup: &SetupState, width: u16, height: u16) -> String {
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
         .draw(crate::frontend::tui::paint_test(|frame| {
-            render_setup(frame, &state, setup)
+            render_setup(frame, &mut state, setup)
         }))
         .expect("render");
     terminal

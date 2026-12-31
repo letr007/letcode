@@ -179,20 +179,22 @@ pub(crate) fn run(config_path: &Path) -> Result<bool> {
         flow.poll(&mut state);
         terminal.terminal_mut().draw(|frame| {
             let mut composition = super::FrameComposition::default();
-            render_setup(&mut Paint::new(frame, &mut composition), &state, &setup);
+            render_setup(&mut Paint::new(frame, &mut composition), &mut state, &setup);
         })?;
 
         let Some(event) = input.read(Duration::from_millis(100))? else {
             continue;
         };
         if state.chatgpt.is_some() {
-            if let Event::Key(key) = event {
-                let action = super::input::map_key_event(&state, key);
-                if let Some((account, model)) = flow.handle(&mut state, action) {
-                    match crate::configuration::initialize_chatgpt(config_path, &account, &model) {
-                        Ok(()) => return Ok(true),
-                        Err(error) => setup.error = Some(error.to_string()),
-                    }
+            let action = match event {
+                Event::Key(key) => super::input::map_key_event(&state, key),
+                Event::Mouse(mouse) => super::input::map_mouse_event(&state, mouse),
+                _ => continue,
+            };
+            if let Some((account, model)) = flow.handle(&mut state, action) {
+                match crate::configuration::initialize_chatgpt(config_path, &account, &model) {
+                    Ok(()) => return Ok(true),
+                    Err(error) => setup.error = Some(error.to_string()),
                 }
             }
             continue;
@@ -253,7 +255,7 @@ fn handle_key(setup: &mut SetupState, key: KeyEvent) -> bool {
     false
 }
 
-pub(crate) fn render_setup(frame: &mut Paint<'_>, state: &TuiState, setup: &SetupState) {
+pub(crate) fn render_setup(frame: &mut Paint<'_>, state: &mut TuiState, setup: &SetupState) {
     let area = frame.area();
     if area.is_empty() {
         return;

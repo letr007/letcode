@@ -44,6 +44,13 @@ pub(crate) enum ClipboardPasteChoice {
     None,
 }
 
+pub(in crate::frontend::tui) fn write_clipboard(text: String) -> Result<(), &'static str> {
+    arboard::Clipboard::new()
+        .map_err(|_| "runtime.clipboard_unavailable")?
+        .set_text(text)
+        .map_err(|_| "runtime.copy_failed")
+}
+
 pub(crate) fn choose_clipboard_paste(
     context: ClipboardPasteContext,
     has_text: bool,

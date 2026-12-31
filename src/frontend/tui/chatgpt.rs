@@ -1,4 +1,8 @@
-use super::{TuiState, input::InputAction, state::ChatGptView};
+use super::{
+    TuiState,
+    input::InputAction,
+    state::{ChatGptLoginLink, ChatGptView},
+};
 use crate::model::{
     chatgpt::{self, Account, Login, Profile},
     provider_models::RemoteModel,
@@ -55,6 +59,7 @@ impl Flow {
         self.choices = choices;
         state.chatgpt = Some(ChatGptView {
             title: state.t(title),
+            login_link: None,
             hint: state.t(hint),
             items,
             selected: 0,
@@ -133,14 +138,11 @@ impl Flow {
         match result.map_err(anyhow::Error::from).and_then(|r| r) {
             Ok(Ready::Browser(login)) => {
                 let _ = super::transcript_ratatui::open_hyperlink_url(&login.url);
-                let hint = format!(
-                    "{}\n\n{}\n{}",
-                    state.t("chatgpt.waiting"),
-                    state.t("chatgpt.browser"),
-                    login.url
-                );
                 if let Some(view) = &mut state.chatgpt {
-                    view.hint = hint;
+                    view.login_link = Some(ChatGptLoginLink {
+                        url: login.url.clone(),
+                        ..Default::default()
+                    });
                 }
                 self.job = Some(tokio::spawn(async move {
                     login.finish().await.map(Ready::Connected)
@@ -196,6 +198,10 @@ impl Flow {
     ) -> Option<(String, String)> {
         let view = state.chatgpt.as_mut()?;
         match action {
+            InputAction::CopyChatGptLink => {
+                let link = view.login_link.as_mut()?;
+                link.copy_result = Some(super::runtime::write_clipboard(link.url.clone()));
+            }
             InputAction::DialogPrev => view.selected = view.selected.saturating_sub(1),
             InputAction::DialogNext => {
                 view.selected = (view.selected + 1).min(view.items.len().saturating_sub(1))

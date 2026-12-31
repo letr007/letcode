@@ -36,12 +36,17 @@ const MODEL_SEPARATOR: &str = " · ";
 
 pub(in crate::frontend::tui) fn render_chatgpt(
     frame: &mut Paint<'_>,
-    state: &TuiState,
+    state: &mut TuiState,
     area: Rect,
     theme: Theme,
 ) {
-    let Some(view) = &state.chatgpt else { return };
     let translator = state.translator();
+    let Some(view) = &mut state.chatgpt else {
+        return;
+    };
+    if let Some(link) = &mut view.login_link {
+        link.copy_targets.clear();
+    }
     let panel = centered_picker_area(area);
     frame.clear(panel);
     frame.render_widget(Block::default().style(theme.elevated_style()), panel);
@@ -65,13 +70,37 @@ pub(in crate::frontend::tui) fn render_chatgpt(
     let text = Paragraph::new(message.as_str())
         .style(style)
         .wrap(Wrap { trim: false });
-    let height = (text.line_count(body.width) as u16).min(
-        body.height
-            .saturating_sub(u16::from(!view.items.is_empty())),
-    );
+    let reserve = if view.login_link.is_some() {
+        2
+    } else {
+        u16::from(!view.items.is_empty())
+    };
+    let height = (text.line_count(body.width) as u16).min(body.height.saturating_sub(reserve));
     let [hint, list] =
         Layout::vertical([Constraint::Length(height), Constraint::Min(0)]).areas(body);
     frame.render_widget(text, hint);
+    if let Some(link) = &mut view.login_link {
+        let (key, style) = match link.copy_result {
+            None => ("chatgpt.browser", muted_style(theme)),
+            Some(Ok(())) => ("runtime.copied_clipboard", accent_style(theme)),
+            Some(Err(key)) => (key, theme.error_style()),
+        };
+        let notice = Paragraph::new(translator.t(key))
+            .style(style)
+            .wrap(Wrap { trim: false });
+        let height = (notice.line_count(list.width) as u16).min(list.height.saturating_sub(1));
+        let [status, links] =
+            Layout::vertical([Constraint::Length(height), Constraint::Min(1)]).areas(list);
+        frame.render_widget(notice, status);
+        let link_style = accent_style(theme).add_modifier(Modifier::UNDERLINED);
+        let rows = wrap_text_to_width(&link.url, links.width as usize);
+        for (y, row) in (links.y..links.bottom()).zip(rows) {
+            let line = Line::styled(row, link_style);
+            let area = Rect::new(links.x, y, links.width.min(line.width() as u16), 1);
+            frame.render_widget(line, area);
+            link.copy_targets.push(area);
+        }
+    }
     let start = view
         .selected
         .saturating_add(1)

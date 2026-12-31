@@ -83,6 +83,7 @@ pub enum InputAction {
     ScrollbarDragMove(u16, u16),
     ScrollbarDragEnd,
     CopySelection,
+    CopyChatGptLink,
     ClearSelection,
     CycleReasoningEffort,
     ToggleSidebar,
@@ -879,6 +880,19 @@ fn scrollbar_thumb_row(state: &TuiState, column: u16, row: u16) -> Option<usize>
 
 pub fn map_mouse_event(state: &TuiState, mouse: MouseEvent) -> InputAction {
     use crossterm::event::MouseButton;
+
+    if let Some(view) = &state.chatgpt {
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some(link) = &view.login_link
+            && link
+                .copy_targets
+                .iter()
+                .any(|area| area.contains((mouse.column, mouse.row).into()))
+        {
+            return InputAction::CopyChatGptLink;
+        }
+        return InputAction::NoOp;
+    }
 
     if state.pending_question.is_none()
         && state.pending_permission.is_none()
