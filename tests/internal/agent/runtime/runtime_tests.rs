@@ -2449,7 +2449,6 @@ fn apply_patch_edit(path: &std::path::Path, find: &str, replace: &str) -> Value 
         "path": path,
         "find": find,
         "replace": replace,
-        "replace_all": false,
     })
 }
 
@@ -3877,6 +3876,40 @@ mod integration_tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn apply_patch_excerpt_requires_an_allowed_workspace_read() {
+        let fixture = UnixWritableFixture::new("patch-excerpt");
+        let mut agent = test_agent();
+        for (mode, dir, visible) in [
+            (PermissionMode::Default, &fixture.workspace, true),
+            (PermissionMode::Safe, &fixture.workspace, false),
+            (PermissionMode::Default, &fixture.external, false),
+        ] {
+            agent.set_permission_mode(mode);
+            let path = dir.join("source.txt");
+            std::fs::write(&path, "unique anchor\n    original text\n").unwrap();
+            let record = agent
+                .execute_tool_call(
+                    &apply_patch_call(
+                        "excerpt",
+                        vec![apply_patch_edit(
+                            &path,
+                            "unique anchor\noriginal text",
+                            "changed",
+                        )],
+                    ),
+                    &mut |_| std::future::ready(Ok(())),
+                    &mut |_| std::future::ready(Ok(PermissionApproval::AllowOnce)),
+                )
+                .await
+                .unwrap();
+            let message = record.output.error.unwrap().message;
+            assert!(message.contains("did not match"), "{message}");
+            assert_eq!(message.contains("original text"), visible, "{message}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn apply_patch_allow_always_grants_exact_targets_and_prepares_each_call() {
         let fixture = UnixWritableFixture::new("apply-patch-allow-always");
         let first = fixture.external.join("first.txt");
@@ -4806,8 +4839,7 @@ mod integration_tests {
                         "edits": [{
                             "path": owned_file,
                             "find": "old-a",
-                            "replace": "new-a",
-                            "replace_all": false
+                            "replace": "new-a"
                         }]
                     })
                     .to_string(),
@@ -4830,14 +4862,12 @@ mod integration_tests {
                             {
                                 "path": owned_file,
                                 "find": "new-a",
-                                "replace": "mutated",
-                                "replace_all": false
+                                "replace": "mutated"
                             },
                             {
                                 "path": other_file,
                                 "find": "old-b",
-                                "replace": "mutated-b",
-                                "replace_all": false
+                                "replace": "mutated-b"
                             }
                         ]
                     })

@@ -153,6 +153,7 @@ pub struct ToolExecutionContext {
     pub(crate) history_cursor: Option<crate::projection::context_history::HistoryCursor>,
     pub(super) history_query: Option<registry::HistoryQuery>,
     pub allow_outside_workspace: bool,
+    pub(crate) allow_patch_excerpt: bool,
     pub(crate) allow_tool_result_images: bool,
     pub(crate) allow_tool_result_pdf: bool,
     pub(crate) shell_tasks: Option<Arc<dyn background::ToolShellTasks>>,
@@ -196,6 +197,7 @@ impl ToolExecutionContext {
     pub fn outside_workspace_granted() -> Self {
         Self {
             allow_outside_workspace: true,
+            allow_patch_excerpt: false,
             allow_tool_result_images: false,
             allow_tool_result_pdf: false,
             shell_tasks: None,

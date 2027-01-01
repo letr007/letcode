@@ -1112,7 +1112,7 @@ impl Agent {
 
     pub(super) fn tool_execution_context_for(
         &self,
-        _tool_name: &str,
+        tool_name: &str,
         allow_outside_workspace: bool,
     ) -> Result<ToolExecutionContext> {
         let mut context = if allow_outside_workspace {
@@ -1120,6 +1120,10 @@ impl Agent {
         } else {
             ToolExecutionContext::default()
         };
+        context.allow_patch_excerpt = tool_name == names::TOOL_EDIT_APPLY_PATCH
+            && !allow_outside_workspace
+            && self.tools.contains(names::TOOL_FS_READ)
+            && self.authorization.allows_workspace_read()?;
         context.question_handler = self.question_handler.clone();
         let active_meta = self.active_model_metadata();
         context.allow_tool_result_images = active_meta.supports_input_images;

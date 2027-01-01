@@ -254,8 +254,7 @@ impl ToolRegistry {
         &self.parallelism_overrides
     }
 
-    #[cfg(test)]
-    pub fn contains(&self, name: &str) -> bool {
+    pub(crate) fn contains(&self, name: &str) -> bool {
         self.tools.contains_key(name)
     }
 

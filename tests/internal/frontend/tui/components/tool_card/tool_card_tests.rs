@@ -1108,8 +1108,7 @@ fn diff_uses_single_column_layout_at_narrow_width_without_overflow() {
                 "edits": [{
                     "path": "src/main.rs",
                     "find": "old line",
-                    "replace": "new line",
-                    "replace_all": false
+                    "replace": "new line"
                 }]
             })
             .to_string(),
@@ -1151,8 +1150,7 @@ fn patch_diff_soft_wraps_long_lines_without_clipping() {
                 "edits": [{
                     "path": "src/main.rs",
                     "find": "old line",
-                    "replace": long.as_str(),
-                    "replace_all": false
+                    "replace": long.as_str()
                 }]
             })
             .to_string(),
@@ -1197,20 +1195,17 @@ fn patch_diff_renders_each_file_in_its_own_card() {
                     {
                         "path": "src/one.rs",
                         "find": "old one",
-                        "replace": "new one",
-                        "replace_all": false
+                        "replace": "new one"
                     },
                     {
                         "path": "src/two.rs",
                         "find": "old two",
-                        "replace": "new two",
-                        "replace_all": false
+                        "replace": "new two"
                     },
                     {
                         "path": "src/one.rs",
                         "find": "old three",
-                        "replace": "new three",
-                        "replace_all": false
+                        "replace": "new three"
                     }
                 ]
             })
@@ -1274,8 +1269,7 @@ fn patch_diff_sanitizes_terminal_controls_in_side_by_side_layout() {
                 "edits": [{
                     "path": "src/\u{1b}[2Kmain.rs",
                     "find": "\told value\u{1b}[2K",
-                    "replace": "\tnew value\u{1b}]8;;https://example.test\u{07}",
-                    "replace_all": false
+                    "replace": "\tnew value\u{1b}]8;;https://example.test\u{07}"
                 }]
             })
             .to_string(),

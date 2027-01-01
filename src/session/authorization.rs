@@ -97,6 +97,13 @@ impl SessionAuthorization {
             .clear_grants();
     }
 
+    pub(crate) fn allows_workspace_read(&self) -> Result<bool> {
+        let decision =
+            self.state()?
+                .decision(names::TOOL_FS_READ, &Value::Null, ToolPermissionClass::Read);
+        Ok(decision == PermissionDecision::Allow)
+    }
+
     pub(crate) fn direct_generation(
         &self,
         call: &SessionAuthorizationRequest<'_>,

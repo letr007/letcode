@@ -1,5 +1,10 @@
 //! ApplyPatch secure batch authorization and execution.
 
+#[cfg(any(unix, windows))]
+mod diagnostic;
+#[cfg(any(unix, windows))]
+mod matching;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 #[cfg(unix)]
@@ -39,7 +44,6 @@ struct ParsedApplyPatchEdit {
     path: String,
     find: String,
     replace: String,
-    replace_all: bool,
 }
 
 struct PreparedApplyPatchInner {
@@ -111,12 +115,6 @@ fn parse_apply_patch(args: &Value) -> Result<Vec<ParsedApplyPatchEdit>> {
             let path = required_string(edit, "path")?.to_owned();
             let find = required_string(edit, "find")?.to_owned();
             let replace = required_string(edit, "replace")?.to_owned();
-            let replace_all = edit
-                .get("replace_all")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| {
-                    anyhow!("missing or invalid boolean argument: edits[{index}].replace_all")
-                })?;
             if find.is_empty() {
                 bail!("edits[{index}].find cannot be empty");
             }
@@ -124,7 +122,6 @@ fn parse_apply_patch(args: &Value) -> Result<Vec<ParsedApplyPatchEdit>> {
                 path,
                 find,
                 replace,
-                replace_all,
             })
         })
         .collect()
@@ -722,7 +719,6 @@ fn windows_read_patch_file(file: &mut File, target: &PreparedApplyPatchTarget) -
 fn apply_patch_worker(root: &Path, args: Value, context: ToolExecutionContext) -> Result<Value> {
     use std::io::{Seek, SeekFrom, Write};
     let (edits, prepared) = prepared_apply_patch_for_execution(root, &args, &context)?;
-    let mut contents = BTreeMap::new();
     let mut originals = BTreeMap::new();
     for path in prepared.inner.targets.keys() {
         let target = prepared.inner.targets.get(path).expect("prepared target");
@@ -735,33 +731,16 @@ fn apply_patch_worker(root: &Path, args: Value, context: ToolExecutionContext) -
         let bytes = apply_patch_read(&mut file, target, path)?;
         let content = String::from_utf8(bytes)
             .with_context(|| format!("failed to read UTF-8 file {}", path.display()))?;
-        originals.insert(path.clone(), content.clone());
-        contents.insert(path.clone(), content);
+        originals.insert(path.clone(), content);
     }
     #[cfg(test)]
     prepared.run_worker_hook(ApplyPatchWorkerPoint::BeforeStagingValidation);
-    let mut results = Vec::with_capacity(edits.len());
-    for (index, edit) in edits.iter().enumerate() {
-        let path = &prepared.inner.edit_targets[index];
-        let content = contents.get_mut(path).expect("staged content");
-        let matches = content.matches(&edit.find).count();
-        let label = bound_display(&prepared.inner.workspace_root, path);
-        if matches == 0 {
-            bail!("edits[{index}] did not match any text in {label}");
-        }
-        if !edit.replace_all && matches != 1 {
-            bail!(
-                "edits[{index}] matched {matches} occurrences in {label}; provide more context or set replace_all=true"
-            );
-        }
-        *content = if edit.replace_all {
-            content.replace(&edit.find, &edit.replace)
-        } else {
-            content.replacen(&edit.find, &edit.replace, 1)
-        };
-        results
-            .push(json!({"path": label, "replacements": matches, "replace_all": edit.replace_all}));
-    }
+    let contents = matching::stage(
+        &originals,
+        &prepared.inner,
+        &edits,
+        context.allow_patch_excerpt,
+    )?;
     validate_apply_patch_mapping(&prepared, &edits)?;
     #[cfg(test)]
     prepared.run_worker_hook(ApplyPatchWorkerPoint::BeforeBatchPrecommit);
@@ -804,47 +783,29 @@ fn apply_patch_worker(root: &Path, args: Value, context: ToolExecutionContext) -
             bail!("failed to write patched file {}", path.display());
         }
     }
-    Ok(json!({"files_changed": contents.len(), "edits_applied": edits.len(), "edits": results}))
+    Ok(patch_result(&prepared.inner))
 }
 
 #[cfg(windows)]
 fn apply_patch_worker(root: &Path, args: Value, context: ToolExecutionContext) -> Result<Value> {
     use std::io::{Read, Seek, SeekFrom, Write};
     let (edits, prepared) = prepared_apply_patch_for_execution(root, &args, &context)?;
-    let mut contents = BTreeMap::new();
     let mut originals = BTreeMap::new();
     for (path, target) in &prepared.inner.targets {
         let mut file = target.file.try_clone()?;
         let bytes = windows_read_patch_file(&mut file, target)?;
         let content = String::from_utf8(bytes)
             .with_context(|| format!("failed to read UTF-8 file {}", path.display()))?;
-        originals.insert(path.clone(), content.clone());
-        contents.insert(path.clone(), content);
+        originals.insert(path.clone(), content);
     }
     #[cfg(test)]
     prepared.run_worker_hook(ApplyPatchWorkerPoint::BeforeStagingValidation);
-    let mut results = Vec::with_capacity(edits.len());
-    for (index, edit) in edits.iter().enumerate() {
-        let path = &prepared.inner.edit_targets[index];
-        let content = contents.get_mut(path).expect("staged content");
-        let matches = content.matches(&edit.find).count();
-        let label = bound_display(&prepared.inner.workspace_root, path);
-        if matches == 0 {
-            bail!("edits[{index}] did not match any text in {label}");
-        }
-        if !edit.replace_all && matches != 1 {
-            bail!(
-                "edits[{index}] matched {matches} occurrences in {label}; provide more context or set replace_all=true"
-            );
-        }
-        *content = if edit.replace_all {
-            content.replace(&edit.find, &edit.replace)
-        } else {
-            content.replacen(&edit.find, &edit.replace, 1)
-        };
-        results
-            .push(json!({"path": label, "replacements": matches, "replace_all": edit.replace_all}));
-    }
+    let contents = matching::stage(
+        &originals,
+        &prepared.inner,
+        &edits,
+        context.allow_patch_excerpt,
+    )?;
     validate_apply_patch_mapping(&prepared, &edits)?;
     #[cfg(test)]
     prepared.run_worker_hook(ApplyPatchWorkerPoint::BeforeBatchPrecommit);
@@ -883,13 +844,23 @@ fn apply_patch_worker(root: &Path, args: Value, context: ToolExecutionContext) -
             bail!("failed to write patched file {}", path.display());
         }
     }
-    Ok(json!({"files_changed": contents.len(), "edits_applied": edits.len(), "edits": results}))
+    Ok(patch_result(&prepared.inner))
 }
 
 #[cfg(not(any(unix, windows)))]
 fn apply_patch_worker(root: &Path, args: Value, context: ToolExecutionContext) -> Result<Value> {
     let _ = prepared_apply_patch_for_execution(root, &args, &context)?;
     bail!("secure apply patch authorization is unsupported on this platform")
+}
+
+#[cfg(any(unix, windows))]
+fn patch_result(batch: &PreparedApplyPatchInner) -> Value {
+    let results: Vec<_> = batch
+        .edit_targets
+        .iter()
+        .map(|path| json!({"path": bound_display(&batch.workspace_root, path), "replacements": 1}))
+        .collect();
+    json!({"files_changed": batch.targets.len(), "edits_applied": results.len(), "edits": results})
 }
 
 fn bound_display(root: &Path, path: &Path) -> String {
@@ -908,7 +879,7 @@ impl ToolHandler for ApplyPatchTool {
     }
 
     fn description(&self) -> &'static str {
-        "Apply exact-match text replacements to existing UTF-8 files under the workspace. Each edit must provide the exact old text in `find` and replacement text in `replace`. By default use replace_all=false so the tool fails unless `find` matches exactly once. All edits are first validated against staged in-memory content before any file is written. After validation, files are written individually and non-transactionally, so I/O, timeout, cancellation, or process failure can leave previously written files changed. This is intended for precise, low-ambiguity code edits."
+        "Edit existing UTF-8 files. Each `find` must uniquely match the original file, not the result of another edit. Edits may be in any order and must not overlap. All edits are validated before writing. Writes across files are not transactional."
     }
 
     fn parameters(&self) -> Value {
@@ -917,7 +888,7 @@ impl ToolHandler for ApplyPatchTool {
             "properties": {
                 "edits": {
                     "type": "array",
-                    "description": "Exact-match replacement edits. All edits are validated against staged in-memory content before any file is written. After validation, files are written individually and non-transactionally, so I/O, timeout, cancellation, or process failure can leave previously written files changed",
+                    "minItems": 1,
                     "items": {
                         "type": "object",
                         "properties": {
@@ -927,18 +898,15 @@ impl ToolHandler for ApplyPatchTool {
                             },
                             "find": {
                                 "type": "string",
-                                "description": "Exact old text to replace. Include enough surrounding context to make it unique. Must not be empty"
+                                "minLength": 1,
+                                "description": "Original text with enough context to match exactly once. LF and CRLF differences are tolerated."
                             },
                             "replace": {
                                 "type": "string",
                                 "description": "New text that replaces `find`"
-                            },
-                            "replace_all": {
-                                "type": "boolean",
-                                "description": "If false, fail unless `find` occurs exactly once. If true, replace every occurrence but still fail if there are zero matches"
                             }
                         },
-                        "required": ["path", "find", "replace", "replace_all"],
+                        "required": ["path", "find", "replace"],
                         "additionalProperties": false
                     }
                 }

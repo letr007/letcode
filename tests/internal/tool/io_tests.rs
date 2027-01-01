@@ -782,8 +782,7 @@ mod integration_tests {
                 json!({"edits": [{
                     "path": path.to_string_lossy(),
                     "find": "before",
-                    "replace": "after",
-                    "replace_all": false
+                    "replace": "after"
                 }]}),
             )
             .await;
@@ -791,6 +790,61 @@ mod integration_tests {
         assert!(output.ok, "{:?}", output.error);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn apply_patch_locates_adjacent_edits_in_original_utf8_in_either_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = ToolRegistry::for_workspace(Arc::new(
+            crate::workspace::Workspace::open(dir.path()).unwrap(),
+        ));
+        let file = dir.path().join("a.txt");
+        let mut edits = [
+            json!({"path":"a.txt", "find":"甲\n", "replace":"乙\n丙\n"}),
+            json!({"path":"./a.txt", "find":"乙\n丙\n", "replace":"尾\n"}),
+        ];
+        for _ in 0..2 {
+            std::fs::write(&file, "头\r\n甲\r\n乙\r\n丙\r\n留\n").unwrap();
+            let result = registry
+                .call("edit__apply_patch", json!({"edits": edits}))
+                .await;
+            assert!(result.ok, "{:?}", result.error);
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                "头\r\n乙\r\n丙\r\n尾\r\n留\n"
+            );
+            edits.reverse();
+        }
+    }
+
+    #[tokio::test]
+    async fn apply_patch_reports_ambiguous_and_overlapping_ranges_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = ToolRegistry::for_workspace(Arc::new(
+            crate::workspace::Workspace::open(dir.path()).unwrap(),
+        ));
+        let file = dir.path().join("a.txt");
+        let original = "aa\nb\naaa\n";
+        std::fs::write(&file, original).unwrap();
+        let edit = |find: &str| json!({"path":"a.txt","find":find,"replace":""});
+        for (edits, hint) in [
+            (vec![edit("aa")], "lines 1, 3, 3"),
+            (
+                vec![edit("aa\nb"), edit("b\naaa")],
+                "overlap in a.txt at line 2",
+            ),
+            (
+                vec![edit("aa\nb"), edit("not in original")],
+                "edits[1] did not match",
+            ),
+        ] {
+            let result = registry
+                .call("edit__apply_patch", json!({"edits": edits}))
+                .await;
+            let message = result.error.unwrap().message;
+            assert!(message.contains(hint), "{message}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        }
     }
 
     #[tokio::test]
@@ -815,14 +869,12 @@ mod integration_tests {
                         {
                             "path": first,
                             "find": "first original",
-                            "replace": "first changed",
-                            "replace_all": false
+                            "replace": "first changed"
                         },
                         {
                             "path": second,
                             "find": "missing text",
-                            "replace": "second changed",
-                            "replace_all": false
+                            "replace": "second changed"
                         }
                     ]
                 }),
@@ -845,7 +897,7 @@ mod integration_tests {
             .map(|index| {
                 let path = fixture.join(format!("{index}.txt"));
                 std::fs::write(&path, "old").expect("fixture file");
-                json!({"path": path, "find": "old", "replace": "new", "replace_all": false})
+                json!({"path": path, "find": "old", "replace": "new"})
             })
             .collect();
         let error = prepare_apply_patch_targets(test_workspace().root(), &json!({"edits": edits}))
@@ -872,8 +924,8 @@ mod integration_tests {
         let error = prepare_apply_patch_targets(
             test_workspace().root(),
             &json!({"edits": [
-                {"path": first, "find": "old", "replace": "new", "replace_all": false},
-                {"path": second, "find": "old", "replace": "new", "replace_all": false}
+                {"path": first, "find": "old", "replace": "new"},
+                {"path": second, "find": "old", "replace": "new"}
             ]}),
         )
         .expect_err("hardlink aliases must reject");
@@ -895,7 +947,7 @@ mod integration_tests {
         let file = fixture.join("file.txt");
         let replacement = fixture.join("replacement.txt");
         std::fs::write(&file, "old").expect("fixture file");
-        let args = json!({"edits": [{"path": file, "find": "old", "replace": "new", "replace_all": false}]});
+        let args = json!({"edits": [{"path": file, "find": "old", "replace": "new"}]});
         let prepared =
             prepare_apply_patch_targets(test_workspace().root(), &args).expect("prepare binding");
         std::fs::write(&replacement, "replacement").expect("replacement file");
@@ -923,7 +975,7 @@ mod integration_tests {
         std::fs::create_dir_all(&fixture).expect("fixture directory");
         let file = fixture.join("file.txt");
         std::fs::write(&file, "old").expect("fixture file");
-        let authorized = json!({"edits": [{"path": file, "find": "old", "replace": "new", "replace_all": false}]});
+        let authorized = json!({"edits": [{"path": file, "find": "old", "replace": "new"}]});
         let prepared = prepare_apply_patch_targets(test_workspace().root(), &authorized)
             .expect("prepare binding");
         let mut context = ToolExecutionContext::outside_workspace_granted();
@@ -934,8 +986,7 @@ mod integration_tests {
                 json!({"edits": [{
                     "path": fixture.join("missing").join("target.txt"),
                     "find": "old",
-                    "replace": "new",
-                    "replace_all": false
+                    "replace": "new"
                 }]}),
                 context,
             )
@@ -962,7 +1013,7 @@ mod integration_tests {
         std::fs::create_dir_all(&fixture).expect("fixture directory");
         let file = fixture.join("file.txt");
         std::fs::write(&file, "old").expect("fixture file");
-        let args = json!({"edits": [{"path": file, "find": "old", "replace": "new", "replace_all": false}]});
+        let args = json!({"edits": [{"path": file, "find": "old", "replace": "new"}]});
         let prepared =
             prepare_apply_patch_targets(test_workspace().root(), &args).expect("prepare binding");
         std::fs::remove_file(&file).expect("remove approved leaf");
@@ -1003,8 +1054,8 @@ mod integration_tests {
         std::fs::write(&internal, "old").expect("internal fixture");
         std::fs::write(&external, "old").expect("external fixture");
         let args = json!({"edits": [
-            {"path": internal, "find": "old", "replace": "internal", "replace_all": false},
-            {"path": external, "find": "old", "replace": "external", "replace_all": false}
+            {"path": internal, "find": "old", "replace": "internal"},
+            {"path": external, "find": "old", "replace": "external"}
         ]});
 
         let denied = ToolRegistry::default_tools()
@@ -1046,8 +1097,8 @@ mod integration_tests {
             std::fs::write(&first, "first old").unwrap();
             std::fs::write(&second, "second old").unwrap();
             let args = json!({"edits": [
-                {"path": first, "find": "old", "replace": "new", "replace_all": false},
-                {"path": second, "find": "old", "replace": "new", "replace_all": false}
+                {"path": first, "find": "old", "replace": "new"},
+                {"path": second, "find": "old", "replace": "new"}
             ]});
             let prepared = prepare_apply_patch_targets(test_workspace().root(), &args).unwrap();
             let mutate = second.clone();
@@ -1078,7 +1129,7 @@ mod integration_tests {
         std::fs::create_dir_all(&fixture).unwrap();
         let fifo = fixture.join("fifo.txt");
         std::fs::write(&fifo, "old").unwrap();
-        let fifo_args = json!({"edits": [{"path": fifo, "find": "old", "replace": "new", "replace_all": false}]});
+        let fifo_args = json!({"edits": [{"path": fifo, "find": "old", "replace": "new"}]});
         let prepared = prepare_apply_patch_targets(test_workspace().root(), &fifo_args).unwrap();
         let fifo_for_hook = fifo.clone();
         prepared.set_worker_hook(
@@ -1104,7 +1155,8 @@ mod integration_tests {
 
         let directory = fixture.join("directory.txt");
         std::fs::write(&directory, "old").unwrap();
-        let directory_args = json!({"edits": [{"path": directory, "find": "old", "replace": "new", "replace_all": false}]});
+        let directory_args =
+            json!({"edits": [{"path": directory, "find": "old", "replace": "new"}]});
         let prepared =
             prepare_apply_patch_targets(test_workspace().root(), &directory_args).unwrap();
         let directory_for_hook = directory.clone();
@@ -1133,8 +1185,8 @@ mod integration_tests {
         std::fs::write(&first, "old").unwrap();
         std::fs::write(&later, "old").unwrap();
         let args = json!({"edits": [
-            {"path": first, "find": "old", "replace": "new", "replace_all": false},
-            {"path": later, "find": "old", "replace": "new", "replace_all": false}
+            {"path": first, "find": "old", "replace": "new"},
+            {"path": later, "find": "old", "replace": "new"}
         ]});
         let prepared = prepare_apply_patch_targets(test_workspace().root(), &args).unwrap();
         let later_for_hook = later.clone();

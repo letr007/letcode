@@ -736,7 +736,6 @@ fn edit_response(request: &Value) -> Result<Value, String> {
                     "path": WRITE_PATH,
                     "find": "\t初始行\n",
                     "replace": "\t修改行\n\n\n最后一行\n",
-                    "replace_all": false,
                 }]
             }),
         ));
