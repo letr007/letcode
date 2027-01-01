@@ -4260,7 +4260,9 @@ fn mark_turn_result(messages: &mut [HistoryMessageView], last_message: Option<St
         return;
     }
     for message in messages.iter_mut() {
-        if matches!(message.role.as_str(), "assistant" | "summary") {
+        if matches!(message.role.as_str(), "assistant" | "summary")
+            || message.subagent_result.is_some()
+        {
             message.turn_row = Some(TurnRow::Process);
         }
     }
@@ -4331,13 +4333,12 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                     }
                 }
                 if let Some(crate::projection::TurnEnd { outcome, recovered }) = end {
-                    let mut rows = messages[turn_start..]
-                        .iter_mut()
-                        .filter(|message| matches!(message.role.as_str(), "assistant" | "summary"))
-                        .peekable();
-                    let empty = rows.peek().is_none();
-                    let id = rows
-                        .peek()
+                    let rows = &mut messages[turn_start..];
+                    let first = rows
+                        .iter()
+                        .find(|row| matches!(row.role.as_str(), "assistant" | "summary"));
+                    let empty = first.is_none();
+                    let id = first
                         .map(|row| row.id.clone())
                         .unwrap_or_else(|| format!("end-{}", record.sequence));
                     let end = TurnEndView {
@@ -4345,7 +4346,10 @@ pub(crate) fn project_history_messages(records: &[TranscriptRecord]) -> Vec<Hist
                         outcome,
                         recovered,
                     };
-                    for message in rows {
+                    for message in rows.iter_mut().filter(|row| {
+                        matches!(row.role.as_str(), "assistant" | "summary")
+                            || row.turn_row.is_some()
+                    }) {
                         message.turn_timing = timing;
                         message.turn_end = Some(end.clone());
                     }

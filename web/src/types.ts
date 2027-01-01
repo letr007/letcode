@@ -114,6 +114,7 @@ export interface ActiveTurnView {
   steps: ActiveTurnStepView[];
   timing?: TurnTiming;
   user_message_id?: string;
+  subagent_run_ids?: string[];
 }
 
 export type ShellStatus = "running" | "finished" | "cancelled" | "error";

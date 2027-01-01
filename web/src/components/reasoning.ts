@@ -110,6 +110,11 @@ function turnSummaries(
     if (process && (canFold(anchor) || message.tools?.length || message.reasoning?.trim())) summary.quiet = false;
     if (mode === "result" && canFold(anchor) && process) summary.process.push(process);
   }
+  for (const { process } of summaries.values()) {
+    if (process.some((row) => row.subagent_result && row.event_seq !== undefined)) {
+      process.sort((a, b) => (a.event_seq ?? -1) - (b.event_seq ?? -1));
+    }
+  }
   return summaries;
 }
 

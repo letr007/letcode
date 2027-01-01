@@ -446,6 +446,12 @@ function commitActiveTurnToMessages(s: AppStoreState, fallbackId: string, finish
     outcome,
     recovered: false,
   };
+  if (answer && active.subagent_run_ids?.length) {
+    const runs = new Set(active.subagent_run_ids);
+    for (const message of s.messages) {
+      if (message.subagent_result && runs.has(message.subagent_result.run_id)) turn.push(message);
+    }
+  }
   for (const message of turn) {
     message.turn_end = end;
     message.turn_timing = timing;
@@ -1163,6 +1169,8 @@ function applyEnvelope(envelope: ServerEventEnvelope): void {
         };
         setStore(
           produce((s) => {
+            const active = s.snapshot?.active_turn;
+            if (active) (active.subagent_run_ids ??= []).push(result.run_id);
             const id = `subagent-result-${result.run_id}`;
             const existing = s.messages.find((message) => message.id === id);
             if (existing) {

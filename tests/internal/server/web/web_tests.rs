@@ -1624,6 +1624,60 @@ fn history_groups_incoming_messages_with_their_own_interrupted_reply() {
 }
 
 #[test]
+fn history_groups_background_results_only_with_the_receiving_turn() {
+    let completion = |run: &str| TranscriptEvent::SubagentResult {
+        run_id: run.into(),
+        parent_session_id: "parent".into(),
+        parent_run_id: "root".into(),
+        child_session_id: "child".into(),
+        agent_name: "explorer".into(),
+        status: "completed".into(),
+        summary: run.into(),
+        background: true,
+        structured_result: None,
+    };
+    let records = [
+        completion("before"),
+        TranscriptEvent::TurnStarted(crate::event_store::TurnStartedEvent { turn_id: 1 }),
+        completion("during"),
+        TranscriptEvent::AssistantMessage {
+            content: "done".into(),
+        },
+        TranscriptEvent::TurnFinalized(crate::event_store::TurnFinalizedEvent {
+            turn_id: 1,
+            outcome: "completed".into(),
+            tool_call_count: 0,
+            continuation_count: 0,
+            write_effects: 0,
+            validation_effects: 0,
+            failed_validation_effects: 0,
+            validation_advisory_emitted: false,
+            waiting_ms: None,
+        }),
+        completion("after"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, event)| TranscriptRecord {
+        session_id: "parent".into(),
+        sequence: i as u64 + 1,
+        timestamp_ms: i as u128 + 1,
+        context_branch_id: None,
+        event,
+    })
+    .collect::<Vec<_>>();
+    let rows = project_history_messages(&records);
+    assert!(rows[0].turn_end.is_none() && rows[3].turn_end.is_none());
+    assert_eq!(
+        rows[1].turn_end.as_ref().unwrap().id,
+        rows[2].turn_end.as_ref().unwrap().id
+    );
+    let history = serde_json::to_value(rows).unwrap();
+    assert_eq!(history[1]["turn_row"]["kind"], "process");
+    assert_eq!(history[2]["turn_row"]["kind"], "answer");
+}
+
+#[test]
 fn history_projection_combines_assistant_turns_and_tools() {
     use crate::projection::protocol_frames::AssistantPart;
     let mut records = vec![

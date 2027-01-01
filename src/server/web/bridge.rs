@@ -1277,6 +1277,7 @@ impl ServerBridge {
                         next = Some(TurnTiming::new(handoff.started_at_ms));
                         turn.timing = next;
                         turn.steps.clear();
+                        turn.subagent_run_ids.clear();
                     }
                     turn.user_message_id.clone_from(&ev.message_id);
                 }
@@ -2080,6 +2081,9 @@ impl ServerBridge {
                 }
                 if let Some(raw) = structured_result.raw_excerpt.as_mut() {
                     *raw = restore(raw);
+                }
+                if let Some(turn) = &mut state.active_turn {
+                    turn.subagent_run_ids.push(result.run_id.clone());
                 }
                 state.push_event(
                     "child_session_summary",

@@ -394,6 +394,8 @@ pub(crate) struct ActiveTurnView {
     pub timing: Option<crate::projection::timing::TurnTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_message_id: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subagent_run_ids: Vec<String>,
     pub steps: Vec<ActiveTurnStepView>,
 }
 

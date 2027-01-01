@@ -360,6 +360,28 @@ test("turn finish stamps only the current assistant rows and preserves tool boun
   assert.deepEqual(view.summaries.get(anchor).process, [app.store.messages.at(-1)]);
 });
 
+test("background results fold in event order only with the answer of their receiving turn", () => {
+  let seq = 100;
+  const emit = (type, payload) => latestSource().emit(type, { seq: ++seq, session_id: "A", type, payload });
+  const complete = (run_id) => emit("child_session_summary", {
+    run_id, child_session_id: "child", agent_name: "explorer", status: "completed", summary: run_id,
+  });
+  complete("before");
+  emit("turn_started", {});
+  emit("tool_started", { call_id: "r", name: "fs__read", summary: "read" });
+  emit("tool_finished", { call_id: "r", outcome: "success" });
+  complete("during");
+  emit("assistant_delta", { delta: "done" });
+  emit("turn_finished", { outcome: "completed" });
+  complete("after");
+  const view = filterHistoryRows(app.store.messages, "result");
+  assert.deepEqual(view.rows.map((row) => row.text), ["before", "done", "after"]);
+  const summary = view.summaries.get(view.rows[1]);
+  assert.equal(summary.expanded, false);
+  assert.deepEqual(summary.process.map((row) => row.subagent_result?.run_id ?? row.tools[0].name), ["fs__read", "during"]);
+  assert.deepEqual(filterHistoryRows(app.store.messages, "standard").rows, app.store.messages);
+});
+
 test("a member handoff closes one timing interval and starts the next without going idle", () => {
   let seq = 100;
   const emit = (type, payload) => latestSource().emit(type, { seq: ++seq, session_id: "A", type, payload });
