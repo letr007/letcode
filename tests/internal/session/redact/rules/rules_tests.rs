@@ -63,3 +63,66 @@ fn skips_existing_placeholders_without_ignoring_new_secrets() {
         vec![("common_secret", "real-secret-value")]
     );
 }
+
+#[test]
+fn skips_unquoted_code_expressions_without_dropping_real_secrets() {
+    for code in [
+        "token = tokens[index]",
+        "token = &tokens[start..end]",
+        "token = tokens[index].upper()",
+        "token = next_token()",
+        "token: Option<String>",
+        "token: Option<Vec<String>>",
+        "password = String::new()",
+        "token = Option::None",
+        "token::Value",
+        "token==expected",
+    ] {
+        assert!(kinds(code).is_empty(), "unexpected match in {code:?}");
+    }
+
+    assert_eq!(
+        kinds(r#"token="tokens[index]""#),
+        vec![("common_secret", "tokens[index]")]
+    );
+    assert_eq!(
+        kinds("token=abc123.def456"),
+        vec![("common_secret", "abc123.def456")]
+    );
+    assert_eq!(
+        kinds("password=ab(c)12"),
+        vec![("common_secret", "ab(c)12")]
+    );
+    assert_eq!(
+        kinds("password=ab[c][d]12"),
+        vec![("common_secret", "ab[c][d]12")]
+    );
+    assert_eq!(
+        kinds("token = tokens[index]; SERVICE_API_KEY=demo-42"),
+        vec![("common_secret", "demo-42")]
+    );
+}
+
+#[test]
+fn same_line_brackets_do_not_excuse_unclosed_secrets() {
+    for input in [
+        "password=ab(c123 foo=(bar)",
+        "password=ab(c123 foo=bar)",
+        "password=ab(c123; note)",
+        "password=ab(c123, x)12",
+    ] {
+        assert_eq!(
+            kinds(input),
+            vec![("common_secret", "ab(c123")],
+            "expected secret match in {input:?}"
+        );
+    }
+}
+
+#[test]
+fn outer_code_expression_keeps_inner_secret_assignments() {
+    assert_eq!(
+        kinds("token = connect(password=real-secret-value)"),
+        vec![("common_secret", "real-secret-value)")]
+    );
+}
