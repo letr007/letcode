@@ -26,7 +26,7 @@ fn finds_secrets_and_leaves_ordinary_text_alone() {
         ]
     );
     assert_eq!(
-        kinds("password=hunter2-not-real next line\nversion 1.2.3 commit 3f9a1c2"),
+        kinds("token = tokens[index]\npassword = 'hunter2-not-real'"),
         vec![("common_secret", "hunter2-not-real")]
     );
     assert!(kinds("order 202409301234567890, total 128.00, build 4.8.2").is_empty());
@@ -59,7 +59,7 @@ fn skips_existing_placeholders_without_ignoring_new_secrets() {
         vec![("common_secret", "fresh-tail")]
     );
     assert_eq!(
-        kinds("password={|>COMMON_SECRET:abcd2345<|} token=real-secret-value"),
+        kinds(r#"password="{|>COMMON_SECRET:abcd2345<|}" token="real-secret-value""#),
         vec![("common_secret", "real-secret-value")]
     );
 }

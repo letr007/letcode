@@ -35,7 +35,7 @@ fn rules() -> &'static [Rule] {
                 "common_secret",
             ),
             rule(
-                r#"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|([^\s,;'"]{6,}))"#,
+                r#"(?i)(?:password|passwd|pwd|secret|token|api[_-]?key)\s*[:=]\s*(?:"([^"]+)"|'([^']+)')"#,
                 "common_secret",
             ),
             rule(r"(?i)authorization:\s*\S+\s+(\S{12,})", "common_secret"),
