@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::guidance::memory::{MemoryEdit, MemoryFiles, MemoryScope};
 use crate::tool::names;
-use crate::tool::{ToolHandler, ToolParallelism, ToolRegistry};
+use crate::tool::{ToolExecutionContext, ToolHandler, ToolParallelism, ToolRegistry};
 
 struct MemoryEditTool(Arc<MemoryFiles>);
 struct MemoryReadTool {
@@ -27,7 +27,15 @@ pub(crate) fn register(registry: &mut ToolRegistry, files: Arc<MemoryFiles>) {
 #[serde(deny_unknown_fields)]
 struct EditArgs {
     scope: MemoryScope,
-    edits: Vec<MemoryEdit>,
+    edits: Vec<Edit>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    find: String,
+    replace: String,
+    cite_session: bool,
 }
 
 #[derive(Deserialize)]
@@ -43,7 +51,7 @@ impl ToolHandler for MemoryEditTool {
     }
 
     fn description(&self) -> &'static str {
-        "Maintain your cross-session memory on your own initiative, without waiting to be asked. scope=user holds what applies across all projects; scope=project holds what applies only to this project. Their contents at session start are the <user_memory> and <project_memory> blocks; edits take effect from the next session. To keep a pointer to the source discussion, cite the session id from the <memory> block; `context__search` with that session_id finds it later. Each `find` must match the current file exactly once; an empty `find` appends `replace`. Edits apply in order and are rejected as a whole if the result exceeds the character limit."
+        "Proactively maintain cross-session memory. Use scope=user across projects and scope=project for this project only. <user_memory> and <project_memory> are session-start snapshots; edits appear next session. Edits apply in order. A failed match or exceeding the final character limit rejects the whole batch. Set `cite_session` on each edit. For a preference or decision learned here, set it to true. The tool automatically appends the current session ID in brackets to the new text to identify its source. Use false for routine edits. To find the original discussion, pass the ID from that citation without the brackets to `context__search` as `session_id`."
     }
 
     fn parameters(&self) -> Value {
@@ -57,10 +65,11 @@ impl ToolHandler for MemoryEditTool {
                     "items": {
                         "type": "object",
                         "properties": {
-                            "find": {"type": "string", "description": "Exact current text to replace, or empty to append"},
-                            "replace": {"type": "string", "description": "Replacement text; empty removes the matched text"}
+                            "find": {"type": "string", "description": "Exact text matching once in the current file, or empty to append"},
+                            "replace": {"type": "string", "description": "New text, or empty to delete. Copy any citations in `find` that you want to keep."},
+                            "cite_session": {"type": "boolean", "description": "Whether to cite the current session automatically. Ignored for deletions."}
                         },
-                        "required": ["find", "replace"],
+                        "required": ["find", "replace", "cite_session"],
                         "additionalProperties": false
                     }
                 }
@@ -71,15 +80,46 @@ impl ToolHandler for MemoryEditTool {
     }
 
     async fn execute(&self, args: Value) -> Result<Value> {
+        self.execute_with_context(args, ToolExecutionContext::default())
+            .await
+    }
+
+    async fn execute_with_context(
+        &self,
+        args: Value,
+        context: ToolExecutionContext,
+    ) -> Result<Value> {
         let args: EditArgs = serde_json::from_value(args)?;
+        let mut edits = Vec::with_capacity(args.edits.len());
+        let mut citation = None;
+        for edit in args.edits {
+            let mut replace = edit.replace;
+            if edit.cite_session && !replace.is_empty() {
+                let id = context
+                    .session_id
+                    .as_deref()
+                    .context("cite_session requires an active session")?;
+                let source = citation.get_or_insert_with(|| format!("[{id}]"));
+                replace.push(' ');
+                replace.push_str(source);
+            }
+            edits.push(MemoryEdit {
+                find: edit.find,
+                replace,
+            });
+        }
         let files = Arc::clone(&self.0);
         tokio::task::spawn_blocking(move || {
-            let chars = files.edit(args.scope, &args.edits)?;
-            Ok(json!({
+            let chars = files.edit(args.scope, &edits)?;
+            let mut result = json!({
                 "scope": args.scope,
                 "chars": chars,
                 "limit": files.limit(args.scope),
-            }))
+            });
+            if let Some(citation) = citation {
+                result["citation"] = citation.into();
+            }
+            Ok(result)
         })
         .await?
     }

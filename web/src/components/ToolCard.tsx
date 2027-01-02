@@ -457,7 +457,7 @@ function diffLineHunk(findLines: string[], replaceLines: string[]): string[] {
 }
 
 export function buildFileDiff(
-  tool: Pick<ToolCardItem, "name">,
+  tool: Pick<ToolCardItem, "name"> & { output?: string | null },
   args: Record<string, unknown> | null,
 ): string | null {
   if (!args) return null;
@@ -475,13 +475,19 @@ export function buildFileDiff(
           ? args.file_path
           : "";
   if (Array.isArray(args.edits)) {
+    const memory = tool.name === "memory__edit";
+    const output = memory ? parseArgsObject(tool.output) : null;
+    const data = (output?.data ?? output) as { citation?: string } | null;
     const chunks: string[] = [];
     for (const raw of args.edits) {
       if (!raw || typeof raw !== "object") continue;
-      const edit = raw as { path?: string; find?: string; replace?: string };
+      const edit = raw as { path?: string; find?: string; replace?: string; cite_session?: boolean };
       const editPath = edit.path ?? path;
       const findLines = splitDiffLines(edit.find ?? "");
-      const replaceLines = splitDiffLines(edit.replace ?? "");
+      const suffix = memory && edit.replace && edit.cite_session === true
+        ? ` ${data?.citation ?? "[session_id]"}`
+        : "";
+      const replaceLines = splitDiffLines((edit.replace ?? "") + suffix);
       chunks.push(`--- a/${editPath}`, `+++ b/${editPath}`);
       chunks.push("@@");
       chunks.push(...diffLineHunk(findLines, replaceLines));

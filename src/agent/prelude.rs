@@ -1,5 +1,6 @@
 use crate::agent::request_builder::{PromptMessage, PromptMessageOrigin};
 use crate::agent::runtime::Agent;
+use crate::guidance::memory::MemorySnapshot;
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -145,7 +146,10 @@ impl Agent {
         if let Some(protocol) = fake_protocol.as_ref() {
             prepend_fake_claude_client_blocks(self, protocol, &mut turn_prelude);
         }
-        turn_prelude.extend(self.memory_prelude_message());
+        turn_prelude.extend(
+            self.memory_snapshot()
+                .and_then(MemorySnapshot::prompt_message),
+        );
         turn_prelude.extend(self.delegation_prelude_message());
         turn_prelude.push(runtime_context_message(
             fake_protocol
@@ -157,12 +161,6 @@ impl Agent {
             turn_prelude.push(message);
         }
         turn_prelude
-    }
-
-    fn memory_prelude_message(&self) -> Option<PromptMessage> {
-        self.memory_snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.prompt_message(self.session_id()))
     }
 
     pub(super) fn delegation_prelude_message(&self) -> Option<PromptMessage> {

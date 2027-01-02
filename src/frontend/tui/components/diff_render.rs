@@ -96,6 +96,13 @@ pub(super) fn render_edit_diff_document(
     let Some(edits) = args.get("edits").and_then(serde_json::Value::as_array) else {
         return Document::default();
     };
+    let memory = tool.name == crate::tool::names::TOOL_MEMORY_EDIT;
+    let output = if memory { tool_output_data(tool) } else { None };
+    let citation = output
+        .as_ref()
+        .and_then(|data| data.get("citation"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("[session_id]");
     let mut files = Vec::<(String, Vec<Vec<DiffLine>>)>::new();
     for edit in edits {
         let path = edit
@@ -113,6 +120,13 @@ pub(super) fn render_edit_diff_document(
         if old.is_empty() && new.is_empty() {
             continue;
         }
+        let cited;
+        let new = if memory && !new.is_empty() && edit["cite_session"] == true {
+            cited = format!("{new} {citation}");
+            &cited[..]
+        } else {
+            new
+        };
         let diff = TextDiff::from_lines(old, new);
         let lines = diff
             .iter_all_changes()

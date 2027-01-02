@@ -23,8 +23,7 @@ impl MemoryScope {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MemoryEdit {
     pub find: String,
     pub replace: String,

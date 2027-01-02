@@ -918,6 +918,36 @@ fn shell_output_drops_truncated_escape_without_leaking_esc() {
 }
 
 #[test]
+fn user_memory_diff_shows_the_source_only_for_cited_entries() {
+    let translator =
+        crate::frontend::tui::i18n::Translator::new(crate::frontend::tui::i18n::Language::En);
+    let args = json!({"scope": "user", "edits": [
+        {"find": "", "replace": "first", "cite_session": true},
+        {"find": "", "replace": "second", "cite_session": false},
+        {"find": "expired", "replace": "", "cite_session": true}
+    ]});
+    let tool = ToolView {
+        timing: Default::default(),
+        call_id: "edit".into(),
+        name: "memory__edit".into(),
+        summary: "changed".into(),
+        arguments: Some(args.to_string()),
+        output: Some(json!({"data": {"citation": "[source]"}}).to_string()),
+        status: ToolExecutionStatus::Succeeded,
+    };
+    let document = render_tool_card_document(&tool, Theme::dark(), 80, 0, true, &translator);
+    let rendered = document
+        .lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .map(|span| span.text.as_str())
+        .collect::<String>();
+    assert!(rendered.contains("first [source]"), "{rendered}");
+    assert!(rendered.contains("second"));
+    assert_eq!(rendered.matches("[source]").count(), 1);
+}
+
+#[test]
 fn file_diff_cards_respect_output_expansion() {
     let translator =
         crate::frontend::tui::i18n::Translator::new(crate::frontend::tui::i18n::Language::En);

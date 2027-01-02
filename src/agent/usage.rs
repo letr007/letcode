@@ -11,6 +11,7 @@ use crate::agent::request_builder::{
 };
 use crate::agent::runtime::Agent;
 use crate::configuration::ApiProtocol;
+use crate::guidance::memory::MemorySnapshot;
 use crate::model::ResolvedModelRoute;
 use crate::projection::runtime_context::{FrameVisibility, RuntimeSnapshot};
 use anyhow::Result;
@@ -224,11 +225,7 @@ impl Agent {
                 .map(Arc::as_ref)
                 .filter(|route| route.model == self.model()),
             &self.runtime_snapshot,
-            self.usage_prelude(
-                &self.instructions,
-                self.memory_snapshot(),
-                self.session_id(),
-            ),
+            self.usage_prelude(&self.instructions, self.memory_snapshot()),
             self.tool_definitions(),
             enforce_budget,
         )
@@ -240,7 +237,7 @@ impl Agent {
         &self,
         model_id: &str,
         runtime_snapshot: &RuntimeSnapshot,
-        memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
+        memory_snapshot: Option<&MemorySnapshot>,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
         self.candidate_session_usage_with_route(
             model_id,
@@ -259,7 +256,7 @@ impl Agent {
         model_catalog: &HashMap<String, ModelRequestMetadata>,
         runtime_route: Option<&ResolvedModelRoute>,
         runtime_snapshot: &RuntimeSnapshot,
-        memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
+        memory_snapshot: Option<&MemorySnapshot>,
     ) -> Result<(TokenUsageEstimate, Vec<PromptCompositionEntry>)> {
         let mut tools = self.tool_definitions();
         tools.retain(|tool| tool.origin != crate::tool::ToolOrigin::Mcp);
@@ -268,7 +265,7 @@ impl Agent {
             model_catalog,
             runtime_route,
             runtime_snapshot,
-            self.usage_prelude(&[], memory_snapshot, runtime_snapshot.session_id.as_deref()),
+            self.usage_prelude(&[], memory_snapshot),
             tools,
             true,
         )
@@ -277,12 +274,11 @@ impl Agent {
     fn usage_prelude(
         &self,
         instructions: &[PromptMessage],
-        memory_snapshot: Option<&crate::guidance::memory::MemorySnapshot>,
-        session_id: Option<&str>,
+        memory_snapshot: Option<&MemorySnapshot>,
     ) -> Vec<PromptMessage> {
         self.messages_with_instructions(instructions)
             .cloned()
-            .chain(memory_snapshot.and_then(|memory| memory.prompt_message(session_id)))
+            .chain(memory_snapshot.and_then(MemorySnapshot::prompt_message))
             .collect()
     }
 

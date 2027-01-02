@@ -9,14 +9,11 @@ impl Agent {
 }
 
 impl MemorySnapshot {
-    pub(super) fn prompt_message(&self, session_id: Option<&str>) -> Option<PromptMessage> {
+    pub(super) fn prompt_message(&self) -> Option<PromptMessage> {
         if self.user.is_none() && self.project.is_none() {
             return None;
         }
-        let mut text = match session_id {
-            Some(session_id) => format!("<memory session=\"{session_id}\">\n"),
-            None => "<memory>\n".to_string(),
-        };
+        let mut text = String::from("<memory>\n");
         if let Some(user) = &self.user {
             push_section(&mut text, "user_memory", user);
         }
