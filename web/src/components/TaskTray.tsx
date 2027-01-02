@@ -98,13 +98,13 @@ export function TaskTray(props: TaskTrayProps) {
                   const toggle = () => toggleTask(taskKey(task));
                   return (
                     <div inert={rendered.isLeaving(task)} class={rendered.isLeaving(task) ? "list-item-leaving" : undefined}>
-                      <div class="flex flex-col gap-1 px-3 py-1 @md:flex-row @md:items-center @md:gap-2">
+                      <div class="flex items-center gap-1 px-3 @md:gap-2 @md:py-1">
                         <button
                           type="button"
                           onClick={toggle}
                           aria-expanded={isExpanded()}
                           title={task.title}
-                          class="flex min-h-8 min-w-0 items-center gap-2 rounded-lg px-1 text-left hover:bg-[var(--bg-surface-hover)] @md:flex-1"
+                          class="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-1 text-left hover:bg-[var(--bg-surface-hover)]"
                         >
                           <svg
                             aria-hidden="true"
@@ -116,16 +116,26 @@ export function TaskTray(props: TaskTrayProps) {
                           >
                             <path stroke-linecap="round" stroke-linejoin="round" d="m6 4 4 4-4 4" />
                           </svg>
-                          <span class="max-w-[40%] shrink-0 truncate font-mono text-meta text-[var(--text-secondary)]" title={task.name}>
-                            {task.kind === "subagent" ? task.name : t("tasks.shell")}
-                          </span>
-                          <span class="truncate text-ui text-[var(--text-primary)]">
-                            {task.title}
+                          <span class="flex min-w-0 flex-col @md:contents">
+                            <span
+                              class="shrink-0 truncate font-mono text-meta text-[var(--text-secondary)] @md:max-w-[40%]"
+                              classList={{ "@max-md:sr-only": task.kind === "shell" }}
+                              title={task.name}
+                            >
+                              {task.kind === "subagent" ? task.name : t("tasks.shell")}
+                            </span>
+                            <span class="truncate text-ui text-[var(--text-primary)]">
+                              {task.title}
+                            </span>
                           </span>
                         </button>
                         <div class="flex shrink-0 flex-wrap items-center gap-1">
-                          <span class="mr-auto flex flex-wrap items-center gap-x-2 px-1 tabular-nums">
-                            <span role="status" class="text-meta text-[var(--text-secondary)]">
+                          <span class="flex flex-col items-end gap-x-2 px-1 tabular-nums @md:flex-row @md:items-center">
+                            <span
+                              role="status"
+                              class="text-meta text-[var(--text-secondary)]"
+                              classList={{ "@max-md:sr-only": status() === "running" }}
+                            >
                               {t(`tasks.state.${status()}`)}
                             </span>
                             <TaskTime start={task.started_at_ms} />
