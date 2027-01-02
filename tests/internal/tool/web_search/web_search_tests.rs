@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn strict_schema_lists_every_property_as_required() {
+    let spec = WebSearchTool.spec();
+    let properties = spec.parameters["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<std::collections::BTreeSet<String>>();
+    let required: std::collections::BTreeSet<String> = spec.parameters["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        properties, required,
+        "strict schema requires every property to be listed in required"
+    );
+}
+
+#[test]
 fn parses_bing_results_and_unwraps_redirect_links() {
     let html = r#"<ol id="b_results"><li class="b_algo" data-id="1"><h2><a target="_blank" href="https://example.com/rust?a=1&amp;b=2">Rust <strong>lang</strong> &amp; guide</a></h2><div class="b_caption"><p class="b_lineclamp2">Learn Rust safely.</p></div></li><li class="b_algo" data-id="2"><h2><a href="https://www.bing.com/ck/a?!&amp;&amp;p=x&amp;u=a1aHR0cHM6Ly9leGFtcGxlLm9yZy9kb2Nz&amp;ntb=1">Docs</a></h2><p>Official docs</p></li></ol>"#;
     let hits = parse_bing_results(html);

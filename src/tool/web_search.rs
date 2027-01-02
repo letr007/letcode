@@ -81,7 +81,7 @@ impl ToolHandler for WebSearchTool {
                     "description": "Maximum merged results to return. Null defaults to 10, capped at 30"
                 }
             },
-            "required": ["query"],
+            "required": ["query", "engines", "max_results"],
             "additionalProperties": false
         })
     }
