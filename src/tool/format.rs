@@ -25,6 +25,11 @@ pub fn format_tool_call(name: &str, args: &Value) -> String {
             .and_then(Value::as_str)
             .map(|url| format!("web__fetch {}", truncate_label(url, 120)))
             .unwrap_or_else(|| "web__fetch".to_string()),
+        "web__search" => args
+            .get("query")
+            .and_then(Value::as_str)
+            .map(|query| format!("web__search {:?}", truncate_label(query, 80)))
+            .unwrap_or_else(|| "web__search".to_string()),
         "git" => {
             let action = args
                 .get("action")

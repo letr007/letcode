@@ -1857,6 +1857,7 @@ fn approval_action_label(
         "fs__mkdir" => "permission.create_directory",
         "search__rg" => "permission.search_text",
         "web__fetch" => "permission.fetch_url",
+        "web__search" => "permission.search_web",
         "code__ast_search" => "permission.search_code",
         "edit__apply_patch" => "permission.apply_patch",
         _ => "permission.approve_tool",
@@ -1872,6 +1873,7 @@ fn approval_subject(permission: &PermissionView) -> String {
         }
         "search__rg" => extract_json_argument(permission, &["pattern"]),
         "web__fetch" => extract_json_argument(permission, &["url"]),
+        "web__search" => extract_json_argument(permission, &["query"]),
         "code__ast_search" => extract_json_argument(permission, &["pattern", "query"]),
         _ => None,
     }

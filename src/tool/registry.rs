@@ -10,7 +10,7 @@ use super::{
     PreparedToolCall, ToolExecutionContext, ToolHandler, ToolOutputEmitter, ToolOutputStream,
     ToolParallelism, ToolPermissionClass, ToolResult, ToolScope, ToolSubagentCall, apply_patch,
     classify_tool, clock, code_analysis, command, config_validate, context_history, echo, fs, git,
-    question, search, tool_class, web_fetch, workflow,
+    question, search, tool_class, web_fetch, web_search, workflow,
 };
 use super::{ToolOrigin, ToolSpec};
 use crate::projection::context_history::{HistoryCursor, HistorySearchEntry};
@@ -79,6 +79,7 @@ impl ToolRegistry {
         command::register(&mut registry);
         search::register(&mut registry);
         web_fetch::register(&mut registry);
+        web_search::register(&mut registry);
         git::register(&mut registry);
         apply_patch::register(&mut registry);
         code_analysis::register(&mut registry);

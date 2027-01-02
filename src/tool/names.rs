@@ -11,6 +11,7 @@ pub const TOOL_FS_APPEND: &str = "fs__append";
 pub const TOOL_FS_MKDIR: &str = "fs__mkdir";
 pub const TOOL_SEARCH_RG: &str = "search__rg";
 pub const TOOL_WEB_FETCH: &str = "web__fetch";
+pub const TOOL_WEB_SEARCH: &str = "web__search";
 pub const TOOL_GIT: &str = "git";
 pub const TOOL_CODE_AST_SEARCH: &str = "code__ast_search";
 pub const TOOL_CODE_AST_REPLACE_PREVIEW: &str = "code__ast_replace_preview";

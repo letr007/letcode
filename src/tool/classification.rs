@@ -109,6 +109,7 @@ pub(crate) fn tool_class(name: &str) -> Option<ToolClass> {
         | names::TOOL_FS_READ
         | names::TOOL_SEARCH_RG
         | names::TOOL_WEB_FETCH
+        | names::TOOL_WEB_SEARCH
         | names::TOOL_GIT
         | names::TOOL_CODE_AST_SEARCH => ToolClass {
             permission: Permission::Read,

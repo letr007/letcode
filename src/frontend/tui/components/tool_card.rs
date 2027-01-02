@@ -656,6 +656,11 @@ fn tool_trace_segments(tool: &ToolView, style: Style) -> Vec<SemanticSpan<Style>
             value_str(args, "url").unwrap_or_else(|| fallback_tail(&tool.summary)),
             style,
         ),
+        "web__search" => trace_action_and_value(
+            "Search web ",
+            value_str(args, "query").unwrap_or_else(|| fallback_tail(&tool.summary)),
+            style,
+        ),
         _ => vec![SemanticSpan::decoration(tool_trace_label(tool), style)],
     }
 }
@@ -853,6 +858,10 @@ fn tool_trace_label(tool: &ToolView) -> String {
             "Fetch {}",
             value_str(args, "url").unwrap_or_else(|| fallback_tail(&tool.summary))
         ),
+        "web__search" => format!(
+            "Search web {}",
+            value_str(args, "query").unwrap_or_else(|| fallback_tail(&tool.summary))
+        ),
         "git" => format!("Git {}", value_str(args, "action").unwrap_or("status")),
         "skill" => format!(
             "Skill {:?}",
@@ -928,6 +937,7 @@ fn pending_tool_trace_label(name: &str) -> String {
         "shell__exec" => "Run command".into(),
         "search__rg" => "Search".into(),
         "web__fetch" => "Fetch URL".into(),
+        "web__search" => "Search web".into(),
         "code__ast_search" => "AST search".into(),
         "code__ast_replace_preview" => "AST replace preview".into(),
         "util__echo" => "Echo".into(),
