@@ -177,7 +177,7 @@ async fn fetch_public_url_inner(raw_url: &str) -> Result<Value> {
     }
 }
 
-fn parse_public_url(raw_url: &str) -> Result<reqwest::Url> {
+pub(super) fn parse_public_url(raw_url: &str) -> Result<reqwest::Url> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         bail!("web__fetch URL must not be empty");
@@ -186,7 +186,7 @@ fn parse_public_url(raw_url: &str) -> Result<reqwest::Url> {
     validate_public_url(url)
 }
 
-fn validate_public_url(mut url: reqwest::Url) -> Result<reqwest::Url> {
+pub(super) fn validate_public_url(mut url: reqwest::Url) -> Result<reqwest::Url> {
     if !matches!(url.scheme(), "http" | "https") {
         bail!("web__fetch only supports http and https URLs");
     }
@@ -228,7 +228,7 @@ async fn client_for_url(url: &reqwest::Url) -> Result<reqwest::Client> {
         .context("failed to build web__fetch HTTP client")
 }
 
-async fn resolve_public_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+pub(super) async fn resolve_public_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
     let mut addresses = lookup_host((host, port))
         .await
         .with_context(|| format!("failed to resolve web__fetch host {host}"))?
@@ -347,7 +347,7 @@ fn content_for_output(body: &[u8]) -> (String, bool) {
     (output, false)
 }
 
-async fn read_limited_body(response: &mut reqwest::Response) -> Result<(Vec<u8>, bool)> {
+pub(super) async fn read_limited_body(response: &mut reqwest::Response) -> Result<(Vec<u8>, bool)> {
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()

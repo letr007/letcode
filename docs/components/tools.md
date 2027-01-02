@@ -38,7 +38,7 @@ Tool 按操作定义接口，Session 提供实现。每个处理器只取得执�
 - 任务池控制：`agent__jobs`、`agent__status`、`agent__wait`、`agent__cancel`、`agent__send`；
 - 文件与代码：`fs__list`、`fs__read`、`fs__write`、`fs__append`、`fs__mkdir`、`edit__apply_patch`、`code__ast_search`、`code__ast_replace_preview`；
 - 命令与版本库：`shell__exec`、`shell__output`、`shell__wait`、`shell__cancel`、`search__rg`、`git`；
-- 网络通信：`web__fetch`；
+- 网络通信：`web__fetch`、`web__search`；
 - 本机会话：`peer__discover`、`peer__send`；
 - 跨会话记忆：`memory__edit`、`memory__read`，仅在启用 `[memory]` 时注册，子代理不可用。
 
@@ -65,6 +65,12 @@ Session 的 Authorization 根据工具类别、参数、权限模式、工作区
 文件工具 `fs__*` 统一操作工作区内的文件与目录，强制执行路径规范化、文件大小限制、行数截断和作用域检查。`fs__write` 与 `fs__append` 在执行前先锁定目标路径；`edit__apply_patch` 预先解析补丁受影响的文件。获得用户授权后，执行引擎在真正修改前重新核验目标路径与文件特征，文件被外部篡改时立即终止。
 
 `code__ast_search` 和 `code__ast_replace_preview` 依赖语法树分析后端。预览工具仅返回代码差异（Diff），不落盘修改文件；实际变更必须通过显式调用补丁工具完成。`git` 提供只读版本库查询，`action` 可选 `status`、`diff`、`log`、`show`、`blame` 和 `branch`，支持限定路径、查看暂存区（staged）和指定提交或分支（ref）；写操作仍需 `shell__exec`。`search__rg` 负责文本检索，支持上下文行、仅列出命中文件和按文件计数三种模式。匹配行受 `max_results` 限制，文件列表与计数返回完整结果，结果过大时折叠到本地文件并返回 `local_path`，可用 `fs__read` 分页读取，或用 `search__rg` 指向该路径继续筛选。
+
+## 网络检索与抓取
+
+`web__fetch` 获取公网 HTTP 或 HTTPS URL 的文本内容，限制重定向次数、响应大小与超时，拒绝私网地址和带凭据的 URL。响应体超过 64 KiB 时折叠为预览和本地副本 `local_path`，可用 `search__rg`、`fs__read` 读取完整内容。
+
+`web__search` 不需要 API Key，使用必应中国（`bing`）、必应国际入口（`bing-global`）和 360 搜索（`so360`）检索公开网页。`engines` 为 `null` 时查询全部引擎，`max_results` 默认 10、上限 30。结果按规范化 URL 去重，被多个引擎同时命中的条目排在前面，逐条返回标题、链接、摘要和来源引擎。单个引擎失败不影响其余引擎，全部引擎失败或没有结果时返回错误。两个工具都不使用系统代理，并在解析域名后拒绝非公网地址。
 
 ## 命令执行与超时控制
 

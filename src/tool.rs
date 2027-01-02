@@ -32,6 +32,7 @@ mod search;
 pub(crate) mod skill;
 pub(crate) mod subagent;
 mod web_fetch;
+mod web_search;
 mod workflow;
 mod writable_leaf;
 
