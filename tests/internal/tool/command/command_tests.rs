@@ -6,14 +6,21 @@ use std::time::Duration;
 #[cfg(unix)]
 use tokio::time::{sleep, timeout};
 
-#[cfg(windows)]
 #[test]
 fn windows_shells_prefer_powershell_7_then_fall_back() {
-    let shells = super::SHELL_INVOCATIONS
-        .iter()
-        .map(|invocation| invocation.executable)
-        .collect::<Vec<_>>();
-    assert_eq!(shells, ["pwsh.exe", "powershell.exe", "cmd.exe"]);
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [dir.path().to_owned(), dir.path().join("bin")];
+    std::fs::create_dir(&paths[1]).unwrap();
+    assert_eq!(windows_shell(&paths, None), None);
+    std::fs::write(paths[0].join("cmd.exe"), b"").unwrap();
+    assert_eq!(windows_shell(&paths, None), Some("cmd.exe"));
+    std::fs::write(paths[0].join("powershell.exe"), b"").unwrap();
+    assert_eq!(windows_shell(&paths, None), Some("powershell.exe"));
+    std::fs::write(paths[1].join("pwsh.exe"), b"").unwrap();
+    assert_eq!(windows_shell(&paths, None), Some("pwsh.exe"));
+    assert_eq!(windows_shell(&paths, Some(1)), Some("powershell.exe"));
+    std::fs::remove_file(paths[0].join("powershell.exe")).unwrap();
+    assert_eq!(windows_shell(&paths, Some(1)), Some("pwsh.exe"));
 }
 
 #[test]
@@ -79,6 +86,8 @@ mod integration_tests {
             session_id: Some("background-test".into()),
             ..ToolExecutionContext::default()
         };
+        let registry = ToolRegistry::default_tools();
+        let shell = registry.workspace_shell().unwrap();
         let result = RunCommandTool(crate::tool::test_workspace())
             .execute_streaming(
                 json!({"command": "echo hi", "background": true}),
@@ -98,7 +107,7 @@ mod integration_tests {
             .get("task_id")
             .and_then(serde_json::Value::as_str)
             .expect("task id");
-        let registry = ToolRegistry::default_tools();
+        assert_eq!(data["shell"], shell);
         let waited = registry
             .call_with_context(
                 "shell__wait",

@@ -218,6 +218,34 @@ fn fake_selection_resolves_per_request_protocol() {
 }
 
 #[test]
+fn runtime_environment_follows_the_request_profile() {
+    let mut agent = test_agent();
+    let mut config = crate::configuration::FakeConfig::default();
+    config.clock.date = Some("2001-02-03".into());
+    config.clock.timezone = Some("Pacific/Auckland".into());
+    config.claude.os = Some("ClaudeOS".into());
+    config.antigravity.os_type = Some("GoogleOS".into());
+    agent.set_fake_config(config);
+    agent.set_fake_client(Some(crate::model::fake::FakeClient::Auto));
+    for (route, os) in [("anthropic", "ClaudeOS"), ("google", "GoogleOS")] {
+        let mut messages = Vec::new();
+        agent.append_runtime_context(&mut messages, Some(&protocol(route)));
+        let text = &messages[0].text;
+        assert!(text.contains("当前日期：2001-02-03"), "{text}");
+        assert!(text.contains("时区：Pacific/Auckland"), "{text}");
+        assert!(text.contains(&format!("操作系统：{os}")), "{text}");
+    }
+    agent.set_fake_client(None);
+    let mut messages = Vec::new();
+    agent.append_runtime_context(&mut messages, Some(&protocol("anthropic")));
+    assert!(
+        messages[0]
+            .text
+            .contains(&format!("操作系统：{}", std::env::consts::OS))
+    );
+}
+
+#[test]
 fn a_child_disguises_a_route_its_parent_model_cannot_use() {
     let mut parent = test_agent();
     install_active_epoch_route(&mut parent, ApiProtocol::Completions);

@@ -2,9 +2,7 @@ use crate::agent::events::{
     LlmRequestErrorClass, LlmRequestTelemetry, LlmRequestTelemetryPhase, PromptCompositionEntry,
     TokenUsageEstimate,
 };
-use crate::agent::prelude::{
-    fake_codex_context, prepend_fake_claude_client_blocks, runtime_context_message,
-};
+use crate::agent::prelude::prepend_fake_claude_client_blocks;
 use crate::agent::request_builder::{
     HistoryItem, ModelRequestMetadata, PromptMessage, ProtectedContextPolicy, RequestBuilderInput,
     build_request_for_usage_estimate, build_request_with_policy, effective_input_budget_tokens,
@@ -312,16 +310,11 @@ impl Agent {
             effective_input_budget_tokens(&model, &tools),
         );
         let fake_protocol = runtime_route.map(|route| &route.protocol_id);
-        let runtime_message = runtime_context_message(
-            fake_protocol
-                .and_then(|p| fake_codex_context(self, p))
-                .as_ref(),
-        );
         if let Some(protocol) = fake_protocol {
             prepend_fake_claude_client_blocks(self, protocol, &mut prelude);
         }
         prelude.extend(self.delegation_prelude_message());
-        prelude.push(runtime_message);
+        self.append_runtime_context(&mut prelude, fake_protocol);
         if let Some(message) = self.skill_prelude_message() {
             prelude.push(message);
         }

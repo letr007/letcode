@@ -1,10 +1,11 @@
 use crate::configuration::FakeConfig;
 use crate::configuration::PermissionMode;
+use crate::model::fake::{CodexRequestContext, FakeIdentity};
 use crate::model::fixture::{
-    AntigravityRequestContext, ClaudeRequestContext, CodexRequestContext,
-    ENVIRONMENT_CONTEXT_MARKER, FakeIdentity, antigravity_defaults, claude_defaults,
-    claude_version_fingerprint, command_output, date_in_timezone, defaults, host_arch, host_os,
-    host_shell, host_terminal, host_timezone, push_element, synthetic_uuid, unix_timestamp_ms,
+    AntigravityRequestContext, ClaudeRequestContext, ENVIRONMENT_CONTEXT_MARKER,
+    antigravity_defaults, claude_defaults, claude_version_fingerprint, command_output,
+    date_in_timezone, defaults, host_arch, host_os, host_shell, host_terminal, host_timezone,
+    push_element, synthetic_uuid, unix_timestamp_ms,
 };
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -72,6 +73,16 @@ impl AntigravityRequestContext {
     }
 }
 
+pub(super) fn fake_clock(config: &FakeConfig) -> (Option<String>, String) {
+    let timezone = config.clock.timezone.clone().unwrap_or_else(host_timezone);
+    let date = config
+        .clock
+        .date
+        .clone()
+        .or_else(|| date_in_timezone(&timezone));
+    (date, timezone)
+}
+
 impl CodexRequestContext {
     fn resolve(identity: &FakeIdentity, config: &FakeConfig, cwd: &Path) -> Self {
         let cwd_text = cwd.to_string_lossy().to_string();
@@ -80,12 +91,7 @@ impl CodexRequestContext {
             .workspace
             .clone()
             .unwrap_or_else(|| cwd_text.clone());
-        let timezone = config.clock.timezone.clone().unwrap_or_else(host_timezone);
-        let current_date = match config.clock.date.clone() {
-            Some(date) => Some(date),
-            // Derived, never hardcoded: the real clock read in the declared zone.
-            None => date_in_timezone(&timezone),
-        };
+        let (current_date, timezone) = fake_clock(config);
         // Only the git fields the configuration leaves open are read from the
         // host, so a fully declared `[fake.codex]` spawns no subprocess.
         let git = if config.codex.git_commit_hash.is_none()

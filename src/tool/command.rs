@@ -54,7 +54,7 @@ impl ToolHandler for RunCommandTool {
     }
 
     fn description(&self) -> &'static str {
-        "Run a shell command in the current workspace when specialized tools are not a better fit (prefer fs__/search__/git__/edit tools for file and repo work). On Windows, commands prefer PowerShell 7 (pwsh.exe), then Windows PowerShell (powershell.exe), and fall back to cmd.exe; other platforms use /bin/sh. In the main session, background tasks notify you on completion and can resume an ended reply. Use shell__wait when dependent work must wait; do not repeatedly poll or sleep just to await completion. Avoid high-impact irreversible commands without clear scope; keep compound commands from chaining steps that need separate confirmation; ensure loops/listeners have exit/timeout limits. Authorization is handled by the tool-level permission policy."
+        "Run a shell command in the current workspace when specialized tools are not a better fit (prefer fs__/search__/git__/edit tools for file and repo work). In the main session, background tasks notify you on completion and can resume an ended reply. Use shell__wait when dependent work must wait; do not repeatedly poll or sleep just to await completion. Avoid high-impact irreversible commands without clear scope; keep compound commands from chaining steps that need separate confirmation; ensure loops/listeners have exit/timeout limits. Authorization is handled by the tool-level permission policy."
     }
 
     fn parameters(&self) -> Value {
@@ -63,7 +63,7 @@ impl ToolHandler for RunCommandTool {
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "Shell command to run. On Windows prefers pwsh.exe, then powershell.exe, then cmd.exe; uses /bin/sh elsewhere, e.g. cargo check"
+                    "description": "Shell command to run, e.g. cargo check."
                 },
                 "title": {
                     "type": ["string", "null"],
@@ -987,7 +987,10 @@ struct ShellInvocation {
 }
 
 #[cfg(windows)]
-const SHELL_INVOCATIONS: &[ShellInvocation] = &[
+const SHELL_INVOCATIONS: &[ShellInvocation] = WINDOWS_SHELLS;
+
+#[cfg(any(windows, test))]
+const WINDOWS_SHELLS: &[ShellInvocation] = &[
     ShellInvocation {
         executable: "pwsh.exe",
         args: &["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
@@ -1011,40 +1014,80 @@ const SHELL_INVOCATIONS: &[ShellInvocation] = &[ShellInvocation {
 const UNCACHED_SHELL_INDEX: usize = usize::MAX;
 static CACHED_SHELL_INDEX: AtomicUsize = AtomicUsize::new(UNCACHED_SHELL_INDEX);
 
+fn shell_candidates(
+    shells: &[ShellInvocation],
+    cached: Option<usize>,
+) -> impl Iterator<Item = (usize, &ShellInvocation)> {
+    cached
+        .into_iter()
+        .chain((0..shells.len()).filter(move |&index| Some(index) != cached))
+        .map(|index| (index, &shells[index]))
+}
+
+impl ToolRegistry {
+    pub(crate) fn workspace_shell(&self) -> Option<&'static str> {
+        let name = super::names::TOOL_SHELL_EXEC;
+        if !self.contains(name) || !self.allows(name) {
+            return None;
+        }
+        #[cfg(not(windows))]
+        return Some(SHELL_INVOCATIONS[0].executable);
+        #[cfg(windows)]
+        windows_shell(&windows_shell_paths(), cached_shell_index())
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_shell(paths: &[std::path::PathBuf], cached: Option<usize>) -> Option<&'static str> {
+    shell_candidates(WINDOWS_SHELLS, cached)
+        .map(|(_, shell)| shell.executable)
+        .find(|exe| paths.iter().any(|dir| dir.join(exe).is_file()))
+}
+
+#[cfg(windows)]
+fn windows_shell_paths() -> Vec<std::path::PathBuf> {
+    use std::env;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+    use windows_sys::Win32::System::SystemInformation::{
+        GetSystemDirectoryW, GetWindowsDirectoryW,
+    };
+
+    // Match std::process::Command's search for a bare .exe with inherited PATH.
+    let mut paths = Vec::new();
+    if let Ok(mut app) = env::current_exe() {
+        app.pop();
+        paths.push(app);
+    }
+    let mut buf = vec![0u16; 32768];
+    for directory in [GetSystemDirectoryW, GetWindowsDirectoryW] {
+        let len = unsafe { directory(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if len > 0 && len < buf.len() {
+            paths.push(PathBuf::from(OsString::from_wide(&buf[..len])));
+        }
+    }
+    if let Some(path) = env::var_os("PATH") {
+        paths.extend(env::split_paths(&path).filter(|dir| !dir.as_os_str().is_empty()));
+    }
+    paths
+}
+
 fn spawn_workspace_shell(script: &str, root: &Path) -> Result<(&'static str, ManagedChild)> {
     let mut missing = Vec::new();
     let cached_index = cached_shell_index();
-
-    if let Some(index) = cached_index {
-        let invocation = &SHELL_INVOCATIONS[index];
-        match spawn_shell_candidate(invocation, script, root) {
-            Ok(child) => return Ok((invocation.executable, child)),
-            Err(error) if executable_not_found(&error) => {
-                invalidate_cached_shell(index);
-                debug!(
-                    shell = invocation.executable,
-                    %error,
-                    "cached shell executable unavailable; probing fallbacks"
-                );
-                missing.push(invocation.executable);
-            }
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("failed to spawn shell '{}'", invocation.executable));
-            }
-        }
-    }
-
-    for (index, invocation) in SHELL_INVOCATIONS.iter().enumerate() {
-        if cached_index == Some(index) {
-            continue;
-        }
+    for (index, invocation) in shell_candidates(SHELL_INVOCATIONS, cached_index) {
         match spawn_shell_candidate(invocation, script, root) {
             Ok(child) => {
-                CACHED_SHELL_INDEX.store(index, Ordering::Release);
+                if cached_index != Some(index) {
+                    CACHED_SHELL_INDEX.store(index, Ordering::Release);
+                }
                 return Ok((invocation.executable, child));
             }
             Err(error) if executable_not_found(&error) => {
+                if cached_index == Some(index) {
+                    invalidate_cached_shell(index);
+                }
                 debug!(
                     shell = invocation.executable,
                     %error,

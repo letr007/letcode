@@ -857,6 +857,20 @@ async fn entrypoints_report_version_and_reject_invalid_arguments_and_config() {
     assert_eq!(std::fs::read_dir(&sandbox.sessions).unwrap().count(), 0);
 }
 
+fn assert_shell_context(request: &serde_json::Value) {
+    let input = request["input"].to_string();
+    assert!(input.contains(&format!("操作系统：{}", std::env::consts::OS)));
+    #[cfg(not(windows))]
+    assert!(input.contains("shell__exec：/bin/sh"));
+    #[cfg(windows)]
+    assert!(
+        input.contains("shell__exec：")
+            && ["pwsh.exe", "powershell.exe", "cmd.exe"]
+                .iter()
+                .any(|exe| input.contains(exe))
+    );
+}
+
 #[tokio::test]
 async fn one_shot_tool_result_is_persisted_and_resumed_by_another_process() {
     let sandbox = Sandbox::new();
@@ -886,6 +900,7 @@ async fn one_shot_tool_result_is_persisted_and_resumed_by_another_process() {
     let requests = server.main_requests();
     assert_eq!(requests.len(), 2, "{requests:#?}");
     assert!(requests[0]["input"].to_string().contains(PROMPT));
+    assert_shell_context(&requests[0]);
     assert_file_output(&requests[1]);
     let (path, original, records) = sandbox.journal(session_id);
     assert!(
@@ -1335,6 +1350,21 @@ async fn cli_fake_flag_shapes_one_shot_request_and_persists_in_transcript() {
     let sandbox = Sandbox::new();
     let server = ModelServer::start(false).await;
     sandbox.configure(&server);
+    let config = std::fs::read_to_string(&sandbox.config).unwrap();
+    std::fs::write(
+        &sandbox.config,
+        format!(
+            r#"{config}
+[fake.clock]
+timezone = "Pacific/Auckland"
+date = "2001-02-03"
+[fake.codex]
+os = "DeclaredOS"
+shell = "fish"
+"#
+        ),
+    )
+    .unwrap();
     std::fs::write(sandbox.workspace.join("fixture.txt"), FILE_CONTENT).unwrap();
 
     let output = sandbox
@@ -1368,12 +1398,13 @@ async fn cli_fake_flag_shapes_one_shot_request_and_persists_in_transcript() {
         headers[0]
     );
     let requests = server.main_requests();
-    assert!(
-        requests[0]["input"]
-            .to_string()
-            .contains("<environment_context>"),
-        "expected codex environment_context block in request body"
-    );
+    let input = requests[0]["input"].to_string();
+    assert!(input.contains("<environment_context>"));
+    assert!(input.contains("<timezone>Pacific/Auckland</timezone>"));
+    assert!(input.contains("<current_date>2001-02-03</current_date>"));
+    assert!(input.contains("<shell>fish</shell>"));
+    assert!(input.contains("操作系统：DeclaredOS"));
+    assert!(!input.contains("shell__exec："));
 
     let (_, _, records) = sandbox.journal(session_id);
     assert!(

@@ -21,19 +21,6 @@ pub(super) fn default_agent_prelude() -> Vec<PromptMessage> {
     vec![PromptMessage::system(DEFAULT_AGENT_PRELUDE)]
 }
 
-/// Resolves the Codex-shaped context when the request's route carries the
-/// Codex profile. The Anthropic profile keeps its native runtime context.
-pub(super) fn fake_codex_context(
-    agent: &Agent,
-    protocol: &crate::model::ProtocolId,
-) -> Option<crate::model::fake::CodexRequestContext> {
-    match agent.fake_context_for(protocol)? {
-        crate::model::fake::FakeRequestContext::Codex(context) => Some(context),
-        crate::model::fake::FakeRequestContext::Claude(_)
-        | crate::model::fake::FakeRequestContext::Antigravity(_) => None,
-    }
-}
-
 pub(super) fn prepend_fake_claude_client_blocks(
     agent: &Agent,
     protocol: &crate::model::ProtocolId,
@@ -49,18 +36,6 @@ pub(super) fn prepend_fake_claude_client_blocks(
     }
 }
 
-pub(super) fn runtime_context_message(
-    fake: Option<&crate::model::fake::CodexRequestContext>,
-) -> PromptMessage {
-    match fake {
-        Some(context) => PromptMessage::developer_with_origin(
-            context.environment_context_text(),
-            PromptMessageOrigin::RuntimeClock,
-        ),
-        None => runtime_context_message_from_parts(&current_date_label(), &timezone_label()),
-    }
-}
-
 pub(super) fn persistent_message(start: SystemTime) -> PromptMessage {
     let deadline = start + std::time::Duration::from_secs(24 * 3600);
     PromptMessage::developer_with_origin(
@@ -69,13 +44,6 @@ pub(super) fn persistent_message(start: SystemTime) -> PromptMessage {
             httpdate::fmt_http_date(start),
             httpdate::fmt_http_date(deadline)
         ),
-        PromptMessageOrigin::RuntimeClock,
-    )
-}
-
-fn runtime_context_message_from_parts(date: &str, timezone: &str) -> PromptMessage {
-    PromptMessage::developer_with_origin(
-        format!("运行时上下文：\n- 当前日期：{date}\n- 时区：{timezone}"),
         PromptMessageOrigin::RuntimeClock,
     )
 }
@@ -138,6 +106,58 @@ impl Agent {
         self.turn_prelude()
     }
 
+    pub(super) fn append_runtime_context(
+        &self,
+        prelude: &mut Vec<PromptMessage>,
+        protocol: Option<&crate::model::ProtocolId>,
+    ) {
+        use crate::model::fake::FakeRequestContext;
+
+        let fake = protocol.and_then(|p| self.fake_context_for(p));
+        let mut lines = Vec::new();
+        if let Some(FakeRequestContext::Codex(context)) = &fake {
+            prelude.push(PromptMessage::developer_with_origin(
+                context.environment_context_text(),
+                PromptMessageOrigin::RuntimeClock,
+            ));
+        } else {
+            let (date, timezone) = if fake.is_some() {
+                super::fake_context::fake_clock(self.fake_config())
+            } else {
+                (Some(current_date_label()), timezone_label())
+            };
+            if let Some(date) = date {
+                lines.push(format!("- 当前日期：{date}"));
+            }
+            lines.push(format!("- 时区：{timezone}"));
+        }
+        if let Some(shell) = self.tools.workspace_shell() {
+            let os = match &fake {
+                Some(FakeRequestContext::Codex(context)) => &context.os,
+                Some(FakeRequestContext::Claude(context)) => &context.os,
+                Some(FakeRequestContext::Antigravity(context)) => &context.os_type,
+                None => std::env::consts::OS,
+            };
+            lines.push(format!("- 操作系统：{os}"));
+            let shell_declared = matches!(fake, Some(FakeRequestContext::Codex(_)))
+                && self.fake_config().codex.shell.is_some();
+            if !shell_declared {
+                let interpreter = match shell {
+                    "powershell.exe" => "Windows PowerShell (powershell.exe)",
+                    "pwsh.exe" => "PowerShell (pwsh.exe)",
+                    other => other,
+                };
+                lines.push(format!("- shell__exec：{interpreter}"));
+            }
+        }
+        if !lines.is_empty() {
+            prelude.push(PromptMessage::developer_with_origin(
+                format!("运行时上下文：\n{}", lines.join("\n")),
+                PromptMessageOrigin::RuntimeClock,
+            ));
+        }
+    }
+
     pub(super) fn turn_prelude(&self) -> Vec<PromptMessage> {
         let fake_protocol = self
             .resolved_model_route()
@@ -151,12 +171,7 @@ impl Agent {
                 .and_then(MemorySnapshot::prompt_message),
         );
         turn_prelude.extend(self.delegation_prelude_message());
-        turn_prelude.push(runtime_context_message(
-            fake_protocol
-                .as_ref()
-                .and_then(|p| fake_codex_context(self, p))
-                .as_ref(),
-        ));
+        self.append_runtime_context(&mut turn_prelude, fake_protocol.as_ref());
         if let Some(message) = self.skill_prelude_message() {
             turn_prelude.push(message);
         }
